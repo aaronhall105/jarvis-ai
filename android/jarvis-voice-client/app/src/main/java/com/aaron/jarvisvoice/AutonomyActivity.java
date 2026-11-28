@@ -36,6 +36,7 @@ public final class AutonomyActivity extends Activity {
     private JSONObject developmentRequest;
     private String requestError;
     private boolean requestLoading;
+    private String selectedRequestId = "";
     private JSONObject productPreview;
     private String productKind = "";
     private String productIdentity = "";
@@ -179,6 +180,7 @@ public final class AutonomyActivity extends Activity {
     private void renderRequest() {
         heading("YOUR DEVELOPMENT REQUEST");
         if (requestError != null) text(requestError);
+        button("Open existing development request", this::openExistingRequest);
         if (developmentRequest != null) {
             if (!developmentRequest.optString("goal").isBlank()) text(developmentRequest.optString("goal"));
             text("Request: " + developmentRequest.optString("request_id")
@@ -191,7 +193,7 @@ public final class AutonomyActivity extends Activity {
             if (developmentRequest.optJSONArray("acceptance_criteria") != null)
                 text("Acceptance criteria: " + developmentRequest.optJSONArray("acceptance_criteria"));
             text("A recorded request does not authorize provider spending, activation, integration or deployment.");
-            if ("ready".equals(developmentRequest.optString("status")))
+            if (!requestLoading && "ready".equals(developmentRequest.optString("status")))
                 button("Review task preparation", () -> loadProduct("prepare", Integer.toString(developmentRequest.optInt("candidate_id"))));
             if ("needs_review".equals(developmentRequest.optString("status"))) {
                 text("Jarvis still needs to inspect the source and propose an evidenced file scope. No task has started.");
@@ -206,6 +208,54 @@ public final class AutonomyActivity extends Activity {
                 button("Retry saved request", () -> submitRequest(null));
             } else button("Request a supervised improvement", this::requestImprovement);
         } catch (Exception invalid) { text("Saved request needs attention. Nothing will be resubmitted automatically."); }
+    }
+
+    private void openExistingRequest() {
+        if (busy || requestLoading) {
+            Toast.makeText(this, "A request is in progress. Try again after it finishes.", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        EditText input = new EditText(this);
+        input.setSingleLine(true);
+        input.setHint("Existing development request UUID");
+        new AlertDialog.Builder(this).setTitle("Open existing development request")
+            .setMessage("Retrieve the exact saved request. This is read-only and does not create, prepare or approve a task.")
+            .setView(input).setNegativeButton("Cancel", null)
+            .setPositiveButton("Open", (dialog, which) -> selectExistingRequest(input.getText().toString().trim())).show();
+    }
+
+    private void selectExistingRequest(String id) {
+        if (busy || requestLoading) {
+            Toast.makeText(this, "A request is in progress. Try again after it finishes.", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        try {
+            DevelopmentRequestStore.requireId(id);
+            JSONObject pending = requests.pending();
+            if (pending != null && !id.equals(pending.getString("request_id"))) {
+                Toast.makeText(this, "Reconcile the pending request before opening another.", Toast.LENGTH_LONG).show();
+                return;
+            }
+        } catch (Exception invalid) {
+            Toast.makeText(this, "Enter a valid existing request UUID.", Toast.LENGTH_LONG).show();
+            return;
+        }
+        // Pin the selected identity for this screen; do not acknowledge it until Core confirms it.
+        selectedRequestId = id;
+        developmentRequest = null;
+        clearPreparationReview();
+        requestError = "Loading existing request. Nothing is being submitted.";
+        refreshRequest();
+        render(null);
+    }
+
+    private void clearPreparationReview() {
+        if (!"prepare".equals(productKind)) return;
+        productKind = "";
+        productIdentity = "";
+        productPreview = null;
+        productError = null;
+        focusPreview = false;
     }
 
     private void requestImprovement() {
@@ -226,8 +276,12 @@ public final class AutonomyActivity extends Activity {
         try {
             JSONObject request = objective == null ? requests.pending() : requests.begin(objective);
             if (request == null) return;
+            selectedRequestId = request.getString("request_id");
+            developmentRequest = null;
+            clearPreparationReview();
             requestLoading = true;
-            improvements.requestDevelopment(request, requestCallback());
+            improvements.requestDevelopment(request, requestCallback(selectedRequestId));
+            render(null);
         } catch (Exception invalid) {
             requestError = "Request could not be prepared. Reconcile any existing request and check its description.";
             render(null);
@@ -235,27 +289,41 @@ public final class AutonomyActivity extends Activity {
     }
 
     private void refreshRequest() {
-        String id = requests.lastRequestId();
+        String id = selectedRequestId.isBlank() ? requests.lastRequestId() : selectedRequestId;
         if (requestLoading || id.isBlank()) return;
+        if (developmentRequest != null && !id.equals(developmentRequest.optString("request_id"))) {
+            developmentRequest = null;
+            clearPreparationReview();
+        }
         requestLoading = true;
-        improvements.loadDevelopment(id, requestCallback());
+        improvements.loadDevelopment(id, requestCallback(id));
     }
 
-    private ImprovementApiClient.JsonCallback requestCallback() {
+    private ImprovementApiClient.JsonCallback requestCallback(String expectedId) {
         return new ImprovementApiClient.JsonCallback() {
             @Override public void onSuccess(JSONObject result) {
                 runOnUiThread(() -> {
                     if (isDestroyed()) return;
                     requestLoading = false;
-                    try { requests.acknowledge(result); developmentRequest = result; requestError = null; }
-                    catch (Exception invalid) { developmentRequest = null; requestError = "Request identity could not be verified."; }
+                    try {
+                        requests.acknowledgeLookup(expectedId, result);
+                        developmentRequest = result;
+                        requestError = null;
+                    } catch (Exception invalid) {
+                        developmentRequest = null;
+                        clearPreparationReview();
+                        requestError = "Request identity could not be verified.";
+                    }
                     if (!busy) render(null);
                 });
             }
             @Override public void onError(String message) {
                 runOnUiThread(() -> {
                     if (isDestroyed()) return;
-                    requestLoading = false; requestError = message;
+                    requestLoading = false;
+                    developmentRequest = null;
+                    clearPreparationReview();
+                    requestError = message;
                     if (!busy) render(null);
                 });
             }
@@ -266,6 +334,10 @@ public final class AutonomyActivity extends Activity {
         if (isFinishing() || isDestroyed()) return;
         if (busy) {
             Toast.makeText(this, "A protected request is already in progress.", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        if ("prepare".equals(kind) && requestLoading) {
+            Toast.makeText(this, "Wait for request identity verification before reviewing preparation.", Toast.LENGTH_SHORT).show();
             return;
         }
         // Observation uses its own flag. This read queues behind it rather than dropping the tap.
@@ -309,10 +381,7 @@ public final class AutonomyActivity extends Activity {
         try {
             if (productKind.equals("prepare")) {
                 AutonomyControl.preparationFields(request);
-                if (developmentRequest == null || request.getInt("candidate_id") != developmentRequest.getInt("candidate_id")
-                    || !request.getString("source_sha").equals(developmentRequest.getString("source_sha"))
-                    || !request.getString("evidence_sha256").equals(developmentRequest.getString("evidence_sha256"))
-                    || !request.getJSONArray("allowed_paths").toString().equals(developmentRequest.getJSONArray("affected_files").toString()))
+                if (!matchesPreparation(request))
                     throw new IllegalArgumentException("candidate changed");
                 text(request.getString("goal") + "\nCandidate: " + request.getInt("candidate_id")
                     + "\nSource: " + request.getString("source_sha") + "\nFiles: " + request.getJSONArray("allowed_paths")
@@ -365,6 +434,16 @@ public final class AutonomyActivity extends Activity {
         button("Authorize pull request for this proposal", () -> confirmProduct(request));
     }
 
+    private boolean matchesPreparation(JSONObject request) throws Exception {
+        return developmentRequest != null
+            && "ready".equals(developmentRequest.optString("status"))
+            && Integer.toString(request.getInt("candidate_id")).equals(productIdentity)
+            && request.getInt("candidate_id") == developmentRequest.getInt("candidate_id")
+            && request.getString("source_sha").equals(developmentRequest.getString("source_sha"))
+            && request.getString("evidence_sha256").equals(developmentRequest.getString("evidence_sha256"))
+            && request.getJSONArray("allowed_paths").toString().equals(developmentRequest.getJSONArray("affected_files").toString());
+    }
+
     private void confirmProduct(JSONObject request) {
         if (busy) return;
         String kind = productKind;
@@ -375,6 +454,17 @@ public final class AutonomyActivity extends Activity {
             : "This uses separate PR publication authority bound to the displayed diff and evidence. It does not authorize merging or deploying.";
         new AlertDialog.Builder(this).setTitle(title).setMessage(explanation)
             .setNegativeButton("Cancel", null).setPositiveButton("Confirm", (dialog, which) -> {
+                if (busy || !kind.equals(productKind) || productPreview == null
+                    || productPreview.optJSONObject("request") != request) return;
+                if ("prepare".equals(kind)) {
+                    try {
+                        if (requestLoading || !matchesPreparation(request))
+                            throw new IllegalArgumentException("candidate changed");
+                    } catch (Exception invalid) {
+                        Toast.makeText(this, "Request changed or could not be verified. Review it again.", Toast.LENGTH_LONG).show();
+                        return;
+                    }
+                }
                 busy = true;
                 AutonomyClient.Callback callback = (result, error) -> {
                     busy = false; productPreview = null; productError = null;

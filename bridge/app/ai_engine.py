@@ -2452,6 +2452,7 @@ class AIEngine:
                 "request_development",
                 "Record the owner's current request to improve or develop Jarvis software. "
                 "Use for genuine requested enhancements, not ordinary device commands. "
+                "Never use to retrieve or continue an existing request; use get_development_request. "
                 "Records the actual user text, never a fabricated defect. Returns a durable "
                 "request ID. Then inspect source and propose a relevant scope. This does not "
                 "approve, execute, activate Guardian, or deploy anything.",
@@ -3835,9 +3836,32 @@ class AIEngine:
                         message="The authenticated owner must request development.",
                     )
                 try:
+                    owner_text = authorization_text if authorization_text is not None else user_text
+                    request_refs = set(
+                        re.findall(
+                            r"\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b",
+                            owner_text.lower(),
+                        )
+                    )
                     if name == "request_development":
                         if arguments:
                             raise DevelopmentRequestError("invalid_arguments")
+                        # A model-selected write must not replace an explicit existing-request
+                        # reference. Inspect original owner text, not redacted/model-rewritten text.
+                        if request_refs or re.search(
+                            r"\b(?:get_development_request|existing (?:supervised )?development request)\b",
+                            owner_text,
+                            re.IGNORECASE,
+                        ):
+                            return self._tool_failure(
+                                name=name,
+                                arguments={},
+                                code="existing_request_reference_requires_lookup",
+                                message=(
+                                    "Use get_development_request or Open existing development request "
+                                    "in the native dashboard. No new request was recorded."
+                                ),
+                            )
                         identifier = str(
                             uuid.uuid5(
                                 uuid.NAMESPACE_URL,
@@ -3846,12 +3870,18 @@ class AIEngine:
                         )
                         envelope = await service.request_development(
                             identifier,
-                            authorization_text if authorization_text is not None else user_text,
+                            owner_text,
                             actor.user_key,
                         )
                     elif name == "get_development_request":
                         if set(arguments) != {"request_id"}:
                             raise DevelopmentRequestError("invalid_arguments")
+                        if request_refs and (
+                            len(request_refs) != 1
+                            or not isinstance(arguments["request_id"], str)
+                            or arguments["request_id"] not in request_refs
+                        ):
+                            raise DevelopmentRequestError("development_request_identity_mismatch")
                         envelope = await service.development_request(
                             arguments["request_id"], actor.user_key
                         )

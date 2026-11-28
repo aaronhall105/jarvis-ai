@@ -418,6 +418,48 @@ async def test_semantic_tools_use_original_text_and_keep_network_retry_identity(
 
 
 @pytest.mark.asyncio
+async def test_existing_request_reference_cannot_register_or_select_wrong_candidate(case):
+    improvement, _ = case
+    existing = await request(improvement)
+    identifier = existing["request_id"]
+    before = rows(improvement, "improvement_candidates")
+    ai = AIEngine.__new__(AIEngine)
+    ai.improvement = improvement
+    ai.external_runtime = None
+    names = {tool["name"] for tool in ai._development_tools(actor())}
+
+    async def call(name, arguments, original):
+        return await ai._execute_function(
+            name,
+            json.dumps(arguments),
+            "model rewritten text",
+            names,
+            "conversation",
+            actor(),
+            request_id="lookup-turn",
+            authorization_text=original,
+        )
+
+    for original in (
+        f"Retrieve existing development request {identifier} using get_development_request.",
+        "Retrieve existing development request [REDACTED] using get_development_request.",
+        f"Open request {identifier}",
+    ):
+        denied = await call("request_development", {}, original)
+        assert denied["result"]["success"] is False
+        assert denied["result"]["error"]["code"] == "existing_request_reference_requires_lookup"
+        assert rows(improvement, "improvement_candidates") == before
+
+    original = f"Retrieve existing development request {identifier}"
+    wrong = await call("get_development_request", {"request_id": str(uuid.uuid4())}, original)
+    assert wrong["result"]["error"]["code"] == "development_request_identity_mismatch"
+    retrieved = await call("get_development_request", {"request_id": identifier}, original)
+    assert retrieved["result"]["development_request"] == existing
+    assert sanitise_tool_events([retrieved])[0]["development_request"] == existing
+    assert rows(improvement, "improvement_candidates") == before
+
+
+@pytest.mark.asyncio
 async def test_semantic_actual_source_inspection_and_scope_proposal(case):
     improvement, root = case
     ai = AIEngine.__new__(AIEngine)
