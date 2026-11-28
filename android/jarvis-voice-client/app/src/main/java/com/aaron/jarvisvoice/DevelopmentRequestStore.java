@@ -41,8 +41,15 @@ final class DevelopmentRequestStore {
     }
 
     synchronized void acknowledge(JSONObject result) throws Exception {
+        acknowledgeLookup(result.getString("request_id"), result);
+    }
+
+    synchronized void acknowledgeLookup(String expectedId, JSONObject result) throws Exception {
+        requireId(expectedId);
         String id = result.getString("request_id");
         requireId(id);
+        if (!expectedId.equals(id))
+            throw new IllegalArgumentException("Development response identity mismatch.");
         if (!result.optBoolean("success") || result.optInt("candidate_id", 0) < 1)
             throw new IllegalArgumentException("Development request was not confirmed.");
         JSONObject pending = pending();

@@ -31,6 +31,26 @@ public class DevelopmentRequestStoreTest {
         assertEquals(request.getString("request_id"), first.lastRequestId());
     }
 
+    @Test public void lookupRequiresExactRequestedIdentityAndPersistsOnlyAfterConfirmation() throws Exception {
+        DevelopmentRequestStore store = new DevelopmentRequestStore(RuntimeEnvironment.getApplication());
+        String previous = "00000000-0000-4000-8000-000000000084";
+        String target = "00000000-0000-4000-8000-000000000085";
+        JSONObject old = new JSONObject().put("success", true).put("candidate_id", 84).put("request_id", previous);
+        JSONObject recovered = new JSONObject().put("success", true).put("candidate_id", 85).put("request_id", target);
+        store.acknowledge(old);
+        try { store.acknowledgeLookup(target, old); fail("wrong lookup identity acknowledged"); }
+        catch (IllegalArgumentException expected) { }
+        assertEquals(previous, store.lastRequestId());
+        store.acknowledgeLookup(target, recovered);
+        DevelopmentRequestStore restart = new DevelopmentRequestStore(RuntimeEnvironment.getApplication());
+        assertEquals(target, restart.lastRequestId());
+        assertNull(restart.pending());
+        JSONObject pending = restart.begin("A separate unconfirmed request");
+        try { restart.acknowledgeLookup(target, recovered); fail("uncertain submission retired"); }
+        catch (IllegalArgumentException expected) { }
+        assertEquals(pending.toString(), restart.pending().toString());
+    }
+
     @Test public void mismatchedResponseCannotRetireAnUncertainRequest() throws Exception {
         DevelopmentRequestStore store = new DevelopmentRequestStore(RuntimeEnvironment.getApplication());
         JSONObject request = store.begin("Improve response latency");

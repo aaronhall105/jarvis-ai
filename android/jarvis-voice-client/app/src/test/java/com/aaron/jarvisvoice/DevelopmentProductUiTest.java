@@ -20,6 +20,36 @@ import static org.junit.Assert.*;
 @RunWith(RobolectricTestRunner.class)
 @Config(sdk = 35)
 public class DevelopmentProductUiTest {
+    @Test public void nativeRecoveryRemainsAvailableAndMismatchedLookupCannotOfferPreparation() throws Exception {
+        try (ActivityController<AutonomyActivity> screen = Robolectric.buildActivity(AutonomyActivity.class).create()) {
+            AutonomyActivity activity = screen.get();
+            String previous = "00000000-0000-4000-8000-000000000084";
+            String target = "00000000-0000-4000-8000-000000000085";
+            JSONObject old = new JSONObject().put("success", true).put("request_id", previous)
+                .put("candidate_id", 84).put("status", "blocked");
+            JSONObject recovered = new JSONObject().put("success", true).put("request_id", target)
+                .put("candidate_id", 85).put("status", "ready");
+            DevelopmentRequestStore store = new DevelopmentRequestStore(activity);
+            store.acknowledge(old);
+            set(activity, "developmentRequest", old);
+            render(activity, new JSONObject().put("status", "STOPPED"));
+            assertTrue(buttons(activity).contains("Open existing development request"));
+            assertFalse(buttons(activity).contains("Review task preparation"));
+
+            Method callback = AutonomyActivity.class.getDeclaredMethod("requestCallback", String.class);
+            callback.setAccessible(true);
+            ((ImprovementApiClient.JsonCallback) callback.invoke(activity, target)).onSuccess(old);
+            assertFalse(buttons(activity).contains("Review task preparation"));
+            assertFalse(buttons(activity).contains("Prepare this exact task"));
+            assertEquals(previous, store.lastRequestId());
+
+            ((ImprovementApiClient.JsonCallback) callback.invoke(activity, target)).onSuccess(recovered);
+            assertEquals(target, store.lastRequestId());
+            assertTrue(buttons(activity).contains("Review task preparation"));
+            assertFalse(buttons(activity).contains("Prepare this exact task"));
+        }
+    }
+
     @Test public void unavailableAndExpiredEnvelopesNeverOfferDevelopmentApproval() throws Exception {
         try (ActivityController<AutonomyActivity> screen = Robolectric.buildActivity(AutonomyActivity.class).create()) {
             AutonomyActivity activity = screen.get();
