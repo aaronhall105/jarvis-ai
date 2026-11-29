@@ -149,7 +149,6 @@ def test_privileged_broker_services_keep_system_python_and_controller_hardening(
             "ExecStart=/usr/bin/python3 -I /usr/local/libexec/jarvis-autonomy-broker/entry.py "
         ) in text
     for setting in (
-        "User=root",
         "Group=root",
         "SupplementaryGroups=jarvis-autonomy",
         "CapabilityBoundingSet=CAP_DAC_READ_SEARCH CAP_SETUID CAP_SETGID",
@@ -165,4 +164,5 @@ def test_privileged_broker_services_keep_system_python_and_controller_hardening(
         "KillMode=control-group",
     ):
         assert setting in controller
+    assert not any(line.startswith("User=") for line in controller.splitlines())
     assert "CAP_SYS_ADMIN" not in controller.split("CapabilityBoundingSet=", 1)[1].splitlines()[0]

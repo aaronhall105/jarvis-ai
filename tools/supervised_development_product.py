@@ -377,6 +377,165 @@ def activation_request(
     }
 
 
+def retire_stale_approved_task(
+    reader: SupervisedDevelopmentController,
+    task_id: str,
+    state: dict[str, Any],
+    admission: sqlite3.Connection,
+) -> None:
+    """Retire, never renew, a demonstrably unadmitted stale owner-approved task.
+
+    The production caller holds the Guardian lock and requires quiescence.
+    A stale generation cannot authorize execution. Preserve signed records,
+    parameters, candidate claim, and all admission/activation history.
+    """
+    identifier(task_id)
+    if state.get("trusted") is not True or state.get("state") != "STOPPED":
+        raise Denied("development_retirement_guardian_not_stopped")
+    generation = state.get("generation")
+    identifier(generation)
+    reader.db.execute("BEGIN IMMEDIATE")
+    try:
+        pending = approved_task(reader, task_id, admission)
+        if pending["guardian_generation"] == generation:
+            raise Denied("development_retirement_generation_current")
+        row = reader.db.execute(
+            "SELECT state,started_at,provider_calls,evidence FROM tasks WHERE id=?", (task_id,)
+        ).fetchone()
+        if (
+            row is None
+            or row["state"] != "APPROVAL_REQUESTED"
+            or row["started_at"] is not None
+            or row["provider_calls"] != 0
+            or row["evidence"] is not None
+            or reader.db.execute("SELECT 1 FROM calls WHERE task_id=?", (task_id,)).fetchone()
+            is not None
+            or reader.db.execute(
+                "SELECT 1 FROM tasks WHERE id<>? AND state NOT IN ('FAILED','REVIEW_REQUIRED')",
+                (task_id,),
+            ).fetchone()
+            is not None
+        ):
+            raise Denied("development_retirement_reconciliation_required")
+        # A positive owner approval is not execution admission. Require exactly
+        # one matching approval, still unadmitted with no execution receipt.
+        matches = []
+        for approval_id, payload, status, receipt in admission.execute(
+            "SELECT approval_id,payload,status,receipt FROM development_admissions"
+        ):
+            value = json.loads(payload)
+            if value.get("task_id") == task_id:
+                matches.append((approval_id, status, receipt))
+        if matches != [(pending["request_ref"], "approved", None)]:
+            raise Denied("development_retirement_reconciliation_required")
+        evidence = canonical(
+            {
+                "stale_generation_retired": {
+                    "approved_generation": pending["guardian_generation"],
+                    "observed_generation": generation,
+                    "retired_at": int(time.time()),
+                    "reason": "owner_retired_unadmitted_stale_task",
+                }
+            }
+        ).decode("ascii")
+        reader.db.execute(
+            "UPDATE tasks SET state='FAILED',evidence=?,updated_at=? "
+            "WHERE id=? AND state='APPROVAL_REQUESTED' AND provider_calls=0 "
+            "AND started_at IS NULL AND evidence IS NULL",
+            (evidence, int(time.time()), task_id),
+        )
+        if reader.db.execute("SELECT changes()").fetchone()[0] != 1:
+            raise Denied("development_retirement_race")
+        reader.db.execute("COMMIT")
+    except BaseException:
+        if reader.db.in_transaction:
+            reader.db.execute("ROLLBACK")
+        raise
+
+
+def retire_stale_locally(task_id: str, policy: dict[str, Any]) -> None:
+    """Explicit local owner maintenance. No provider, execution or renewal."""
+    import subprocess
+
+    from tools.autonomy_broker_host import SAFE_ENV
+    from tools.autonomy_guardian import Guardian, UNIT
+
+    if (
+        os.geteuid() != 0
+        or os.getenv("SUDO_USER") != "aaron"
+        or os.getenv("SUDO_UID") != str(policy["operator_uid"])
+    ):
+        raise Denied("local_operator_sudo_required")
+    identifier(task_id)
+    guardian = Guardian()
+    with guardian.lock():
+        state = guardian.status()
+        if state.get("trusted") is not True or state.get("state") != "STOPPED":
+            raise Denied("development_retirement_guardian_not_stopped")
+        for unit in (CONTROLLER_UNIT, UNIT):
+            result = subprocess.run(
+                [
+                    "/usr/bin/systemctl",
+                    "show",
+                    "--no-pager",
+                    "-p",
+                    "LoadState",
+                    "-p",
+                    "ActiveState",
+                    "-p",
+                    "MainPID",
+                    "-p",
+                    "ControlPID",
+                    unit,
+                ],
+                env=SAFE_ENV,
+                stdin=subprocess.DEVNULL,
+                capture_output=True,
+                text=True,
+                check=True,
+                timeout=5,
+            )
+            values = dict(line.split("=", 1) for line in result.stdout.splitlines() if "=" in line)
+            if (
+                values.get("LoadState") != "loaded"
+                or values.get("ActiveState") not in {"inactive", "failed"}
+                or values.get("MainPID") != "0"
+                or values.get("ControlPID") != "0"
+            ):
+                raise Denied("development_retirement_controller_not_quiescent")
+        processes = subprocess.run(
+            ["/usr/bin/pgrep", "-u", str(policy["autonomy_uid"])],
+            env=SAFE_ENV,
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            timeout=5,
+        )
+        if processes.returncode != 1 or processes.stdout:
+            raise Denied("development_retirement_worker_not_quiescent")
+        info = CONTROLLER_DATABASE.lstat()
+        if (
+            not stat.S_ISREG(info.st_mode)
+            or info.st_nlink != 1
+            or info.st_uid != policy["autonomy_uid"]
+            or info.st_gid != policy["autonomy_gid"]
+            or stat.S_IMODE(info.st_mode) != 0o660
+            or any(path.is_symlink() for path in CONTROLLER_DATABASE.parents)
+        ):
+            raise Denied("development_retirement_database_untrusted")
+        reader = SupervisedDevelopmentController(CONTROLLER_DATABASE, existing_only=True)
+        try:
+            admission = readonly_ledger(ADMISSION_DATABASE)
+            try:
+                retire_stale_approved_task(reader, task_id, state, admission)
+            finally:
+                admission.close()
+        finally:
+            reader.close()
+        if guardian.status() != state:
+            raise Denied("development_retirement_outcome_requires_reconciliation")
+    print(json.dumps({"task_id": task_id, "status": "retired", "guardian": "STOPPED"}))
+
+
 class ProductOperator:
     """Operator-service adapter. Callbacks are fixed production code, never request fields."""
 

@@ -401,3 +401,79 @@ def test_manual_mode_keeps_the_one_call_cap(tmp_path, monkeypatch):
     finally:
         ledger.close()
         controller.close()
+
+
+def test_stale_unadmitted_manual_task_can_be_retired_without_rebinding(tmp_path):
+    from tools.supervised_development_product import retire_stale_approved_task
+
+    controller, task_id, value = submit(tmp_path)
+    state = {"trusted": True, "state": "STOPPED", "generation": str(uuid.uuid4())}
+    _broker, ledger, _request = manual_broker(tmp_path, state, controller)
+    try:
+        before = controller.snapshot(task_id)
+        admission_before = ledger.db.execute("SELECT * FROM development_admissions").fetchall()
+        retire_stale_approved_task(controller, task_id, state, ledger.db)
+        after = controller.snapshot(task_id)
+        assert after["state"] == FAILED
+        assert after["approval"] == before["approval"]
+        assert after["parameters"] == before["parameters"]
+        assert after["provider_calls"] == 0
+        assert (
+            after["evidence"]["stale_generation_retired"]["approved_generation"]
+            == value.guardian_generation
+        )
+        assert (
+            ledger.db.execute("SELECT * FROM development_admissions").fetchall() == admission_before
+        )
+        assert controller.pending_owner_task() is None
+        with pytest.raises(Denied):
+            retire_stale_approved_task(controller, task_id, state, ledger.db)
+        assert controller.snapshot(task_id) == after
+    finally:
+        ledger.close()
+        controller.close()
+
+
+@pytest.mark.parametrize(
+    "case",
+    ["current", "active", "untrusted", "admitted", "called", "started", "evidence", "other_task"],
+)
+def test_stale_retirement_refuses_uncertain_or_current_tasks(tmp_path, case):
+    from tools.supervised_development_product import retire_stale_approved_task
+
+    controller, task_id, value = submit(tmp_path)
+    state = {"trusted": True, "state": "STOPPED", "generation": str(uuid.uuid4())}
+    broker, ledger, request = manual_broker(tmp_path, state, controller)
+    try:
+        if case == "current":
+            state["generation"] = value.guardian_generation
+        elif case == "active":
+            state["state"] = "ACTIVE"
+        elif case == "untrusted":
+            state["trusted"] = False
+        elif case == "admitted":
+            state.update(state="ACTIVE", previous_generation=value.guardian_generation)
+            broker.admit(request, 1001)
+            state.update(state="STOPPED", generation=str(uuid.uuid4()))
+        elif case == "called":
+            controller.db.execute("UPDATE tasks SET provider_calls=1 WHERE id=?", (task_id,))
+        elif case == "started":
+            controller.db.execute("UPDATE tasks SET started_at=1 WHERE id=?", (task_id,))
+        elif case == "evidence":
+            controller.db.execute("UPDATE tasks SET evidence='{}' WHERE id=?", (task_id,))
+        else:
+            SupervisedDevelopmentPipeline(controller, NoExecution(), NoExecution()).submit(task())
+        before = controller.snapshot(task_id)
+        with pytest.raises(Denied):
+            retire_stale_approved_task(controller, task_id, state, ledger.db)
+        assert controller.snapshot(task_id) == before
+    finally:
+        ledger.close()
+        controller.close()
+
+
+def test_existing_only_controller_never_creates_database(tmp_path):
+    path = tmp_path / "absent.sqlite3"
+    with pytest.raises(LifecycleError):
+        SupervisedDevelopmentController(path, existing_only=True)
+    assert not path.exists()

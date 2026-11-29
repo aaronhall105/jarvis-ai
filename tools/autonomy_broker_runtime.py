@@ -573,6 +573,11 @@ def main(arguments: list[str]) -> int:
             from tools.supervised_development_runtime import main as serve_controller
 
             return serve_controller()
+        elif len(arguments) == 2 and arguments[0] == "development-retire-stale":
+            from tools.supervised_development_product import retire_stale_locally
+
+            retire_stale_locally(arguments[1], policy)
+            return 0
         elif arguments == ["development-controller-init"]:
             from tools.supervised_development_runtime import initialize_controller_database
 
