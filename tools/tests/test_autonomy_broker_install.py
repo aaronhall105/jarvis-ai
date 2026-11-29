@@ -182,7 +182,7 @@ def test_controller_unit_uses_pinned_database_group_without_broad_dac_access(reh
         for path, (data, _mode) in files.items()
         if path.name == "jarvis-autonomy-broker-development-controller.service"
     )
-    assert "User=root" in unit
+    assert not any(line.startswith("User=") for line in unit.splitlines())
     assert "Group=root" in unit
     assert "SupplementaryGroups=jarvis-autonomy" in unit
     assert "CAP_DAC_READ_SEARCH" in unit
@@ -1609,7 +1609,7 @@ def test_timed_product_failed_upgrade_restores_exact_source(rehearsal, monkeypat
 PR145_SOURCE_COMMIT = "7d73ada986995764ac8274e6e2b0539723a254b5"
 
 
-def _pr145_frozen_payload():
+def _pr145_frozen_payload(commit=PR145_SOURCE_COMMIT):
     result = {}
     for path in installer.timed_review_payload_paths():
         if path == installer.LIB / "tools/__init__.py":
@@ -1630,7 +1630,7 @@ def _pr145_frozen_payload():
             else:
                 raise AssertionError("Unexpected protected PR145 source path")
             data = subprocess.check_output(
-                ["git", "-C", str(installer.ROOT), "show", f"{PR145_SOURCE_COMMIT}:{src}"]
+                ["git", "-C", str(installer.ROOT), "show", f"{commit}:{src}"]
             )
         result[path] = (data, 0o644)
     assert len(result) == 40
@@ -1773,7 +1773,7 @@ def test_pr145_rejects_modified_old_payload_even_with_rewritten_file_digest(rehe
         installer._verified_current_install(files)
 
 
-def _bind_pr145_fixture_to_production_identity(paths, guardian):
+def _bind_pr145_fixture_to_production_identity(paths, guardian, expected=installer.PR145_BUNDLE):
     """Represent reviewed PR145 bytes in a disposable installation.
 
     The production fingerprint is never monkeypatched. Installed fixture
@@ -1798,7 +1798,7 @@ def _bind_pr145_fixture_to_production_identity(paths, guardian):
 
     assert len(installed) == 40
     assert installer.fingerprint(installed) == record["bundle"]
-    assert installer.fingerprint(production) == installer.PR145_BUNDLE
+    assert installer.fingerprint(production) == expected
 
     expected_files = {str(path) for path in installed}
     expected_files.add(str(paths["POLICY"]))
@@ -1811,7 +1811,7 @@ def _bind_pr145_fixture_to_production_identity(paths, guardian):
         assert record["files"][str(destination)] == (hashlib.sha256(content).hexdigest())
 
     # The marker must describe the original reviewed PR145 bundle.
-    record["bundle"] = installer.PR145_BUNDLE
+    record["bundle"] = expected
     marker.write_bytes(canonical(record))
 
     # The test Guardian must pin the updated test marker.
@@ -1825,3 +1825,44 @@ def _bind_pr145_fixture_to_production_identity(paths, guardian):
 
     assert guardian.status()["trusted"] is True
     assert guardian.status()["state"] == "STOPPED"
+
+
+def test_manual_review_predecessor_exact_pin():
+    old = _pr145_frozen_payload(commit="7bb0a4bda5ec276fabcd0545fdeb09c55aa8cf01")
+    assert installer.fingerprint(old) == installer.MANUAL_REVIEW_BUNDLE
+    assert installer.fingerprint(installer.payload()) == installer.UPGRADE_BUNDLE
+    assert installer.MANUAL_REVIEW_BUNDLE != installer.UPGRADE_BUNDLE
+
+
+def test_manual_review_bundle_upgrade_preserves_pending_task_bytes(rehearsal, monkeypatch):
+    files, policy, guardian, commands, _original, paths = rehearsal
+    old = _pr145_frozen_payload(commit="7bb0a4bda5ec276fabcd0545fdeb09c55aa8cf01")
+    installer.install(old, policy)
+    _bind_pr145_fixture_to_production_identity(
+        paths, guardian, expected=installer.MANUAL_REVIEW_BUNDLE
+    )
+    monkeypatch.setattr(installer, "UPGRADE_BUNDLE", installer.fingerprint(files))
+    database = paths["BASE"] / "work/supervised-development.sqlite3"
+    database.parent.mkdir(parents=True, exist_ok=True)
+    database.write_bytes(b"preserve original approved task fixture")
+    database.chmod(0o660)
+    before = database.read_bytes()
+    old_state = guardian.state()
+    original_run = subprocess.run
+
+    def integration_stopped(arguments, **kwargs):
+        if (
+            arguments[:2] == ["/usr/bin/systemctl", "show"]
+            and arguments[-1] in installer.INTEGRATION_UNITS
+        ):
+            return subprocess.CompletedProcess(
+                arguments, 0, "LoadState=loaded\nActiveState=inactive\n", ""
+            )
+        return original_run(arguments, **kwargs)
+
+    monkeypatch.setattr(subprocess, "run", integration_stopped)
+    commands.reset_mock()
+    installer.upgrade(files, policy)
+    assert database.read_bytes() == before
+    assert guardian.state() == old_state
+    assert guardian.status()["trusted"] is True

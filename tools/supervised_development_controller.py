@@ -99,18 +99,23 @@ class SupervisedDevelopmentController:
         *,
         read_only: bool = False,
         database_mode: int = 0o600,
+        existing_only: bool = False,
     ) -> None:
         self.database = Path(database)
-        if read_only:
+        if read_only or existing_only:
             if self.database.is_symlink() or not self.database.is_file():
                 raise LifecycleError("controller_database_unavailable")
             if any(parent.is_symlink() for parent in self.database.parents):
                 raise LifecycleError("controller_database_path_untrusted")
             self.db = sqlite3.connect(
-                f"file:{self.database.resolve()}?mode=ro", uri=True, timeout=5
+                f"file:{self.database.resolve()}?mode={'ro' if read_only else 'rw'}",
+                uri=True,
+                timeout=5,
+                isolation_level=None,
             )
             self.db.row_factory = sqlite3.Row
-            self.db.execute("PRAGMA query_only=ON")
+            if read_only:
+                self.db.execute("PRAGMA query_only=ON")
             columns = {row[1] for row in self.db.execute("PRAGMA table_info(tasks)").fetchall()}
             if not {"id", "state", "parameters", "approval"}.issubset(columns):
                 self.db.close()

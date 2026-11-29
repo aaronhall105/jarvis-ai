@@ -7,7 +7,8 @@ StartLimitBurst=3
 
 [Service]
 Type=simple
-User=root
+# System services default to root. Explicit root UID setup can drop CAP_SETUID
+# on systemd 259 when the seccomp setup path is used. Keep the bounded caps.
 Group=root
 SupplementaryGroups=jarvis-autonomy
 ExecStart=/usr/bin/python3 -I /usr/local/libexec/jarvis-autonomy-broker/entry.py development-controller
