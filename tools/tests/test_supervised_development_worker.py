@@ -607,3 +607,37 @@ def test_zero_executed_tests_or_early_success_exit_is_not_verification(tmp_path,
     with pytest.raises(LifecycleError, match="worker_validation_failed"):
         worker.run(_task(sha), call_ledger=RecordingLedger())
     assert worker.actual_provider_calls == 1
+
+
+def test_clone_uses_only_ephemeral_exact_source_git_trust(tmp_path, monkeypatch):
+    root, _ = _repo(tmp_path)
+    worker = BoundedDevelopmentWorker(root, worktree_root=tmp_path / "worktrees")
+    worker.worktree_root.mkdir()
+    destination = worker.worktree_root / "clone"
+    original_run = subprocess.run
+    captured = []
+
+    def observe(argv, **kwargs):
+        if "clone" in argv and "--no-local" in argv:
+            config = Path(kwargs["env"]["GIT_CONFIG_GLOBAL"])
+            assert config.is_file() and config != Path("/dev/null")
+            values = subprocess.check_output(
+                ["git", "config", "--file", str(config), "--get-all", "safe.directory"], text=True
+            ).splitlines()
+            assert values == [str(root.resolve()), str(root.resolve() / ".git")]
+            assert "*" not in values
+            captured.append(config)
+        return original_run(argv, **kwargs)
+
+    monkeypatch.setattr(subprocess, "run", observe)
+    worker._run_git(
+        "clone",
+        "--no-local",
+        "--no-hardlinks",
+        "--no-checkout",
+        str(root),
+        str(destination),
+        cwd=worker.worktree_root,
+    )
+    assert len(captured) == 1 and not captured[0].exists()
+    assert (destination / ".git").is_dir()

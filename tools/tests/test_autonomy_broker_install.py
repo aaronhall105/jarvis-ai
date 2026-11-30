@@ -1833,14 +1833,27 @@ def test_manual_review_predecessor_exact_pin():
     assert installer.fingerprint(installer.payload()) == installer.UPGRADE_BUNDLE
     assert installer.MANUAL_REVIEW_BUNDLE != installer.UPGRADE_BUNDLE
 
+    worker_launch = _pr145_frozen_payload(commit="1be84507dc6c0fdf8a51d9a0f7766faa00571961")
+    assert installer.fingerprint(worker_launch) == installer.WORKER_LAUNCH_BUNDLE
+    assert installer.WORKER_LAUNCH_BUNDLE != installer.UPGRADE_BUNDLE
 
-def test_manual_review_bundle_upgrade_preserves_pending_task_bytes(rehearsal, monkeypatch):
+
+@pytest.mark.parametrize(
+    "commit,expected",
+    [
+        ("7bb0a4bda5ec276fabcd0545fdeb09c55aa8cf01", installer.MANUAL_REVIEW_BUNDLE),
+        ("1be84507dc6c0fdf8a51d9a0f7766faa00571961", installer.WORKER_LAUNCH_BUNDLE),
+    ],
+)
+def test_manual_review_bundle_upgrade_preserves_pending_task_bytes(
+    rehearsal, monkeypatch, commit, expected
+):
     files, policy, guardian, commands, _original, paths = rehearsal
-    old = _pr145_frozen_payload(commit="7bb0a4bda5ec276fabcd0545fdeb09c55aa8cf01")
+    old = _pr145_frozen_payload(commit=commit)
+    # Fixture paths differ from production paths. The binding helper
+    # independently reconstructs and verifies the production fingerprint.
     installer.install(old, policy)
-    _bind_pr145_fixture_to_production_identity(
-        paths, guardian, expected=installer.MANUAL_REVIEW_BUNDLE
-    )
+    _bind_pr145_fixture_to_production_identity(paths, guardian, expected=expected)
     monkeypatch.setattr(installer, "UPGRADE_BUNDLE", installer.fingerprint(files))
     database = paths["BASE"] / "work/supervised-development.sqlite3"
     database.parent.mkdir(parents=True, exist_ok=True)

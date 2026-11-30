@@ -487,3 +487,59 @@ def test_controller_diagnostic_readiness_denial(monkeypatch, capsys):
     assert "JARVIS_DEV_STAGE=guardian_check" in output
     assert "JARVIS_DEV_STAGE=readiness_check" in output
     assert "JARVIS_DEV_STAGE=readiness_pass" not in output
+
+
+def test_sealed_snapshot_requires_exact_detached_readonly_tree(tmp_path):
+    import os
+    import pytest
+    from tools import supervised_development_runtime as runtime
+    from tools.supervised_development_controller import LifecycleError
+
+    source, sha = _source(tmp_path)
+    snapshot = tmp_path / "sealed"
+    subprocess.run(
+        [
+            "git",
+            "clone",
+            "--no-local",
+            "--no-hardlinks",
+            "--no-checkout",
+            str(source),
+            str(snapshot),
+        ],
+        check=True,
+    )
+    subprocess.run(["git", "-C", str(snapshot), "checkout", "--detach", sha], check=True)
+    subprocess.run(["git", "-C", str(snapshot), "remote", "remove", "origin"], check=True)
+    paths = [snapshot, *snapshot.rglob("*")]
+    for path in sorted(paths, key=lambda item: len(item.parts), reverse=True):
+        path.chmod(0o555 if path.is_dir() or path.stat().st_mode & 0o111 else 0o444)
+    try:
+        runtime._validate_snapshot_tree(snapshot, sha, owner_uid=os.getuid())
+        with pytest.raises(LifecycleError, match="worker_snapshot_identity_invalid"):
+            runtime._validate_snapshot_tree(snapshot, "0" * 40, owner_uid=os.getuid())
+        file = snapshot / "tools/developer_session_diagnostics.py"
+        file.chmod(0o644)
+        with pytest.raises(LifecycleError, match="worker_snapshot_untrusted"):
+            runtime._validate_snapshot_tree(snapshot, sha, owner_uid=os.getuid())
+        file.chmod(0o444)
+        config = snapshot / ".git/config"
+        config.chmod(0o644)
+        original = config.read_text()
+        config.write_text(original + "\n[include]\npath=/tmp/untrusted\n")
+        config.chmod(0o444)
+        with pytest.raises(LifecycleError, match="worker_snapshot_git_config_untrusted"):
+            runtime._validate_snapshot_tree(snapshot, sha, owner_uid=os.getuid())
+    finally:
+        for path in paths:
+            path.chmod(0o755 if path.is_dir() else 0o644)
+
+
+def test_snapshot_path_cannot_be_selected_by_request():
+    import pytest
+    from tools import supervised_development_runtime as runtime
+    from tools.supervised_development_controller import LifecycleError
+
+    for value in ("../other", "a" * 39, "A" * 40, "/etc/passwd"):
+        with pytest.raises(LifecycleError, match="worker_snapshot_identity_invalid"):
+            runtime._sealed_worker_source(value)
