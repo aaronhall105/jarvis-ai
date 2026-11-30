@@ -125,33 +125,68 @@ class BoundedDevelopmentWorker:
         }
 
     def _run_git(self, *args: str, cwd: Path) -> str:
-        return subprocess.run(
-            [
-                "/usr/bin/git",
-                "-c",
-                "safe.directory=" + str(cwd),
-                "-c",
-                "core.hooksPath=/dev/null",
-                "-c",
-                "core.fsmonitor=false",
-                "-c",
-                "core.attributesFile=/dev/null",
-                *args,
-            ],
-            cwd=cwd,
-            check=True,
-            text=True,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            timeout=10,
-            env={
-                "PATH": "/usr/bin:/bin",
-                "HOME": "/nonexistent",
-                "GIT_CONFIG_NOSYSTEM": "1",
-                "GIT_CONFIG_GLOBAL": "/dev/null",
-                "GIT_TERMINAL_PROMPT": "0",
-            },
-        ).stdout.strip()
+        environment = {
+            "PATH": "/usr/bin:/bin",
+            "HOME": "/nonexistent",
+            "GIT_CONFIG_NOSYSTEM": "1",
+            "GIT_CONFIG_GLOBAL": "/dev/null",
+            "GIT_TERMINAL_PROMPT": "0",
+            "GIT_NO_REPLACE_OBJECTS": "1",
+        }
+        command = [
+            "/usr/bin/git",
+            "--no-optional-locks",
+            "-c",
+            "safe.directory=" + str(cwd),
+            "-c",
+            "core.hooksPath=/dev/null",
+            "-c",
+            "core.fsmonitor=false",
+            "-c",
+            "core.attributesFile=/dev/null",
+            *args,
+        ]
+
+        def invoke() -> str:
+            return subprocess.run(
+                command,
+                cwd=cwd,
+                check=True,
+                text=True,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                timeout=10,
+                env=environment,
+            ).stdout.strip()
+
+        if not args or args[0] != "clone":
+            return invoke()
+        # Local upload-pack can discard command-scoped safe.directory settings.
+        # Use a private, short-lived global-config substitute for this clone
+        # only. Never read or modify the operator's Git configuration and never
+        # grant wildcard safe.directory trust. The source is fixed at creation.
+        with tempfile.TemporaryDirectory(prefix="jarvis-clone-config-") as folder:
+            configuration = Path(folder) / "config"
+            for path in (self.source_root, self.source_root / ".git"):
+                subprocess.run(
+                    [
+                        "/usr/bin/git",
+                        "config",
+                        "--file",
+                        str(configuration),
+                        "--add",
+                        "safe.directory",
+                        str(path),
+                    ],
+                    check=True,
+                    stdin=subprocess.DEVNULL,
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.PIPE,
+                    timeout=5,
+                    env=environment,
+                )
+            environment["GIT_CONFIG_GLOBAL"] = str(configuration)
+            return invoke()
 
     def _prompt(self, task: Any, files: dict[str, str]) -> str:
         encoded = json.dumps(

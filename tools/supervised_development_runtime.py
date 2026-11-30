@@ -8,12 +8,15 @@ Guardian approvals, and then invokes the bounded worker exactly once.
 
 from __future__ import annotations
 
+import configparser
 import hashlib
 import json
 import os
+import pwd
 import re
 import signal
 import sqlite3
+import stat
 import subprocess
 import sys
 import time
@@ -58,6 +61,7 @@ from tools.supervised_development_scope import editable_path
 # substitute or populated copy.
 GOVERNOR_DATABASE = Path("/home/aaron/.local/share/jarvis-runtime/data/jarvis_improvement.db")
 WORKTREE_ROOT = Path("/var/lib/jarvis-autonomy-broker/worktrees")
+WORKER_SOURCE_SNAPSHOTS = Path("/home/aaron/.local/share/jarvis-runtime/source-snapshots")
 PROTECTED_SCOPE_PREFIXES = (
     "tools/autonomy_",
     "tools/supervised_development_",
@@ -69,6 +73,40 @@ OWNER_ID = "enrolled-operator"
 POLL_SECONDS = 2
 WORKER_FENCE_SECONDS = 0.25
 WORKER_ENTRY = "/usr/local/libexec/jarvis-autonomy-broker/entry.py"
+WORKER_FAILURE_CODES = frozenset(
+    {
+        "worker_snapshot_identity_invalid",
+        "worker_snapshot_untrusted",
+        "worker_snapshot_git_config_untrusted",
+        "worker_snapshot_parent_untrusted",
+        "worker_snapshot_unavailable",
+        "trusted_source_snapshot_unavailable",
+        "execution_task_parameters_mismatch",
+        "source_drift_before_admission",
+        "trusted_execution_admission_unavailable",
+        "invalid_admission_attestation",
+        "untrusted_admission_peer",
+        "malformed_admission_response",
+        "admission_parameters_mismatch",
+        "worker_source_drift",
+        "worker_source_dirty",
+        "verification_sandbox_unavailable",
+        "verification_interrupted",
+        "worker_validation_failed",
+        "provider_usage_unverified",
+        "provider_budget_preflight_failed",
+        "provider_sdk_unavailable",
+        "provider_cost_exceeded",
+        "provider_prompt_too_large",
+        "structured_response_invalid",
+        "structured_response_schema",
+        "whole_cycle_deadline_expired",
+        "deadline_expired",
+        "git_subprocess_failed",
+        "operating_system_error",
+        "unclassified_failure",
+    }
+)
 
 
 def _configured_call_limit() -> int:
@@ -107,10 +145,13 @@ def _execution_readiness(
     if not os.environ.get("OPENAI_API_KEY", "").strip():
         raise LifecycleError("provider_credential_unavailable")
     configuration = _provider_configuration()
+    execution_source = (
+        _sealed_worker_source(task.source_sha) if source_root == CANONICAL else source_root
+    )
     worker = ExistingSelfDevelopmentWorker(
         object(),
         {
-            "JARVIS_AUTHORITATIVE_WORKSPACE": str(source_root),
+            "JARVIS_AUTHORITATIVE_WORKSPACE": str(execution_source),
             "JARVIS_SUPERVISED_WORKTREE_ROOT": str(worktree_root),
             **configuration,
         },
@@ -125,17 +166,17 @@ def _execution_readiness(
         raise LifecycleError("trusted_source_snapshot_unavailable")
     files = {}
     for path in task.allowed_paths:
-        source = source_root / path
+        source = execution_source / path
         if (
             not editable_path(path)
             or source.is_symlink()
-            or not source.resolve().is_relative_to(source_root.resolve())
+            or not source.resolve().is_relative_to(execution_source.resolve())
         ):
             raise LifecycleError("worker_source_path_invalid")
         files[path] = (
-            _trusted_source_git_bytes(source_root, "show", task.source_sha + ":" + path).decode(
-                "utf-8"
-            )
+            _trusted_source_git_bytes(
+                execution_source, "show", task.source_sha + ":" + path
+            ).decode("utf-8")
             if source.exists()
             else ""
         )
@@ -195,6 +236,99 @@ def _trusted_source_git_bytes(source_root: Path, *arguments: str) -> bytes:
 
 def _trusted_source_git(source_root: Path, *arguments: str) -> str:
     return _trusted_source_git_bytes(source_root, *arguments).decode("utf-8", "strict").strip()
+
+
+def _validate_snapshot_tree(root: Path, source_sha: str, *, owner_uid: int = 0) -> None:
+    """Check the detached, standalone, sealed Git snapshot before using Git.
+
+    The owner override is for disposable unit fixtures only. Production always
+    requires root-owned files. No environment or task field selects a path.
+    """
+    if not re.fullmatch(r"[0-9a-f]{40}", source_sha):
+        raise LifecycleError("worker_snapshot_identity_invalid")
+    try:
+        pending = [root]
+        while pending:
+            path = pending.pop()
+            metadata = path.lstat()
+            if metadata.st_uid != owner_uid:
+                raise LifecycleError("worker_snapshot_untrusted")
+            mode = stat.S_IMODE(metadata.st_mode)
+            if stat.S_ISDIR(metadata.st_mode) and mode == 0o555:
+                pending.extend(path.iterdir())
+            elif (
+                not stat.S_ISREG(metadata.st_mode)
+                or metadata.st_nlink != 1
+                or mode not in {0o444, 0o555}
+            ):
+                raise LifecycleError("worker_snapshot_untrusted")
+        git = root / ".git"
+        if not git.is_dir() or (git / "HEAD").read_text().strip() != source_sha:
+            raise LifecycleError("worker_snapshot_identity_invalid")
+        # The deployment creates a fresh local clone, detaches HEAD and removes
+        # origin. Reject alternate object stores, worktrees, remotes, replace
+        # refs and any injected Git configuration before invoking Git.
+        for relative in (
+            "commondir",
+            "gitdir",
+            "objects/info/alternates",
+            "objects/info/http-alternates",
+            "info/grafts",
+            "refs/replace",
+        ):
+            if os.path.lexists(git / relative):
+                raise LifecycleError("worker_snapshot_untrusted")
+        packed = git / "packed-refs"
+        if packed.exists() and b" refs/replace/" in packed.read_bytes():
+            raise LifecycleError("worker_snapshot_untrusted")
+        config = configparser.ConfigParser(interpolation=None, strict=True)
+        config.read_string((git / "config").read_text())
+        if (
+            config.sections() != ["core"]
+            or config.defaults()
+            or dict(config["core"])
+            != {
+                "repositoryformatversion": "0",
+                "filemode": "true",
+                "bare": "false",
+                "logallrefupdates": "true",
+            }
+        ):
+            raise LifecycleError("worker_snapshot_git_config_untrusted")
+    except (OSError, ValueError, configparser.Error) as exc:
+        raise LifecycleError("worker_snapshot_unavailable") from exc
+    if _trusted_source_git(
+        root, "rev-parse", "--verify", "HEAD^{commit}"
+    ) != source_sha or _trusted_source_git(root, "status", "--porcelain", "--untracked-files=all"):
+        raise LifecycleError("worker_snapshot_identity_invalid")
+
+
+def _sealed_worker_source(source_sha: str) -> Path:
+    """Resolve only the existing Core deployment snapshot for the signed SHA.
+
+    The local operator already controls canonical source and deployment. The
+    sealed tree itself must be root-owned; no ancestor can be writable by the
+    restricted worker. The coordinator continues to check canonical source.
+    """
+    if not re.fullmatch(r"[0-9a-f]{40}", source_sha):
+        raise LifecycleError("worker_snapshot_identity_invalid")
+    root = WORKER_SOURCE_SNAPSHOTS / (source_sha + "-git")
+    try:
+        operator = pwd.getpwnam("aaron")
+        for parent in root.parents:
+            metadata = parent.lstat()
+            if (
+                not stat.S_ISDIR(metadata.st_mode)
+                or metadata.st_uid not in {0, operator.pw_uid}
+                or metadata.st_mode & 0o002
+                or (metadata.st_mode & 0o020 and metadata.st_gid not in {0, operator.pw_gid})
+                or (os.geteuid() != 0 and os.access(parent, os.W_OK))
+            ):
+                raise LifecycleError("worker_snapshot_parent_untrusted")
+    except (OSError, KeyError) as exc:
+        raise LifecycleError("worker_snapshot_unavailable") from exc
+    _validate_snapshot_tree(root, source_sha)
+    return root
 
 
 class GovernorCandidateSource:
@@ -631,8 +765,16 @@ class SupervisedDevelopmentRuntime:
                 worker_stderr or "",
             )
             last = stages[-1] if stages else "not_reported"
+            reasons = re.findall(
+                r"(?m)^JARVIS_DEV_WORKER_ERROR=([a-z_]{1,64})$", worker_stderr or ""
+            )
+            reason = (
+                reasons[-1]
+                if reasons and reasons[-1] in WORKER_FAILURE_CODES
+                else "unclassified_failure"
+            )
             print(
-                "JARVIS_DEV_STAGE=worker_failed WORKER_LAST=" + last,
+                "JARVIS_DEV_STAGE=worker_failed WORKER_LAST=" + last + " WORKER_ERROR=" + reason,
                 file=sys.stderr,
                 flush=True,
             )
@@ -884,7 +1026,7 @@ def worker_main(task_id: str) -> int:
     print("JARVIS_DEV_WORKER_STAGE=startup_verified", file=sys.stderr, flush=True)
     controller = SupervisedDevelopmentController(CONTROLLER_DATABASE, database_mode=0o660)
     print("JARVIS_DEV_WORKER_STAGE=controller_open", file=sys.stderr, flush=True)
-    source = GovernorCandidateSource(GOVERNOR_DATABASE, source_root=CANONICAL)
+    source = GovernorCandidateSource(GOVERNOR_DATABASE)
     print("JARVIS_DEV_WORKER_STAGE=source_open", file=sys.stderr, flush=True)
     try:
         runtime = SupervisedDevelopmentRuntime(
@@ -897,10 +1039,14 @@ def worker_main(task_id: str) -> int:
         if existing is None or existing[0] != task_id:
             raise LifecycleError("development_task_missing")
         task = existing[1]
+        print("JARVIS_DEV_WORKER_STAGE=source_snapshot_check", file=sys.stderr, flush=True)
+        execution_source = _sealed_worker_source(task.source_sha)
+        runtime.source_root = execution_source
+        print("JARVIS_DEV_WORKER_STAGE=source_snapshot_pass", file=sys.stderr, flush=True)
         worker = ExistingSelfDevelopmentWorker(
             object(),
             {
-                "JARVIS_AUTHORITATIVE_WORKSPACE": str(CANONICAL),
+                "JARVIS_AUTHORITATIVE_WORKSPACE": str(execution_source),
                 "JARVIS_SUPERVISED_WORKTREE_ROOT": str(WORKTREE_ROOT),
                 **_provider_configuration(),
             },
@@ -911,6 +1057,15 @@ def worker_main(task_id: str) -> int:
         print(json.dumps(result, sort_keys=True))
         return 0
     except BaseException as exc:
+        if isinstance(exc, LifecycleError) and str(exc) in WORKER_FAILURE_CODES:
+            reason = str(exc)
+        elif isinstance(exc, subprocess.CalledProcessError):
+            reason = "git_subprocess_failed"
+        elif isinstance(exc, OSError):
+            reason = "operating_system_error"
+        else:
+            reason = "unclassified_failure"
+        print("JARVIS_DEV_WORKER_ERROR=" + reason, file=sys.stderr, flush=True)
         print(json.dumps({"error": type(exc).__name__}), flush=True)
         return 1
     finally:
