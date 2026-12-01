@@ -35,7 +35,9 @@ RestrictSUIDSGID=true
 RestrictNamespaces=user mnt pid net ipc uts
 LockPersonality=true
 RestrictRealtime=true
-RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+# Bubblewrap configures loopback using NETLINK_ROUTE in its private network namespace.
+# This permits the socket family, not additional host capabilities.
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
 TasksMax=32
 MemoryMax=512M
 CPUQuota=100%
