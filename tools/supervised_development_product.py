@@ -28,6 +28,7 @@ from cryptography.hazmat.primitives.asymmetric import ec
 from tools.autonomy_broker import Denied, Ledger, Request, canonical, identifier
 from tools.supervised_development_controller import (
     CONTROLLER_DATABASE,
+    LifecycleError,
     SupervisedDevelopmentController,
     approval_current,
 )
@@ -453,7 +454,183 @@ def retire_stale_approved_task(
         raise
 
 
+def close_accounted_attempt(
+    reader: SupervisedDevelopmentController,
+    task_id: str,
+    state: dict[str, Any],
+    admission: sqlite3.Connection,
+    operator: sqlite3.Connection,
+) -> None:
+    """Owner abandons a completed one-call v2 attempt with no proposal.
+
+    No call, approval, admission, activation, or generated workspace is changed.
+    The production caller holds the Guardian lock and verifies quiescence and
+    both protected audit ledgers. This is not a generic reconciliation bypass.
+    """
+    from tools.supervised_development_broker import APPROVAL_FIELDS, _fingerprint, _validate_limits
+    from tools.supervised_development_controller import _validate_admission_response
+
+    identifier(task_id)
+    generation = state.get("generation")
+    identifier(generation)
+    if state.get("trusted") is not True or state.get("state") != "STOPPED":
+        raise Denied("development_accounted_close_guardian_not_stopped")
+    reader.db.execute("BEGIN IMMEDIATE")
+    try:
+        row = reader._task(task_id)
+        params = json.loads(row["parameters"])
+        approval = json.loads(row["approval"] or "{}")
+        if (
+            row["state"] != "RECONCILIATION_REQUIRED"
+            or row["started_at"] is None
+            or row["evidence"] is not None
+            or row["provider_calls"] != 1
+            or params.get("max_calls") != 1
+            or approval.get("approval_version") != 2
+            or approval.get("expires_at") != 0
+            or approval.get("task_id") != task_id
+            or approval.get("guardian_generation") == generation
+            or reader.db.execute(
+                "SELECT 1 FROM tasks WHERE id<>? AND state NOT IN ('FAILED','REVIEW_REQUIRED')",
+                (task_id,),
+            ).fetchone()
+            is not None
+        ):
+            raise Denied("development_accounted_close_requires_reconciliation")
+        identifier(approval["request_ref"])
+        identifier(approval["guardian_generation"])
+        cost = reader._accounted_cost(row)
+        request = {
+            "task_id": task_id,
+            "approval_id": approval["request_ref"],
+            "source_sha": params["base_sha"],
+            "parameters_sha256": hashlib.sha256(row["parameters"].encode()).hexdigest(),
+            **{
+                k: params[k]
+                for k in (
+                    "allowed_paths",
+                    "provider",
+                    "model",
+                    "max_calls",
+                    "max_cost_usd",
+                    "deadline_seconds",
+                )
+            },
+        }
+        if approval.get("parameters_sha256") != request["parameters_sha256"]:
+            raise Denied("development_accounted_close_approval_mismatch")
+        matches = []
+        for approval_id, raw, fingerprint, status, receipt in admission.execute(
+            "SELECT approval_id,payload,fingerprint,status,receipt FROM development_admissions"
+        ):
+            body = json.loads(raw)
+            if body.get("task_id") == task_id:
+                matches.append((approval_id, body, fingerprint, status, receipt))
+        if len(matches) != 1:
+            raise Denied("development_accounted_close_admission_mismatch")
+        approval_id, body, fingerprint, status, raw_receipt = matches[0]
+        if (
+            approval_id != request["approval_id"]
+            or status != "admitted"
+            or raw_receipt is None
+            or set(body) != APPROVAL_FIELDS - {"signature"}
+            or _fingerprint(body) != fingerprint
+            or body.get("action") != "approve_development"
+            or body.get("version") != 2
+            or body.get("expires_at") != 0
+            or body.get("guardian_generation") != approval["guardian_generation"]
+            or any(
+                body.get("request_id" if k == "approval_id" else k) != v for k, v in request.items()
+            )
+        ):
+            raise Denied("development_accounted_close_admission_mismatch")
+        _validate_limits(body)
+        receipt = json.loads(raw_receipt)
+        _validate_admission_response(receipt, request, approval_version=2)
+        if receipt["guardian_generation"] == generation:
+            raise Denied("development_accounted_close_generation_current")
+        # The admission receipt is already protected by the activation fence.
+        # Independently verify the corresponding persisted activation record.
+        activations = []
+        for raw, activation_status, activation_fingerprint in operator.execute(
+            "SELECT p.body,c.status,c.fingerprint FROM development_product_requests p "
+            "JOIN calls c ON p.id=c.id WHERE p.action='activate_development'"
+        ):
+            value = json.loads(raw)
+            if value.get("task_id") == task_id:
+                activations.append((value, activation_status, activation_fingerprint))
+        if len(activations) != 1:
+            raise Denied("development_accounted_close_activation_mismatch")
+        activation, activation_status, activation_fingerprint = activations[0]
+        recorded = Request(
+            {
+                "request_id": activation["request_id"],
+                "goal_id": activation["request_id"],
+                "source_sha": activation["source_sha"],
+                "operation": "operator_control",
+                "signed_request": activation,
+            }
+        )
+        if (
+            activation_status != "completed"
+            or recorded.fingerprint != activation_fingerprint
+            or set(activation) != ACTIVATION_FIELDS
+            or activation.get("action") != "activate_development"
+            or activation.get("guardian_generation") != approval["guardian_generation"]
+            or any(
+                activation.get(k) != request[k]
+                for k in ("task_id", "approval_id", "source_sha", "parameters_sha256")
+            )
+        ):
+            raise Denied("development_accounted_close_activation_mismatch")
+        call_rows = reader.db.execute(
+            "SELECT * FROM calls WHERE task_id=? ORDER BY call_id", (task_id,)
+        ).fetchall()
+        evidence = canonical(
+            {
+                "owner_closed_accounted_attempt": {
+                    "previous_state": "RECONCILIATION_REQUIRED",
+                    "reason": "owner_abandoned_accounted_unverified_attempt",
+                    "approval_id": approval_id,
+                    "approved_generation": approval["guardian_generation"],
+                    "admitted_generation": receipt["guardian_generation"],
+                    "observed_generation": generation,
+                    "parameters_sha256": request["parameters_sha256"],
+                    "admission_sha256": digest(receipt),
+                    "activation_sha256": digest(activation),
+                    "call_ledger_sha256": digest([dict(call) for call in call_rows]),
+                    "provider_calls": row["provider_calls"],
+                    "actual_cost_usd": cost,
+                    "closed_at": int(time.time()),
+                }
+            }
+        ).decode("ascii")
+        reader.db.execute(
+            "UPDATE tasks SET state='FAILED',evidence=?,updated_at=? "
+            "WHERE id=? AND state='RECONCILIATION_REQUIRED' AND provider_calls=1 "
+            "AND started_at IS NOT NULL AND evidence IS NULL",
+            (evidence, int(time.time()), task_id),
+        )
+        if reader.db.execute("SELECT changes()").fetchone()[0] != 1:
+            raise Denied("development_accounted_close_race")
+        reader.db.execute("COMMIT")
+    except BaseException as exc:
+        if reader.db.in_transaction:
+            reader.db.execute("ROLLBACK")
+        if isinstance(exc, LifecycleError):
+            raise Denied("development_accounted_close_requires_reconciliation") from exc
+        raise
+
+
 def retire_stale_locally(task_id: str, policy: dict[str, Any]) -> None:
+    _maintain_task_locally(task_id, policy, accounted=False)
+
+
+def close_accounted_locally(task_id: str, policy: dict[str, Any]) -> None:
+    _maintain_task_locally(task_id, policy, accounted=True)
+
+
+def _maintain_task_locally(task_id: str, policy: dict[str, Any], *, accounted: bool) -> None:
     """Explicit local owner maintenance. No provider, execution or renewal."""
     import subprocess
 
@@ -526,14 +703,29 @@ def retire_stale_locally(task_id: str, policy: dict[str, Any]) -> None:
         try:
             admission = readonly_ledger(ADMISSION_DATABASE)
             try:
-                retire_stale_approved_task(reader, task_id, state, admission)
+                if accounted:
+                    operator = readonly_ledger(OPERATOR_DATABASE)
+                    try:
+                        close_accounted_attempt(reader, task_id, state, admission, operator)
+                    finally:
+                        operator.close()
+                else:
+                    retire_stale_approved_task(reader, task_id, state, admission)
             finally:
                 admission.close()
         finally:
             reader.close()
         if guardian.status() != state:
             raise Denied("development_retirement_outcome_requires_reconciliation")
-    print(json.dumps({"task_id": task_id, "status": "retired", "guardian": "STOPPED"}))
+    print(
+        json.dumps(
+            {
+                "task_id": task_id,
+                "status": "accounted_attempt_closed" if accounted else "retired",
+                "guardian": "STOPPED",
+            }
+        )
+    )
 
 
 class ProductOperator:

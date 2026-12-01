@@ -20,6 +20,7 @@ from typing import Any, Protocol
 from tools.supervised_development_controller import (
     LifecycleError,
     SupervisedDevelopmentController,
+    VerificationRejected,
 )
 from tools.supervised_development_scope import editable_path
 
@@ -291,7 +292,11 @@ class SupervisedDevelopmentPipeline:
         self.controller.start(task_id, current_base_sha=current_base_sha)
         ledger = ControllerCallLedger(self.controller, task_id)
         try:
-            evidence = self.worker.run(task, call_ledger=ledger)
+            try:
+                evidence = self.worker.run(task, call_ledger=ledger)
+            except VerificationRejected as rejection:
+                self.controller.record_verification_rejection(task_id, rejection=rejection)
+                return self.controller.snapshot(task_id)
             if time.monotonic() - started > task.deadline_seconds:
                 raise LifecycleError("whole_cycle_deadline_expired")
             calls = self.controller.db.execute(

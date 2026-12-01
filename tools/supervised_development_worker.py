@@ -16,7 +16,7 @@ import uuid
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, Callable, Protocol
-from tools.supervised_development_controller import LifecycleError
+from tools.supervised_development_controller import LifecycleError, VerificationRejected
 from tools.supervised_development_edits import StructuredEditError, apply_incremental_edits
 from tools.supervised_development_environment import CACHE_DIRECTORY, worker_python_arguments
 from tools.supervised_development_scope import editable_path
@@ -710,4 +710,11 @@ class BoundedDevelopmentWorker:
                 "verification_receipt_sha256": hashlib.sha256(encoded).hexdigest(),
                 "worktree": str(workspace),
             }
+        # Only an exhausted run with an actual rejected verification check
+        # receives this typed outcome. Interrupted checks still raise their
+        # original exception; unmeasured provider effects cannot be closed.
+        if attempts and attempts[-1]["checks"] and not attempts[-1]["passed"]:
+            last = attempts[-1]["checks"][-1]
+            if last.get("name") in CHECK_NAMES and type(last.get("returncode")) is int:
+                raise VerificationRejected(last["name"], last["returncode"])
         raise LifecycleError("worker_validation_failed")
