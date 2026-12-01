@@ -57,6 +57,17 @@ class LifecycleError(RuntimeError):
     """A fail-closed lifecycle or persistence violation."""
 
 
+class VerificationRejected(LifecycleError):
+    """The bounded verifier returned a definite rejection, not an interruption."""
+
+    def __init__(self, check: str, returncode: int):
+        if check not in {"pytest", "ruff", "bandit", "compile"} or type(returncode) is not int:
+            raise LifecycleError("verification_rejection_invalid")
+        super().__init__("worker_validation_failed")
+        self.check = check
+        self.returncode = returncode
+
+
 def _json(value: Any) -> str:
     encoded = json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=True)
     if len(encoded) > _MAX_JSON:
@@ -556,6 +567,67 @@ class SupervisedDevelopmentController:
             self.db.execute("COMMIT")
             if cost > params["max_cost_usd"]:
                 raise LifecycleError("provider_actual_cost_exceeded")
+        except BaseException:
+            if self.db.in_transaction:
+                self.db.execute("ROLLBACK")
+            raise
+
+    def _accounted_cost(self, row: sqlite3.Row) -> float:
+        """No unknown reservation or excess charge can be classified as a rejection."""
+        params = json.loads(row["parameters"])
+        calls = self.db.execute(
+            "SELECT outcome,reserved_cost_usd,actual_cost_usd FROM calls WHERE task_id=?",
+            (row["id"],),
+        ).fetchall()
+        limit = params["max_cost_usd"]
+        if (
+            type(limit) not in {int, float}
+            or not math.isfinite(limit)
+            or not 0 < limit <= 1
+            or type(params["max_calls"]) is not int
+            or not 1 <= params["max_calls"] <= 4
+            or len(calls) != row["provider_calls"]
+            or len(calls) != params["max_calls"]
+            or any(
+                call["outcome"] != "completed"
+                or type(call["actual_cost_usd"]) not in {int, float}
+                or type(call["reserved_cost_usd"]) not in {int, float}
+                or not math.isfinite(call["actual_cost_usd"])
+                or not math.isfinite(call["reserved_cost_usd"])
+                or not 0 <= call["actual_cost_usd"] <= call["reserved_cost_usd"] <= limit
+                for call in calls
+            )
+        ):
+            raise LifecycleError("provider_effect_requires_reconciliation")
+        cost = math.fsum(call["actual_cost_usd"] for call in calls)
+        if cost > limit:
+            raise LifecycleError("provider_effect_requires_reconciliation")
+        return cost
+
+    def record_verification_rejection(
+        self, task_id: str, *, rejection: VerificationRejected
+    ) -> None:
+        """Persist a known exhausted verification rejection; never a proposal."""
+        if not isinstance(rejection, VerificationRejected):
+            raise LifecycleError("verification_rejection_invalid")
+        self.db.execute("BEGIN IMMEDIATE")
+        try:
+            row = self._task(task_id)
+            if row["state"] != RUNNING or row["started_at"] is None or row["evidence"] is not None:
+                raise LifecycleError("verification_rejection_not_allowed")
+            cost = self._accounted_cost(row)
+            evidence = {
+                "verification_rejected": {
+                    "reason": "worker_validation_failed",
+                    "check": rejection.check,
+                    "returncode": rejection.returncode,
+                    "provider_calls": row["provider_calls"],
+                    "actual_cost_usd": cost,
+                }
+            }
+            self.db.execute("UPDATE tasks SET evidence=? WHERE id=?", (_json(evidence), task_id))
+            self._transition(task_id, FAILED)
+            self.db.execute("COMMIT")
         except BaseException:
             if self.db.in_transaction:
                 self.db.execute("ROLLBACK")

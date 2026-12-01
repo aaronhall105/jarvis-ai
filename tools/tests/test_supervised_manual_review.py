@@ -477,3 +477,141 @@ def test_existing_only_controller_never_creates_database(tmp_path):
     with pytest.raises(LifecycleError):
         SupervisedDevelopmentController(path, existing_only=True)
     assert not path.exists()
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        "accounted",
+        "reserved",
+        "uncertain",
+        "unadmitted",
+        "active",
+        "untrusted",
+        "current",
+        "evidence",
+        "other_task",
+        "bad_activation",
+        "bad_approval",
+        "bad_receipt",
+        "cost_excess",
+    ],
+)
+def test_owner_accounted_close_is_narrow_and_preserves_history(tmp_path, monkeypatch, case):
+    from tools.supervised_development_product import (
+        DOMAINS,
+        ProductOperator,
+        close_accounted_attempt,
+    )
+
+    controller, task_id, value = submit(tmp_path)
+    state = {"trusted": True, "state": "STOPPED", "generation": value.guardian_generation}
+    broker, admission_ledger, _request = manual_broker(tmp_path, state, controller)
+    operator = Ledger(tmp_path / "operator.sqlite3", os.getuid())
+    key = ec.generate_private_key(ec.SECP256R1())
+    public = key.public_key().public_bytes(
+        serialization.Encoding.DER, serialization.PublicFormat.SubjectPublicKeyInfo
+    )
+    key_id = hashlib.sha256(public).hexdigest()
+    activation = activation_request(controller, task_id, state, admission_ledger.db)
+    activation["key_id"] = key_id
+    activation["signature"] = base64.b64encode(
+        key.sign(DOMAINS["activate_development"] + canonical(activation), ec.ECDSA(hashes.SHA256()))
+    ).decode()
+
+    def activate(_body, _actor):
+        state.update(
+            state="ACTIVE",
+            previous_generation=value.guardian_generation,
+            generation=str(uuid.uuid4()),
+        )
+        return {"status": "activated"}
+
+    product = ProductOperator(
+        operator,
+        {key_id: public},
+        lambda: dict(state),
+        lambda _body: pytest.fail("no preparation"),
+        activate,
+    )
+    try:
+        product.dispatch(activation, 1000)
+        monkeypatch.setattr(
+            control, "_request_protected_admission", lambda req: broker.admit(req, 1001)
+        )
+        controller.start(task_id, current_base_sha=SHA)
+        assert controller.reserve_provider_call(
+            task_id, call_id="fixture-accounted", reserved_cost_usd=0.1
+        )
+        if case == "uncertain":
+            controller.finish_provider_call(
+                task_id, call_id="fixture-accounted", outcome="uncertain"
+            )
+        elif case != "reserved":
+            controller.finish_provider_call(
+                task_id, call_id="fixture-accounted", outcome="completed", actual_cost_usd=0.05
+            )
+        controller.recover_after_restart(task_id)
+        state.update(state="STOPPED", generation=str(uuid.uuid4()))
+        if case == "unadmitted":
+            admission_ledger.db.execute(
+                "UPDATE development_admissions SET status='approved',receipt=NULL"
+            )
+        elif case == "active":
+            state["state"] = "ACTIVE"
+        elif case == "untrusted":
+            state["trusted"] = False
+        elif case == "current":
+            state["generation"] = value.guardian_generation
+        elif case == "evidence":
+            controller.db.execute("UPDATE tasks SET evidence='{}' WHERE id=?", (task_id,))
+        elif case == "other_task":
+            SupervisedDevelopmentPipeline(controller, NoExecution(), NoExecution()).submit(task())
+        elif case == "bad_activation":
+            operator.db.execute("UPDATE calls SET status='uncertain'")
+        elif case == "bad_approval":
+            admission_ledger.db.execute(
+                "UPDATE development_admissions SET fingerprint=?", ("0" * 64,)
+            )
+        elif case == "bad_receipt":
+            admission_ledger.db.execute("UPDATE development_admissions SET receipt='{}'")
+        elif case == "cost_excess":
+            controller.db.execute(
+                "UPDATE calls SET actual_cost_usd=1.1 WHERE task_id=?", (task_id,)
+            )
+        before = controller.snapshot(task_id)
+        calls = controller.db.execute("SELECT * FROM calls").fetchall()
+        approvals = admission_ledger.db.execute("SELECT * FROM development_admissions").fetchall()
+        activations = operator.db.execute("SELECT * FROM development_product_requests").fetchall()
+        if case == "accounted":
+            close_accounted_attempt(controller, task_id, state, admission_ledger.db, operator.db)
+            after = controller.snapshot(task_id)
+            assert after["state"] == FAILED
+            assert after["evidence"]["owner_closed_accounted_attempt"]["actual_cost_usd"] == 0.05
+            assert after["approval"] == before["approval"]
+            assert after["parameters"] == before["parameters"]
+            assert after["provider_calls"] == 1
+            with pytest.raises(Denied):
+                close_accounted_attempt(
+                    controller, task_id, state, admission_ledger.db, operator.db
+                )
+            assert controller.snapshot(task_id) == after
+        else:
+            with pytest.raises(Denied):
+                close_accounted_attempt(
+                    controller, task_id, state, admission_ledger.db, operator.db
+                )
+            assert controller.snapshot(task_id) == before
+        assert controller.db.execute("SELECT * FROM calls").fetchall() == calls
+        assert (
+            admission_ledger.db.execute("SELECT * FROM development_admissions").fetchall()
+            == approvals
+        )
+        assert (
+            operator.db.execute("SELECT * FROM development_product_requests").fetchall()
+            == activations
+        )
+    finally:
+        operator.close()
+        admission_ledger.close()
+        controller.close()

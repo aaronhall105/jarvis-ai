@@ -171,3 +171,54 @@ def test_governor_adapter_rejects_unsafe_objective(summary):
             source_sha=SHA,
             allowed_paths=("tools/example.py",),
         )
+
+
+@pytest.mark.parametrize("outcome", ["completed", "reserved", "uncertain"])
+def test_definite_rejection_requires_complete_accounting(tmp_path, monkeypatch, outcome):
+    from tools.supervised_development_controller import VerificationRejected
+
+    monkeypatch.setattr(controller_module, "_request_protected_admission", admission)
+
+    class RejectedWorker:
+        def run(self, task, *, call_ledger):
+            call_ledger.reserve("fixture-rejection", 0.02)
+            if outcome == "completed":
+                call_ledger.completed("fixture-rejection", 0.01)
+            elif outcome == "uncertain":
+                call_ledger.uncertain("fixture-rejection")
+            raise VerificationRejected("pytest", 1)
+
+    class NoReview:
+        def review(self, *args):
+            pytest.fail("rejected edit cannot be reviewed as a proposal")
+
+    controller = SupervisedDevelopmentController(tmp_path / "state.sqlite3")
+    value = task()
+    pipeline = SupervisedDevelopmentPipeline(controller, RejectedWorker(), NoReview())
+    task_id = pipeline.submit(value)
+    original = controller.snapshot(task_id)
+    try:
+        if outcome == "completed":
+            result = pipeline.execute(task_id, value, current_base_sha=SHA)
+            assert result["state"] == "FAILED"
+            assert result["evidence"] == {
+                "verification_rejected": {
+                    "reason": "worker_validation_failed",
+                    "check": "pytest",
+                    "returncode": 1,
+                    "provider_calls": 1,
+                    "actual_cost_usd": 0.01,
+                }
+            }
+        else:
+            with pytest.raises(LifecycleError):
+                pipeline.execute(task_id, value, current_base_sha=SHA)
+            result = controller.snapshot(task_id)
+            assert result["state"] == "RECONCILIATION_REQUIRED"
+            assert result["evidence"] is None
+        assert result["provider_calls"] == 1
+        assert result["approval"] == original["approval"]
+        assert result["parameters"] == original["parameters"]
+        assert controller.db.execute("SELECT outcome FROM calls").fetchone()[0] == outcome
+    finally:
+        controller.close()

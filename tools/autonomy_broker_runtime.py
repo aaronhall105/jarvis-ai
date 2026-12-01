@@ -578,6 +578,11 @@ def main(arguments: list[str]) -> int:
 
             retire_stale_locally(arguments[1], policy)
             return 0
+        elif len(arguments) == 2 and arguments[0] == "development-close-accounted":
+            from tools.supervised_development_product import close_accounted_locally
+
+            close_accounted_locally(arguments[1], policy)
+            return 0
         elif arguments == ["development-controller-init"]:
             from tools.supervised_development_runtime import initialize_controller_database
 

@@ -91,7 +91,8 @@ PR145_BUNDLE = "1fabeac071f6bba20ea6a389e8f0662c949cd69edab51e33eb2e7e89cf44bf46
 MANUAL_REVIEW_BUNDLE = "394f584283f6fd6d8ccb49036da994d09b8edf6bdeb461c2e4b100fdbdfd16be"
 WORKER_LAUNCH_BUNDLE = "00176ca6657941f3f066f43e5ee6e69cd8ba0eac3d041c70cf8b01db0a81efe7"
 SEALED_SOURCE_BUNDLE = "13c14b27b12b958bf907f866ef4d2270917e723aa8b86799f6def3623e5211d7"
-UPGRADE_BUNDLE = "2909b90fed49f103e406ebcb653796903d3a2d83cce9c015fbf1be6006a4ac78"
+NETLINK_VERIFIER_BUNDLE = "2909b90fed49f103e406ebcb653796903d3a2d83cce9c015fbf1be6006a4ac78"
+UPGRADE_BUNDLE = "208f23ef55f45a8e470bafbc68ea963fafa8e00123852ba8d819d932f7cda8e2"
 # Exact previously deployed timed-review product; preserve earlier source pins.
 TIMED_REVIEW_BUNDLE = "973dd051e3cc9aab4ac4ec9293b397e33a5180abaf535578454299d51299af41"
 
@@ -445,6 +446,7 @@ def _verified_current_install(files: dict) -> dict:
         MANUAL_REVIEW_BUNDLE,
         WORKER_LAUNCH_BUNDLE,
         SEALED_SOURCE_BUNDLE,
+        NETLINK_VERIFIER_BUNDLE,
     ):
         raise Denied("upgrade_source_bundle_not_reviewed")
     recorded = previous.get("files")
@@ -457,6 +459,7 @@ def _verified_current_install(files: dict) -> dict:
             MANUAL_REVIEW_BUNDLE,
             WORKER_LAUNCH_BUNDLE,
             SEALED_SOURCE_BUNDLE,
+            NETLINK_VERIFIER_BUNDLE,
         )
         else current_payload_paths()
     )
@@ -632,6 +635,7 @@ def upgrade(files: dict, policy: dict) -> None:
         MANUAL_REVIEW_BUNDLE,
         WORKER_LAUNCH_BUNDLE,
         SEALED_SOURCE_BUNDLE,
+        NETLINK_VERIFIER_BUNDLE,
     ):
         previous = _verified_current_install(files)
         if source_bundle in (
@@ -640,6 +644,7 @@ def upgrade(files: dict, policy: dict) -> None:
             MANUAL_REVIEW_BUNDLE,
             WORKER_LAUNCH_BUNDLE,
             SEALED_SOURCE_BUNDLE,
+            NETLINK_VERIFIER_BUNDLE,
         ):
             _require_timed_integration_quiescent()
         managed_sockets = SOCKETS
