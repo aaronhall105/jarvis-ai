@@ -1837,12 +1837,17 @@ def test_manual_review_predecessor_exact_pin():
     assert installer.fingerprint(worker_launch) == installer.WORKER_LAUNCH_BUNDLE
     assert installer.WORKER_LAUNCH_BUNDLE != installer.UPGRADE_BUNDLE
 
+    sealed_source = _pr145_frozen_payload(commit="f09c1ab0699274baa92ac97d33e177f76e2f0ecd")
+    assert installer.fingerprint(sealed_source) == installer.SEALED_SOURCE_BUNDLE
+    assert installer.SEALED_SOURCE_BUNDLE != installer.UPGRADE_BUNDLE
+
 
 @pytest.mark.parametrize(
     "commit,expected",
     [
         ("7bb0a4bda5ec276fabcd0545fdeb09c55aa8cf01", installer.MANUAL_REVIEW_BUNDLE),
         ("1be84507dc6c0fdf8a51d9a0f7766faa00571961", installer.WORKER_LAUNCH_BUNDLE),
+        ("f09c1ab0699274baa92ac97d33e177f76e2f0ecd", installer.SEALED_SOURCE_BUNDLE),
     ],
 )
 def test_manual_review_bundle_upgrade_preserves_pending_task_bytes(

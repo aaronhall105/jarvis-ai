@@ -166,3 +166,10 @@ def test_privileged_broker_services_keep_system_python_and_controller_hardening(
         assert setting in controller
     assert not any(line.startswith("User=") for line in controller.splitlines())
     assert "CAP_SYS_ADMIN" not in controller.split("CapabilityBoundingSet=", 1)[1].splitlines()[0]
+    assert [
+        line for line in controller.splitlines() if line.startswith("RestrictAddressFamilies=")
+    ] == ["RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK"]
+    assert [
+        line for line in controller.splitlines() if line.startswith("CapabilityBoundingSet=")
+    ] == ["CapabilityBoundingSet=CAP_DAC_READ_SEARCH CAP_SETUID CAP_SETGID"]
+    assert "AmbientCapabilities=" in controller.splitlines()
