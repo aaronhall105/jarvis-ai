@@ -19,6 +19,7 @@ import pwd
 import re
 import sqlite3
 import stat
+import struct
 import subprocess
 import time
 import urllib.error
@@ -392,18 +393,49 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
         raise LifecycleError("integration_github_redirect_denied")
 
 
+def _credential_metadata_valid(fd: int, uid: int) -> bool:
+    """Accept private legacy credentials or the exact systemd ACL layout.
+
+    Linux reports the ACL mask as the group mode bits. The named service user
+    must be the sole non-root reader; no group access or additional ACL entries
+    are permitted. The root-owned ACL layout must reside on a read-only mount.
+    """
+    info = os.fstat(fd)
+    mode = stat.S_IMODE(info.st_mode)
+    if uid <= 0 or not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+        return False
+    if info.st_uid == uid and mode == 0o400:
+        return True
+    if info.st_uid != 0 or info.st_gid != 0 or mode != 0o440:
+        return False
+    # Linux POSIX ACL xattr v2: user_obj, named user, group_obj, mask, other.
+    # Undefined IDs are 0xffffffff. No additional users/groups are accepted.
+    expected = struct.pack("<I", 2) + b"".join(
+        struct.pack("<HHI", tag, permissions, identifier)
+        for tag, permissions, identifier in (
+            (1, 4, 0xFFFFFFFF),
+            (2, 4, uid),
+            (4, 0, 0xFFFFFFFF),
+            (16, 4, 0xFFFFFFFF),
+            (32, 0, 0xFFFFFFFF),
+        )
+    )
+    try:
+        return bool(os.fstatvfs(fd).f_flag & os.ST_RDONLY) and (
+            os.getxattr(fd, "system.posix_acl_access") == expected
+        )
+    except OSError:
+        return False
+
+
 class _GitHub:
     """Fixed repository REST transport; no retries and no merge/deploy route."""
 
     def __init__(self) -> None:
-        fd = os.open(CREDENTIAL, os.O_RDONLY | os.O_NOFOLLOW)
+        fd = os.open(CREDENTIAL, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
         with os.fdopen(fd, "r") as handle:
-            info = os.fstat(handle.fileno())
             _require(
-                stat.S_ISREG(info.st_mode)
-                and info.st_uid == os.getuid()
-                and stat.S_IMODE(info.st_mode) == 0o400
-                and info.st_nlink == 1,
+                _credential_metadata_valid(handle.fileno(), os.getuid()),
                 "integration_credential_untrusted",
             )
             self._credential = handle.read(4097).strip()
