@@ -485,3 +485,80 @@ def test_concurrent_duplicate_cannot_dispatch_second_effect(reviewed):
         thread.join(timeout=5)
     assert len(results) == 1
     assert len([route for route, _ in github.writes if route == "pulls"]) == 1
+
+
+@pytest.mark.parametrize(
+    "case,expected",
+    [
+        ("legacy", True),
+        ("systemd_acl", True),
+        ("wrong_named_uid", False),
+        ("extra_user", False),
+        ("group_read", False),
+        ("other_read", False),
+        ("writable_mask", False),
+        ("writable_mount", False),
+        ("wrong_owner", False),
+        ("wrong_group", False),
+        ("extra_mode_bits", False),
+        ("hardlink", False),
+        ("fifo", False),
+        ("missing_acl", False),
+        ("root_identity", False),
+    ],
+)
+def test_private_systemd_credential_metadata(monkeypatch, case, expected):
+    import stat
+    import struct
+    from types import SimpleNamespace
+
+    uid = 1234
+    info = SimpleNamespace(st_uid=0, st_gid=0, st_nlink=1, st_mode=stat.S_IFREG | 0o440)
+    entries = [
+        (1, 4, 0xFFFFFFFF),
+        (2, 4, uid),
+        (4, 0, 0xFFFFFFFF),
+        (16, 4, 0xFFFFFFFF),
+        (32, 0, 0xFFFFFFFF),
+    ]
+    flags = os.ST_RDONLY
+    if case == "legacy":
+        info.st_uid = uid
+        info.st_mode = stat.S_IFREG | 0o400
+    elif case == "wrong_named_uid":
+        entries[1] = (2, 4, uid + 1)
+    elif case == "extra_user":
+        entries.insert(2, (2, 4, uid + 1))
+    elif case == "group_read":
+        entries[2] = (4, 4, 0xFFFFFFFF)
+    elif case == "other_read":
+        entries[-1] = (32, 4, 0xFFFFFFFF)
+    elif case == "writable_mask":
+        entries[3] = (16, 6, 0xFFFFFFFF)
+    elif case == "writable_mount":
+        flags = 0
+    elif case == "wrong_owner":
+        info.st_uid = uid + 1
+    elif case == "wrong_group":
+        info.st_gid = uid
+    elif case == "extra_mode_bits":
+        info.st_mode = stat.S_IFREG | 0o444
+    elif case == "hardlink":
+        info.st_nlink = 2
+    elif case == "fifo":
+        info.st_mode = stat.S_IFIFO | 0o440
+    elif case == "root_identity":
+        uid = 0
+    acl = struct.pack("<I", 2) + b"".join(struct.pack("<HHI", *entry) for entry in entries)
+
+    def get_acl(_fd, _name):
+        if case == "missing_acl":
+            raise OSError("fixture missing ACL")
+        return acl
+
+    with monkeypatch.context() as patch:
+        patch.setattr(integration.os, "fstat", lambda _fd: info)
+        patch.setattr(integration.os, "fstatvfs", lambda _fd: SimpleNamespace(f_flag=flags))
+        patch.setattr(integration.os, "getxattr", get_acl)
+        result = integration._credential_metadata_valid(123, uid)
+    assert result is expected
