@@ -1849,6 +1849,10 @@ def test_manual_review_predecessor_exact_pin():
     assert installer.fingerprint(accounted) == installer.ACCOUNTED_REJECTION_BUNDLE
     assert installer.ACCOUNTED_REJECTION_BUNDLE != installer.UPGRADE_BUNDLE
 
+    credential = _pr145_frozen_payload(commit="b1769748dec0b86c4247b2d71287c76cdd2f02c7")
+    assert installer.fingerprint(credential) == installer.SYSTEMD_ACL_BUNDLE
+    assert installer.SYSTEMD_ACL_BUNDLE != installer.UPGRADE_BUNDLE
+
 
 @pytest.mark.parametrize(
     "commit,expected",
@@ -1858,6 +1862,7 @@ def test_manual_review_predecessor_exact_pin():
         ("f09c1ab0699274baa92ac97d33e177f76e2f0ecd", installer.SEALED_SOURCE_BUNDLE),
         ("f37fcd0c3f9ac785e9caa0d45fafc48160a62497", installer.NETLINK_VERIFIER_BUNDLE),
         ("6fee1929bf41f0741fa2445c0ca650247a535057", installer.ACCOUNTED_REJECTION_BUNDLE),
+        ("b1769748dec0b86c4247b2d71287c76cdd2f02c7", installer.SYSTEMD_ACL_BUNDLE),
     ],
 )
 def test_manual_review_bundle_upgrade_preserves_pending_task_bytes(

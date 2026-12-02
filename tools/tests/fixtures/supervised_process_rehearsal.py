@@ -632,6 +632,7 @@ def proposal_flow():
         assert [item["name"] for item in proposal["checks"]] == [
             "pytest",
             "ruff",
+            "ruff_format",
             "bandit",
             "compile",
         ]

@@ -22,7 +22,8 @@ from tools.supervised_development_environment import CACHE_DIRECTORY, worker_pyt
 from tools.supervised_development_scope import editable_path
 
 ProviderCall = Callable[[str, str, int], tuple[str, dict[str, Any]]]
-CHECK_NAMES = ("pytest", "ruff", "bandit", "compile")
+LEGACY_CHECK_NAMES = ("pytest", "ruff", "bandit", "compile")
+CHECK_NAMES = ("pytest", "ruff", "ruff_format", "bandit", "compile")
 PYTEST_RESULT_PREFIX = "JARVIS_EXECUTED_TESTS="
 PYTEST_BOOTSTRAP = """import importlib.metadata,json,sys,pytest
 completion_marker = sys.argv.pop(1)
@@ -198,7 +199,7 @@ class BoundedDevelopmentWorker:
                 "provider": task.provider,
                 "model": task.model,
                 "acceptance": [
-                    "Implement only the approved objective, preserving public contracts and security.",
+                    "Implement only the approved objective, preserving public contracts and security. Follow existing Ruff formatting.",
                     "Repair actual local verification failures; no commands, commits, pushes, PRs or deployments.",
                     "Return exact old_text/new_text edits. Empty old_text is permitted only for an explicitly approved new path.",
                 ],
@@ -452,6 +453,16 @@ class BoundedDevelopmentWorker:
                 *targets,
             ],
             "ruff": [sys.executable, "-I", "-m", "ruff", "check", "--no-cache", *python_paths],
+            "ruff_format": [
+                sys.executable,
+                "-I",
+                "-m",
+                "ruff",
+                "format",
+                "--check",
+                "--no-cache",
+                *python_paths,
+            ],
             "bandit": [
                 sys.executable,
                 "-I",
@@ -666,7 +677,7 @@ class BoundedDevelopmentWorker:
             if self._run_git("ls-files", "--others", "--exclude-standard", cwd=workspace):
                 raise LifecycleError("worker_generated_untracked_files")
             receipt = {
-                "version": 1,
+                "version": 2,
                 "base_sha": task.source_sha,
                 "diff_sha256": patch_hash,
                 "changed_files": paths,
@@ -696,6 +707,7 @@ class BoundedDevelopmentWorker:
                         "source_sha",
                         "network_and_filesystem_isolation",
                         "ruff",
+                        "ruff_format",
                         "bandit",
                         "compile",
                     ],

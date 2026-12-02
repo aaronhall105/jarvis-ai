@@ -18,7 +18,11 @@ from typing import Any
 
 from tools.supervised_development_controller import LifecycleError
 from tools.supervised_development_scope import editable_path
-from tools.supervised_development_worker import CHECK_NAMES, verification_receipt
+from tools.supervised_development_worker import (
+    CHECK_NAMES,
+    LEGACY_CHECK_NAMES,
+    verification_receipt,
+)
 
 
 class TrustedReviewRunner:
@@ -110,7 +114,9 @@ class TrustedReviewRunner:
                 raise LifecycleError("review_path_violation")
         return names, self._git("diff", "--binary", self.base_sha, "--")
 
-    def _execution_receipt(self, evidence: dict[str, Any], names: list[str], digest: str) -> None:
+    def _execution_receipt(
+        self, evidence: dict[str, Any], names: list[str], digest: str, *, historical: bool
+    ) -> None:
         """Read coordinator-written records outside generated-code mounts.
 
         This is an execution provenance boundary, not a signature or protection
@@ -138,8 +144,21 @@ class TrustedReviewRunner:
             "verification_receipt_sha256"
         ) or not isinstance(receipt, dict):
             raise LifecycleError("review_execution_record_mismatch")
+        version = receipt.get("version")
+        recorded = evidence.get("independent_review")
+        # Old receipts remain readable only when re-reviewing a completed
+        # independent review. The live task reviewer always requires v2.
+        legacy = (
+            historical
+            and type(version) is int
+            and version == 1
+            and isinstance(recorded, dict)
+            and recorded.get("verified") is True
+            and recorded.get("diff_sha256") == digest
+            and recorded.get("changed_files") == names
+        )
         if (
-            receipt.get("version") != 1
+            not (legacy or (type(version) is int and version == 2))
             or receipt.get("base_sha") != self.base_sha
             or receipt.get("diff_sha256") != digest
             or receipt.get("changed_files") != names
@@ -150,7 +169,7 @@ class TrustedReviewRunner:
         if (
             not isinstance(checks, list)
             or [check.get("name") for check in checks if isinstance(check, dict)]
-            != list(CHECK_NAMES)
+            != list(LEGACY_CHECK_NAMES if legacy else CHECK_NAMES)
             or evidence["tests"].get("checks") != checks
         ):
             raise LifecycleError("review_execution_checks_missing")
@@ -198,7 +217,7 @@ class TrustedReviewRunner:
             raise LifecycleError("review_results_malformed")
         if tests.get("passed") is not True or security.get("passed") is not True:
             raise LifecycleError("review_checks_failed")
-        self._execution_receipt(evidence, names, expected)
+        self._execution_receipt(evidence, names, expected, historical=task is None)
         return {
             "verified": True,
             "checks": [
