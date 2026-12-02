@@ -61,7 +61,10 @@ class VerificationRejected(LifecycleError):
     """The bounded verifier returned a definite rejection, not an interruption."""
 
     def __init__(self, check: str, returncode: int):
-        if check not in {"pytest", "ruff", "bandit", "compile"} or type(returncode) is not int:
+        if (
+            check not in {"pytest", "ruff", "ruff_format", "bandit", "compile"}
+            or type(returncode) is not int
+        ):
             raise LifecycleError("verification_rejection_invalid")
         super().__init__("worker_validation_failed")
         self.check = check

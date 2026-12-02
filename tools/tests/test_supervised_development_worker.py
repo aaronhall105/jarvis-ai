@@ -91,6 +91,21 @@ def test_bounded_worker_makes_one_call_and_never_integrates(tmp_path):
     assert worker.actual_provider_calls == 1
     assert result["changed_files"] == ["diagnostic.py", "test_diagnostic.py"]
     assert result["tests"]["passed"] is True
+    assert [check["name"] for check in result["tests"]["checks"]] == [
+        "pytest",
+        "ruff",
+        "ruff_format",
+        "bandit",
+        "compile",
+    ]
+    assert result["tests"]["checks"][2]["command"][1:7] == [
+        "-I",
+        "-m",
+        "ruff",
+        "format",
+        "--check",
+        "--no-cache",
+    ]
     assert (
         subprocess.check_output(["git", "-C", str(root), "rev-parse", "HEAD"], text=True).strip()
         == sha
@@ -641,3 +656,23 @@ def test_clone_uses_only_ephemeral_exact_source_git_trust(tmp_path, monkeypatch)
     )
     assert len(captured) == 1 and not captured[0].exists()
     assert (destination / ".git").is_dir()
+
+
+def test_format_only_failure_is_rejected_without_extra_call(tmp_path):
+    from tools.supervised_development_controller import VerificationRejected
+    from tools.supervised_development_worker import verification_receipt
+
+    root, sha = _repo(tmp_path)
+    ledger = RecordingLedger()
+    worker = _worker(
+        tmp_path, root, lambda *args: _reply(_edit("diagnostic.py", "VALUE = 1", "VALUE=1"))
+    )
+    with pytest.raises(VerificationRejected) as error:
+        worker.run(_task(sha), call_ledger=ledger)
+    assert error.value.check == "ruff_format" and error.value.returncode != 0
+    assert worker.actual_provider_calls == len(ledger.calls) == 1
+    assert next(iter(ledger.calls.values()))["outcome"] == "completed"
+    workspace = next((tmp_path / "worktrees").iterdir())
+    assert not verification_receipt(workspace).exists()
+    assert (workspace / "diagnostic.py").read_text() == "VALUE=1\n"
+    assert (root / "diagnostic.py").read_text() == "VALUE = 1\n"

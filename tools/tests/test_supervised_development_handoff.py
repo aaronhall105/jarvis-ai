@@ -87,7 +87,7 @@ def reviewed(tmp_path):
     evidence["tests"]["checks"] = checks
     receipt = canonical(
         {
-            "version": 1,
+            "version": 2,
             "base_sha": base,
             "diff_sha256": evidence["diff_sha256"],
             "changed_files": evidence["changed_files"],
@@ -562,3 +562,33 @@ def test_private_systemd_credential_metadata(monkeypatch, case, expected):
         patch.setattr(integration.os, "getxattr", get_acl)
         result = integration._credential_metadata_valid(123, uid)
     assert result is expected
+
+
+@pytest.mark.parametrize("version", [1, 2])
+def test_legacy_receipt_only_reaccepted_for_historical_review(reviewed, version):
+    controller = SupervisedDevelopmentController(reviewed["database"], read_only=True)
+    try:
+        snap = controller.snapshot(reviewed["task"])
+    finally:
+        controller.close()
+    evidence = snap["evidence"]
+    path = verification_receipt(reviewed["workspace"])
+    receipt = json.loads(path.read_bytes())
+    receipt["version"] = version
+    receipt["checks"] = [c for c in receipt["checks"] if c["name"] != "ruff_format"]
+    evidence["tests"]["checks"] = receipt["checks"]
+    encoded = canonical(receipt)
+    path.write_bytes(encoded)
+    evidence["verification_receipt_sha256"] = hashlib.sha256(encoded).hexdigest()
+    runner = TrustedReviewRunner(
+        reviewed["workspace"],
+        base_sha=snap["parameters"]["base_sha"],
+        allowed_paths=tuple(snap["parameters"]["allowed_paths"]),
+    )
+    with pytest.raises(LifecycleError, match="review_execution_"):
+        runner.review(object(), evidence)
+    if version == 1:
+        assert runner.review(None, evidence) == evidence["independent_review"]
+        evidence.pop("independent_review")
+    with pytest.raises(LifecycleError, match="review_execution_"):
+        runner.review(None, evidence)

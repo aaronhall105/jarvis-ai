@@ -90,6 +90,31 @@ class FinalPolishAlpha13Test(unittest.TestCase):
             "This is the remaining explanation.",
         )
 
+    def test_word_boundary_fallback_and_remaining_text_with_internal_ellipsis(self):
+        streamed = "ThIs Is a MiXeD CaSe… response with MORE words still arriving"
+        early = SpeechRenderPolicy.early_segment(
+            streamed,
+            minimum_chars=16,
+            preferred_chars=24,
+            maximum_chars=33,
+        )
+        self.assertEqual(early, "ThIs Is a MiXeD CaSe… response…")
+
+        complete = (
+            "tHiS iS A mIxEd cAsE… RESPONSE with MORE words still arriving. The answer is complete."
+        )
+        remainder = SpeechRenderPolicy.remaining_text(complete, early)
+        self.assertEqual(
+            remainder,
+            "with MORE words still arriving. The answer is complete.",
+        )
+
+        early_without_synthetic = early[:-1] if early.endswith("…") else early
+        reconstructed = f"{early_without_synthetic} {remainder}".strip()
+        self.assertEqual(reconstructed.casefold(), complete.casefold())
+        self.assertTrue(early_without_synthetic)
+        self.assertTrue(remainder)
+
     def test_long_speech_is_complete_and_bounded(self):
         response = "This is the first complete sentence. This is the second complete sentence. " + (
             "More written detail follows. " * 60
