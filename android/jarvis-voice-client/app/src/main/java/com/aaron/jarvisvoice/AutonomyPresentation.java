@@ -39,6 +39,7 @@ final class AutonomyPresentation {
 
     static boolean retryHttpFailure(String path) {
         return path.equals("/observe") || path.startsWith("/development/prepare/")
+            || path.matches("/improvements\\?limit=5&offset=[0-9]{1,6}")
             || path.startsWith("/development/activation/") || path.startsWith("/development/proposal/");
     }
 

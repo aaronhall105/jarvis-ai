@@ -12,6 +12,7 @@ import logging
 import secrets
 from contextlib import asynccontextmanager, suppress
 from pathlib import Path
+from typing import Any, Coroutine
 
 from fastapi import FastAPI
 
@@ -20,10 +21,16 @@ from .autonomy_api import router
 from .autonomy_host import collect_report, guardian_status
 
 
-async def review_loop(governor: Governor) -> None:
+async def review_loop(governor: Governor, source_root: Path | None = None) -> None:
     while True:
         try:
-            await governor.refresh(collect_report)
+            # A broken health collector must not prevent unrelated source review.
+            operations: list[Coroutine[Any, Any, Any]] = [governor.refresh(collect_report)]
+            if source_root is not None:
+                operations.append(governor.review_sources(source_root))
+            outcomes = await asyncio.gather(*operations, return_exceptions=True)
+            if any(isinstance(outcome, BaseException) for outcome in outcomes):
+                logging.getLogger("jarvis-observer").error("Observation cycle unavailable")
         except Exception:
             # Observation failure must not tear down manual Developer Mode.
             # Stale evidence expires; do not retry continuously or log exception contents.

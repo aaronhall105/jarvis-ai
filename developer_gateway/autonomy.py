@@ -18,6 +18,7 @@ from typing import Any, Callable
 from urllib.parse import urlsplit, urlunsplit
 
 from .state import State
+from .discovery import Discovery, review
 
 COMPONENTS = {
     "core": ("Jarvis", "AUTOMATION"),
@@ -110,6 +111,26 @@ class Governor:
             self.db.execute("UPDATE research SET state='interrupted' WHERE state='running'")
             self.db.execute("UPDATE roadmap SET state='NEXT' WHERE state='RESEARCHING'")
             self._prioritize(self.clock())
+        self.discovery = Discovery(self.db)
+        self._discovery_lock = asyncio.Lock()
+
+    async def review_sources(self, root: Path) -> bool:
+        """One bounded scheduled slice, independent of all implementation states."""
+        async with self._discovery_lock:
+            area = self.discovery.claim(self.clock())
+            if area is None:
+                return False
+            cached = self.discovery.cache(area)
+            try:
+                result = await asyncio.to_thread(review, root, area, cached)
+                self.discovery.record(result, self.clock())
+                return True
+            except asyncio.CancelledError:
+                self.discovery.failed(area, self.clock())
+                raise
+            except Exception:
+                self.discovery.failed(area, self.clock())
+                return False
 
     def close(self) -> None:
         self.state.close()
@@ -192,8 +213,6 @@ class Governor:
             (now - 900,),
         ).fetchall()
         self.db.execute("UPDATE roadmap SET state='NEXT' WHERE state='CURRENT'")
-        if self.db.execute("SELECT 1 FROM roadmap WHERE state='RESEARCHING'").fetchone():
-            return
         if rows:
             best = sorted(rows, key=lambda r: (-priority(r["component"]), r["id"]))[0]
             self.db.execute("UPDATE roadmap SET state='CURRENT' WHERE id=?", (best["id"],))
@@ -215,7 +234,7 @@ class Governor:
         """
         row = self.db.execute(
             "SELECT r.* FROM roadmap r JOIN observations o USING(component) "
-            "WHERE r.id=? AND r.state='CURRENT' AND o.healthy=0 AND o.observed>=?",
+            "WHERE r.id=? AND r.state IN ('CURRENT','NEXT') AND o.healthy=0 AND o.observed>=?",
             (goal, self.clock() - 900),
         ).fetchone()
         if not row:
@@ -348,6 +367,7 @@ class Governor:
             else "Observe-only planning; automatic development is not enabled.",
             "current": current,
             "plans": plans,
+            "discovery": self.discovery.snapshot(limit=20),
             "capabilities": capabilities,
             "recent_improvements": [],
             "rollbacks": [],

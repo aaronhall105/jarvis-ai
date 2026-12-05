@@ -105,7 +105,12 @@ async def lifespan(_: FastAPI):
         )
         try:
             observer = Governor(path)
-            observer_task = asyncio.create_task(review_loop(observer))
+            source_root = (
+                AUTHORITATIVE_WORKSPACE
+                if os.getenv("JARVIS_CONTINUOUS_REVIEW_ENABLED") == "true"
+                else None
+            )
+            observer_task = asyncio.create_task(review_loop(observer, source_root))
         except Exception:
             # Optional observation must never prevent ordinary Developer use.
             log.warning("Observe-only journal unavailable")
