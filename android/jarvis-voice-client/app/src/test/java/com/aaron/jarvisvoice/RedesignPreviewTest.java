@@ -74,7 +74,7 @@ public class RedesignPreviewTest {
                     }
                     if (activity instanceof AutonomyActivity) {
                         Field state = AutonomyActivity.class.getDeclaredField("state"); state.setAccessible(true);
-                        state.set(activity, new JSONObject().put("status", "STOPPED").put("development_status", new JSONObject().put("status", "idle")));
+                        state.set(activity, ImprovementDashboardUiTest.fixture());
                         Field request = AutonomyActivity.class.getDeclaredField("developmentRequest"); request.setAccessible(true);
                         request.set(activity, new JSONObject().put("goal", "Make my conversations easier to follow.").put("status", "needs_review"));
                         Method render = AutonomyActivity.class.getDeclaredMethod("render", String.class); render.setAccessible(true);
