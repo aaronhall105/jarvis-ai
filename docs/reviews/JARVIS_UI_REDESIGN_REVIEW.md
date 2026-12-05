@@ -2,6 +2,8 @@
 
 This change implements the redesign brief in the existing Android application. It is not a release or installation authorization. The source branch is `design/simple-ui`; its starting point and the canonical remote head verified on 2026-12-05 are `8c4ee2e63e8a01194c7611675a3800ca29a4d4bc` (PR154).
 
+**Release-preparation follow-up:** this document records the initial UI review at `1b5a2bf`. The Alpha51 candidate adds version metadata and an Updates error-display fix; current test/lint totals and remaining physical acceptance gates are in [the Alpha51 release plan](../releases/ALPHA51_ACCEPTANCE_AND_RELEASE.md).
+
 ## What changed
 
 - **Improve Jarvis:** latest request, friendly state and next valid action; deliberate disclosures for recovery, setup, complete envelopes, proposal diff, checks and receipts. Material costs, provider-call limits and execution time remain outside disclosures before preparation or development approval. Preparation, approval, activation and publication remain separate confirmations. Unconfirmed request submission offers read-only status recovery, not resubmission. Running/review states cannot offer an old approval; confirmation handlers also reject duplicate taps or a replaced task.

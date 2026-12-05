@@ -10,8 +10,8 @@ android {
         applicationId = "com.aaron.jarvisvoice"
         minSdk = 31
         targetSdk = 36
-        versionCode = 190520
-        versionName = "19.0.0-alpha50"
+        versionCode = 190530
+        versionName = "19.0.0-alpha51"
 
         testInstrumentationRunner = "android.test.InstrumentationTestRunner"
 

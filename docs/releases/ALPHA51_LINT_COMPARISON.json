@@ -1,0 +1,85 @@
+{
+  "original_commit": "8c4ee2e63e8a01194c7611675a3800ca29a4d4bc",
+  "candidate_version": "19.0.0-alpha51",
+  "method": "Same cached toolchain; offline debug/release lint. Multiset: id, message, relative path, source line; ignore shifted locations.",
+  "results": {
+    "app/debug": {
+      "original": {
+        "Warning": 197
+      },
+      "candidate": {
+        "Warning": 194
+      },
+      "introduced": [],
+      "resolved": [
+        [
+          "UnusedResources",
+          "The resource `R.drawable.ic_more` appears to be unused",
+          "app/src/main/res/drawable/ic_more.xml",
+          "<vector xmlns:android=\"http://schemas.android.com/apk/res/android\""
+        ],
+        [
+          "SetTextI18n",
+          "Do not concatenate text displayed with `setText`. Use resource string with placeholders.",
+          "app/src/main/java/com/aaron/jarvisvoice/UpdatesActivity.java",
+          "private void error(Exception exception) { runOnUiThread(() -> { status.setText(\"Error: \" + (exception.getMessage() == null ? \"Update failed\" : exception.getMessage())); refresh(); }); }"
+        ],
+        [
+          "SetTextI18n",
+          "String literal in `setText` can not be translated. Use Android resources instead.",
+          "app/src/main/java/com/aaron/jarvisvoice/UpdatesActivity.java",
+          "private void error(Exception exception) { runOnUiThread(() -> { status.setText(\"Error: \" + (exception.getMessage() == null ? \"Update failed\" : exception.getMessage())); refresh(); }); }"
+        ]
+      ]
+    },
+    "app/release": {
+      "original": {
+        "Warning": 197
+      },
+      "candidate": {
+        "Warning": 194
+      },
+      "introduced": [],
+      "resolved": [
+        [
+          "UnusedResources",
+          "The resource `R.drawable.ic_more` appears to be unused",
+          "app/src/main/res/drawable/ic_more.xml",
+          "<vector xmlns:android=\"http://schemas.android.com/apk/res/android\""
+        ],
+        [
+          "SetTextI18n",
+          "Do not concatenate text displayed with `setText`. Use resource string with placeholders.",
+          "app/src/main/java/com/aaron/jarvisvoice/UpdatesActivity.java",
+          "private void error(Exception exception) { runOnUiThread(() -> { status.setText(\"Error: \" + (exception.getMessage() == null ? \"Update failed\" : exception.getMessage())); refresh(); }); }"
+        ],
+        [
+          "SetTextI18n",
+          "String literal in `setText` can not be translated. Use Android resources instead.",
+          "app/src/main/java/com/aaron/jarvisvoice/UpdatesActivity.java",
+          "private void error(Exception exception) { runOnUiThread(() -> { status.setText(\"Error: \" + (exception.getMessage() == null ? \"Update failed\" : exception.getMessage())); refresh(); }); }"
+        ]
+      ]
+    },
+    "wear/debug": {
+      "original": {
+        "Warning": 22
+      },
+      "candidate": {
+        "Warning": 22
+      },
+      "introduced": [],
+      "resolved": []
+    },
+    "wear/release": {
+      "original": {
+        "Warning": 22
+      },
+      "candidate": {
+        "Warning": 22
+      },
+      "introduced": [],
+      "resolved": []
+    }
+  }
+}

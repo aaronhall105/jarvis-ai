@@ -98,7 +98,13 @@ public final class UpdatesActivity extends Activity {
         check.setEnabled(true);
     }
     private void busy(String value) { status.setText(value); check.setEnabled(false); download.setEnabled(false); install.setEnabled(false); }
-    private void error(Exception exception) { runOnUiThread(() -> { status.setText("Error: " + (exception.getMessage() == null ? "Update failed" : exception.getMessage())); refresh(); }); }
+    private void error(Exception exception) {
+        runOnUiThread(() -> {
+            prefs.setError(exception.getMessage() == null ? "Update failed" : exception.getMessage());
+            progress.setVisibility(View.GONE);
+            refresh();
+        });
+    }
     private UpdateRelease stored(String value) { try { return UpdateManager.stored(value); } catch (Exception ignored) { return null; } }
     static String integritySummary(UpdateRelease staged, UpdateRelease installed, String currentVersion) {
         if (staged != null) return "Verified update ready: checksum, package, version and signing certificate";
