@@ -381,10 +381,10 @@ public final class TaskCentreUiTest {
             assertEquals(4, filters.getChildCount());
             assertTrue(filters.getChildAt(3).getRight() <= width);
         }
-        assertNotNull(findText(filters, "Active"));
-        assertNotNull(findText(filters, "Waiting"));
+        assertNotNull(findText(filters, "In progress"));
+        assertNotNull(findText(filters, "Needs you"));
         assertNotNull(findText(filters, "Scheduled"));
-        assertNotNull(findText(filters, "Completed"));
+        assertNotNull(findText(filters, "Finished"));
         activity.onDestroy();
     }
 
@@ -498,8 +498,8 @@ public final class TaskCentreUiTest {
     }
 
     @Test public void filtersUsePlainEnglishLabels() {
-        assertEquals("Active", TasksActivity.filterLabel("ACTIVE"));
-        assertEquals("Waiting", TasksActivity.filterLabel("WAITING_FOR_YOU"));
+        assertEquals("In progress", TasksActivity.filterLabel("ACTIVE"));
+        assertEquals("Needs you", TasksActivity.filterLabel("WAITING_FOR_YOU"));
         assertEquals(
             "Waiting for you", TasksActivity.filterAccessibilityLabel("WAITING_FOR_YOU")
         );
@@ -508,7 +508,7 @@ public final class TaskCentreUiTest {
 
     @Test public void taskFilterSurvivesActivityRecreation() {
         TasksActivity first = Robolectric.buildActivity(TasksActivity.class).create().get();
-        TextView waiting = findText(first.findViewById(android.R.id.content), "Waiting");
+        TextView waiting = findText(first.findViewById(android.R.id.content), "Needs you");
         assertNotNull(waiting);
         waiting.performClick();
         Bundle state = new Bundle();

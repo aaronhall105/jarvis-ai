@@ -54,7 +54,7 @@ public final class HomeExperienceUiTest {
         assertNotNull(findText(root, "Home"));
         assertNotNull(findText(root, "Chat"));
         assertNotNull(findText(root, "Tasks"));
-        assertTrue(findText(root, "Home").isSelected());
+        assertTrue(findText(RedesignNavigationUiTest.description(root, "Primary navigation"), "Home").isSelected());
 
         Intent launcher = new Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
             .setPackage(RuntimeEnvironment.getApplication().getPackageName());

@@ -114,6 +114,7 @@ public final class RoomDetailActivity extends Activity {
         root.addView(scroll, new LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f
         ));
+        root.addView(appShell.navigationFrame, matchWrap());
         return root;
     }
 
@@ -473,7 +474,7 @@ public final class RoomDetailActivity extends Activity {
         root.setOnApplyWindowInsetsListener((view, insets) -> {
             Insets bars = insets.getInsets(WindowInsets.Type.systemBars());
             appShell.applySystemInsets(bars);
-            root.setPadding(0, 0, 0, bars.bottom);
+            root.setPadding(0, 0, 0, 0);
             return insets;
         });
         root.requestApplyInsets();

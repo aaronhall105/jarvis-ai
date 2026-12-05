@@ -36,7 +36,7 @@ public final class TasksActivity extends Activity {
     private static final int LINE = JarvisUi.LINE;
     private static final int SOFT = JarvisUi.SOFT;
     private static final String[] FILTERS = {
-        "ACTIVE", "WAITING_FOR_YOU", "SCHEDULED", "COMPLETED"
+        "WAITING_FOR_YOU", "ACTIVE", "SCHEDULED", "COMPLETED"
     };
     private final Handler handler = new Handler(Looper.getMainLooper());
     private final Runnable refresher = this::refresh;
@@ -143,6 +143,7 @@ public final class TasksActivity extends Activity {
         root.addView(body, new LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f
         ));
+        root.addView(appShell.navigationFrame, matchWrap());
         return root;
     }
 
@@ -194,9 +195,12 @@ public final class TasksActivity extends Activity {
         filterRow = new LinearLayout(this);
         filterRow.setOrientation(LinearLayout.HORIZONTAL);
         filterRow.setContentDescription("Task filters");
+        boolean largeType = getResources().getConfiguration().fontScale >= 1.5f;
         for (String value : FILTERS) {
             TextView button = text(filterLabel(value), 12, BLACK);
             button.setGravity(Gravity.CENTER);
+            button.setMinHeight(dp(JarvisUi.FILTER_HEIGHT));
+            button.setPadding(dp(4), dp(8), dp(4), dp(8));
             button.setText(filterLabel(value));
             button.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
             button.setBackground(rounded(
@@ -220,10 +224,17 @@ public final class TasksActivity extends Activity {
                 refresh();
             });
             LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(
-                0, dp(JarvisUi.FILTER_HEIGHT), 1f
+                largeType ? ViewGroup.LayoutParams.WRAP_CONTENT : 0, ViewGroup.LayoutParams.WRAP_CONTENT, largeType ? 0f : 1f
             );
+            if (largeType) { button.setSingleLine(true); button.setPadding(dp(16), dp(8), dp(16), dp(8)); }
             if (!value.equals(FILTERS[FILTERS.length - 1])) params.setMarginEnd(dp(4));
             filterRow.addView(button, params);
+        }
+        if (largeType) {
+            android.widget.HorizontalScrollView scroll = new android.widget.HorizontalScrollView(this);
+            scroll.setHorizontalScrollBarEnabled(true);
+            scroll.addView(filterRow);
+            return scroll;
         }
         return filterRow;
     }
@@ -560,11 +571,11 @@ public final class TasksActivity extends Activity {
 
     static String filterLabel(String value) {
         return switch (value) {
-            case "WAITING_FOR_YOU" -> "Waiting";
+            case "WAITING_FOR_YOU" -> "Needs you";
             case "PROBLEMS" -> "Problems";
-            case "COMPLETED" -> "Completed";
+            case "COMPLETED" -> "Finished";
             case "SCHEDULED" -> "Scheduled";
-            default -> "Active";
+            default -> "In progress";
         };
     }
 
@@ -602,8 +613,8 @@ public final class TasksActivity extends Activity {
         button.setText(label);
         button.setTextSize(12);
         button.setTextColor(BLACK);
-        button.setMinHeight(0);
-        button.setMinimumHeight(0);
+        button.setMinHeight(dp(JarvisUi.TOUCH_TARGET));
+        button.setMinimumHeight(dp(JarvisUi.TOUCH_TARGET));
         button.setPadding(dp(12), dp(5), dp(12), dp(5));
         button.setBackground(rounded(SOFT, 14, 0, Color.TRANSPARENT));
         return button;
@@ -676,7 +687,7 @@ public final class TasksActivity extends Activity {
         root.setOnApplyWindowInsetsListener((view, windowInsets) -> {
             Insets bars = windowInsets.getInsets(WindowInsets.Type.systemBars());
             appShell.applySystemInsets(bars);
-            root.setPadding(0, 0, 0, bars.bottom);
+            root.setPadding(0, 0, 0, 0);
             return windowInsets;
         });
         root.requestApplyInsets();

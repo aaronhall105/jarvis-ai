@@ -136,7 +136,10 @@ public final class AutonomyActivity extends Activity {
             }
             if (!"prepare".equals(productKind)) renderProductPreview();
             JSONObject task = state.optJSONObject("development_task");
-            if (task != null) renderDevelopmentTask(task, lifecycle != null && lifecycle.optBoolean("approval_accepted"));
+            // An old task envelope must not offer another approval during execution or review.
+            String phase = lifecycle == null ? "" : lifecycle.optString("status");
+            if (task != null && !java.util.Set.of("running", "review_pending", "review_required", "failed").contains(phase))
+                renderDevelopmentTask(task, lifecycle != null && lifecycle.optBoolean("approval_accepted"));
             if ("STOPPED".equals(AutonomyPresentation.status(state)))
                 text("Development is stopped. Normal Jarvis functions remain available.");
             button("Stop development", () -> confirm("stop"));
@@ -145,7 +148,13 @@ public final class AutonomyActivity extends Activity {
         disclosure("Previous requests and recovery", () -> {
             text("Open an existing request using its saved recovery ID. This only checks its recorded status.");
             button("Open existing development request", this::openExistingRequest);
-            if (developmentRequest != null) exactDetails("Request recovery details", developmentRequest);
+            if (developmentRequest != null) {
+                exactDetails("Request recovery details", developmentRequest);
+                try {
+                    if (!requestLoading && requestError == null && requests.pending() == null)
+                        button("Request another improvement", this::requestImprovement);
+                } catch (Exception invalid) { text("Check the saved request before making another."); }
+            }
         });
         disclosure("Advanced details", () -> {
             button("Set up operator controls", this::enrollment);
@@ -197,10 +206,11 @@ public final class AutonomyActivity extends Activity {
             text(developmentRequest.optString("goal"));
             text(ImprovementLabels.requestStatus(developmentRequest.optString("status")));
             text("Recording a request does not start work or approve spending.");
-            if (!requestLoading && "ready".equals(developmentRequest.optString("status")))
+            if (!requestLoading && !("prepare".equals(productKind) && productPreview != null)
+                    && "ready".equals(developmentRequest.optString("status")))
                 button("Review plan", () -> loadProduct("prepare", Integer.toString(developmentRequest.optInt("candidate_id"))));
             if ("needs_review".equals(developmentRequest.optString("status"))) {
-                text("Jarvis needs to check what should change. No task has started.");
+                text("No task has started.");
                 button("Ask Jarvis to check the source", () -> startActivity(
                     new android.content.Intent(this, MainActivity.class)
                         .putExtra(MainActivity.EXTRA_DEVELOPMENT_SCOPE_REQUEST, developmentRequest.optString("request_id"))));
@@ -210,7 +220,7 @@ public final class AutonomyActivity extends Activity {
         try {
             if (requests.pending() != null) {
                 text("The request has not been confirmed. Check status to recover the saved request; do not submit it again.");
-            } else if (!requestLoading && requestError == null) {
+            } else if (!requestLoading && requestError == null && developmentRequest == null) {
                 button("Request an improvement", this::requestImprovement);
             }
         } catch (Exception invalid) { text("Saved request needs attention. Nothing will be resubmitted automatically."); }
@@ -373,7 +383,8 @@ public final class AutonomyActivity extends Activity {
         }
         if (productError != null) {
             previewAnchor = heading("Review needs attention");
-            text(productError);
+            text("The review could not be confirmed. Check the recorded status before continuing.");
+            disclosure("Review error details", () -> text(productError));
             button("Check review status", () -> loadProduct(productKind, productIdentity));
             return;
         }

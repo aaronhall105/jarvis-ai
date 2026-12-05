@@ -37,7 +37,7 @@ final class JarvisUi {
     static final int HEADER_BOTTOM = 9;
     static final int TOUCH_TARGET = 48;
     static final int ACTION_VISUAL = 36;
-    static final int PRIMARY_NAV_HEIGHT = 48;
+    static final int PRIMARY_NAV_HEIGHT = 64;
     static final int FILTER_HEIGHT = 48;
 
     private JarvisUi() {}

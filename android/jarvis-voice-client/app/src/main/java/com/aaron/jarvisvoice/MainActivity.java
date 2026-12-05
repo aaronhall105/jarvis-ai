@@ -336,6 +336,7 @@ public final class MainActivity extends Activity {
 
         composerShell = buildComposer();
         root.addView(composerShell, matchWrap());
+        root.addView(appShell.navigationFrame, matchWrap());
         return root;
     }
 
@@ -517,7 +518,7 @@ public final class MainActivity extends Activity {
             if (DeveloperRoutingPolicy.routesToDeveloper(assistantMode)) startDeveloperDictation();
             else toggleVoice();
         });
-        row.addView(micButton, iconParams(dp(48), dp(2)));
+        row.addView(micButton, iconParams(dp(56), dp(2)));
 
         sendButton = iconButton(
             R.drawable.ic_send,
@@ -619,9 +620,10 @@ public final class MainActivity extends Activity {
         root.setOnApplyWindowInsetsListener((view, windowInsets) -> {
             Insets bars = windowInsets.getInsets(WindowInsets.Type.systemBars());
             Insets ime = windowInsets.getInsets(WindowInsets.Type.ime());
-            int bottomInset = Math.max(bars.bottom, ime.bottom);
+            int bottomInset = ime.bottom > bars.bottom ? ime.bottom : 0;
 
             appShell.applySystemInsets(bars);
+            appShell.navigationFrame.setVisibility(ime.bottom > bars.bottom ? View.GONE : View.VISIBLE);
             messageScroll.setPadding(
                 dp(14) + bars.left,
                 dp(8),

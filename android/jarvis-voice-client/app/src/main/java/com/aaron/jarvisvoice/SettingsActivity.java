@@ -38,15 +38,18 @@ public final class SettingsActivity extends Activity {
     static final String INTEGRATIONS_CONTENT_TAG = "settings_integrations_content";
     static final String INTEGRATIONS_BUTTON_TAG = "settings_integrations_open";
 
-    private static final int BLACK = Color.rgb(20, 20, 20);
-    private static final int MID = Color.rgb(102, 102, 102);
-    private static final int LINE = Color.rgb(225, 225, 225);
-    private static final int SOFT = Color.rgb(247, 247, 247);
-    private static final int WHITE = Color.WHITE;
+    private static final int BLACK = JarvisUi.BLACK;
+    private static final int MID = JarvisUi.MID;
+    private static final int LINE = JarvisUi.LINE;
+    private static final int SOFT = JarvisUi.SOFT;
+    private static final int WHITE = JarvisUi.WHITE;
     private static final int REQUEST_ASSISTANT_ROLE = 1810;
     private static final int REQUEST_WAKE_PERMISSION = 1811;
 
     private SecureStore store;
+    private TextView saveStatus;
+    private String savedForm;
+    private boolean loadingForm;
 
     private TextView assistantStatus;
     private TextView wakeEngineStatus;
@@ -87,6 +90,11 @@ public final class SettingsActivity extends Activity {
         setContentView(buildContent());
         applySystemBarAppearance();
         loadSettings();
+        watchChanges();
+        if (android.os.Build.VERSION.SDK_INT >= 33) {
+            getOnBackInvokedDispatcher().registerOnBackInvokedCallback(
+                android.window.OnBackInvokedDispatcher.PRIORITY_DEFAULT, () -> leaveSettings(this::finish));
+        }
     }
 
     @Override protected void onStart() {
@@ -140,7 +148,7 @@ public final class SettingsActivity extends Activity {
         page.addView(expandableSection("Connections",
             "Local and secure remote Core routes plus Home Assistant.", connectionContent, false), matchWrap(0, dp(12)));
         page.addView(buildIntegrationsSection(), matchWrap(0, dp(12)));
-        page.addView(expandableSection("Developer",
+        page.addView(expandableSection("Advanced tools",
             "Secure Codex sessions on the Jarvis Ubuntu PC.", buildDeveloperCard(), false), matchWrap(0, dp(12)));
         page.addView(expandableSection("Updates",
             "Secure releases and rollback information.", buildUpdatesCard(), false), matchWrap(0, dp(12)));
@@ -149,7 +157,13 @@ public final class SettingsActivity extends Activity {
 
         Button save = primaryButton("Save changes");
         save.setOnClickListener(view -> saveSettings());
-        page.addView(save, matchWrap());
+        LinearLayout footer = new LinearLayout(this);
+        footer.setOrientation(LinearLayout.VERTICAL);
+        footer.setPadding(dp(16), dp(8), dp(16), dp(8));
+        saveStatus = text("No unsaved changes", 14, MID);
+        saveStatus.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
+        footer.addView(saveStatus, matchWrap(0, dp(4)));
+        footer.addView(save, matchWrap());
 
         ScrollView scroll = new ScrollView(this);
         scroll.setFillViewport(true);
@@ -158,19 +172,86 @@ public final class SettingsActivity extends Activity {
             ViewGroup.LayoutParams.MATCH_PARENT,
             ViewGroup.LayoutParams.WRAP_CONTENT
         ));
-        scroll.setOnApplyWindowInsetsListener((view, insets) -> {
+        LinearLayout root = new LinearLayout(this);
+        root.setOrientation(LinearLayout.VERTICAL);
+        root.setBackgroundColor(WHITE);
+        root.addView(scroll, new LinearLayout.LayoutParams(-1, 0, 1f));
+        root.addView(footer, matchWrap());
+        LinearLayout navigation = JarvisAppShell.navigation(this, JarvisAppShell.Destination.SETTINGS,
+            () -> openDestination(HomeActivity.class), () -> openDestination(MainActivity.class),
+            () -> openDestination(TasksActivity.class), () -> { });
+        root.addView(navigation, matchWrap());
+        root.setOnApplyWindowInsetsListener((view, insets) -> {
             Insets bars = insets.getInsets(WindowInsets.Type.systemBars());
             Insets ime = insets.getInsets(WindowInsets.Type.ime());
-            page.setPadding(
-                dp(16) + bars.left,
-                dp(8) + bars.top,
-                dp(16) + bars.right,
-                dp(30) + Math.max(bars.bottom, ime.bottom)
-            );
+            page.setPadding(dp(16) + bars.left, dp(8) + bars.top, dp(16) + bars.right, dp(16));
+            boolean typing = ime.bottom > bars.bottom;
+            navigation.setVisibility(typing ? View.GONE : View.VISIBLE);
+            footer.setPadding(dp(16) + bars.left, dp(8), dp(16) + bars.right, dp(8) + (typing ? ime.bottom : 0));
+            navigation.setPadding(dp(16) + bars.left, 0, dp(16) + bars.right, bars.bottom);
             return insets;
         });
-        scroll.requestApplyInsets();
-        return scroll;
+        root.requestApplyInsets();
+        return root;
+    }
+
+    private void openDestination(Class<? extends Activity> destination) {
+        leaveSettings(() -> {
+            startActivity(new Intent(this, destination).addFlags(Intent.FLAG_ACTIVITY_REORDER_TO_FRONT));
+            finish();
+        });
+    }
+
+    @Override public void onBackPressed() { leaveSettings(this::finish); }
+
+    private void leaveSettings(Runnable leave) {
+        if (savedForm == null || savedForm.equals(formState())) { leave.run(); return; }
+        new android.app.AlertDialog.Builder(this).setTitle("Unsaved changes")
+            .setMessage("Save your changes before leaving, or discard them.")
+            .setNegativeButton("Keep editing", null)
+            .setPositiveButton("Discard changes", (dialog, which) -> leave.run()).show();
+    }
+
+    private java.util.List<View> formControls() {
+        return java.util.List.of(conversationMode, voice, responsiveness, wakeSensitivity,
+            keepOpen, standardAutoListen, wakeEnabled, dedicatedWake, backgroundConversations,
+            startWithVoice, assistantWakeAlways, assistantOverlay, assistantStartVoice,
+            wakePhrase, coreUrl, remoteCoreUrl, mobileToken, userName, homeAssistantUrl,
+            homeAssistantToken, pipeline, developerUrl, developerToken, remoteDeveloperUrl, developerWorkspace);
+    }
+
+    /** Only compares in-memory form values; credentials are never persisted or logged here. */
+    private String formState() {
+        java.util.ArrayList<String> values = new java.util.ArrayList<>();
+        for (View control : formControls()) {
+            if (control instanceof EditText) values.add(((EditText) control).getText().toString());
+            else if (control instanceof Switch) values.add(Boolean.toString(((Switch) control).isChecked()));
+            else values.add(Integer.toString(((Spinner) control).getSelectedItemPosition()));
+        }
+        return new org.json.JSONArray(values).toString();
+    }
+
+    private void updateSaveStatus() {
+        if (loadingForm || savedForm == null || saveStatus == null) return;
+        saveStatus.setText(savedForm.equals(formState()) ? "No unsaved changes" : "Unsaved changes · Tap Save changes");
+    }
+
+    private void watchChanges() {
+        for (View control : formControls()) {
+            if (control instanceof EditText) ((EditText) control).addTextChangedListener(new android.text.TextWatcher() {
+                public void beforeTextChanged(CharSequence text, int start, int count, int after) { }
+                public void onTextChanged(CharSequence text, int start, int before, int count) { updateSaveStatus(); }
+                public void afterTextChanged(android.text.Editable text) { }
+            });
+            else if (control instanceof Switch) ((Switch) control).setOnCheckedChangeListener((button, checked) -> {
+                if (control == dedicatedWake) updateWakeControls();
+                updateSaveStatus();
+            });
+            else ((Spinner) control).setOnItemSelectedListener(new android.widget.AdapterView.OnItemSelectedListener() {
+                public void onItemSelected(android.widget.AdapterView<?> parent, View view, int position, long id) { updateSaveStatus(); }
+                public void onNothingSelected(android.widget.AdapterView<?> parent) { updateSaveStatus(); }
+            });
+        }
     }
 
     private View buildUpdatesCard() {
@@ -210,8 +291,8 @@ public final class SettingsActivity extends Activity {
         row.setGravity(Gravity.CENTER_VERTICAL);
 
         ImageButton back = iconButton(R.drawable.ic_back, "Back");
-        back.setOnClickListener(view -> finish());
-        row.addView(back, new LinearLayout.LayoutParams(dp(42), dp(42)));
+        back.setOnClickListener(view -> leaveSettings(this::finish));
+        row.addView(back, new LinearLayout.LayoutParams(dp(48), dp(48)));
 
         LinearLayout titleBlock = new LinearLayout(this);
         titleBlock.setOrientation(LinearLayout.VERTICAL);
@@ -490,6 +571,7 @@ public final class SettingsActivity extends Activity {
     }
 
     private void loadSettings() {
+        loadingForm = true;
         coreUrl.setText(store.coreUrl());
         remoteCoreUrl.setText(store.remoteCoreUrl());
         userName.setText(store.userName());
@@ -533,6 +615,9 @@ public final class SettingsActivity extends Activity {
         updateAssistantStatus();
         updateVoiceFoundationStatus();
         updateWakeControls();
+        savedForm = formState();
+        loadingForm = false;
+        updateSaveStatus();
     }
 
     private void saveSettings() {
@@ -810,9 +895,13 @@ public final class SettingsActivity extends Activity {
         TextView indicator = text(expanded ? "−" : "+", 22, MID); indicator.setGravity(Gravity.CENTER);
         header.addView(indicator, new LinearLayout.LayoutParams(dp(36), dp(44)));
         content.setVisibility(expanded ? View.VISIBLE : View.GONE); shell.addView(header, matchWrap()); shell.addView(content, matchWrap());
+        header.setMinimumHeight(dp(48));
+        header.setContentDescription(titleValue);
+        header.setStateDescription(expanded ? "Expanded" : "Collapsed");
         header.setOnClickListener(view -> {
             boolean opening = content.getVisibility() != View.VISIBLE;
             indicator.setText(opening ? "−" : "+");
+            header.setStateDescription(opening ? "Expanded" : "Collapsed");
             if (opening) {
                 content.setVisibility(View.VISIBLE); content.setAlpha(0f); content.setTranslationY(-dp(8));
                 content.animate().alpha(1f).translationY(0f).setDuration(180L).start();
@@ -853,6 +942,8 @@ public final class SettingsActivity extends Activity {
             1f
         ));
 
+        control.setContentDescription(titleValue);
+        control.setMinHeight(dp(48));
         control.setText("");
         control.setShowText(false);
         control.setMinWidth(0);
@@ -869,6 +960,7 @@ public final class SettingsActivity extends Activity {
         TextView label = text(labelValue, 13, MID);
         label.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
         group.addView(label, matchWrap(0, dp(7)));
+        value.setContentDescription(labelValue);
         group.addView(value, matchWrap());
         return group;
     }
@@ -879,6 +971,7 @@ public final class SettingsActivity extends Activity {
         TextView label = text(labelValue, 13, MID);
         label.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
         group.addView(label, matchWrap(0, dp(7)));
+        value.setContentDescription(labelValue);
         group.addView(value, matchWrap());
         return group;
     }
@@ -998,7 +1091,7 @@ public final class SettingsActivity extends Activity {
         value.setTextSize(15);
         value.setTextColor(WHITE);
         value.setMinHeight(dp(52));
-        value.setBackground(rounded(BLACK, 18, 0, Color.TRANSPARENT));
+        JarvisUi.styleButton(value, "Save changes".equals(label));
         return value;
     }
 
@@ -1009,7 +1102,7 @@ public final class SettingsActivity extends Activity {
         value.setTextSize(15);
         value.setTextColor(BLACK);
         value.setMinHeight(dp(52));
-        value.setBackground(rounded(WHITE, 18, 1, LINE));
+        JarvisUi.styleButton(value, false);
         return value;
     }
 

@@ -33,8 +33,11 @@ public final class GroundTruthPhoneExperienceTest {
         assertNotNull(findText(root, "What can I help with?"));
         assertNotNull(findText(root, "Type a message or tap the microphone."));
         assertNotNull(findDescription(root, "House activity"));
-        assertNotNull(findDescription(root, "New chat"));
-        assertNotNull(findDescription(root, "Clear current chat"));
+        findDescription(root, "Conversation menu").performClick();
+        android.app.AlertDialog menu = org.robolectric.shadows.ShadowAlertDialog.getLatestAlertDialog();
+        assertEquals("New chat", menu.getListView().getAdapter().getItem(0));
+        assertEquals("Clear current chat", menu.getListView().getAdapter().getItem(1));
+        menu.dismiss();
         assertNotNull(findDescription(root, "Settings"));
         assertNotNull(findDescription(root, "Add attachment or action"));
         assertNotNull(findDescription(root, "Start voice"));
