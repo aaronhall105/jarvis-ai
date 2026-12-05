@@ -318,14 +318,19 @@ public final class MainActivity extends Activity {
         welcomeNote.setGravity(Gravity.CENTER);
         welcomeNote.setPadding(0, dp(8), 0, 0);
         welcome.addView(welcomeNote, matchWrap());
-        emptyState = welcome;
+        // Let the welcome copy scroll when large fonts or the keyboard reduce the viewport.
+        ScrollView welcomeScroll = new ScrollView(this);
+        welcomeScroll.setFillViewport(true);
+        welcomeScroll.addView(welcome, new ScrollView.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        emptyState = welcomeScroll;
 
         FrameLayout.LayoutParams emptyParams = new FrameLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT,
-            ViewGroup.LayoutParams.WRAP_CONTENT,
+            ViewGroup.LayoutParams.MATCH_PARENT,
             Gravity.CENTER
         );
-        emptyParams.setMargins(dp(24), 0, dp(24), dp(76));
+        emptyParams.setMargins(dp(24), 0, dp(24), 0);
         conversation.addView(emptyState, emptyParams);
 
         root.addView(conversation, new LinearLayout.LayoutParams(

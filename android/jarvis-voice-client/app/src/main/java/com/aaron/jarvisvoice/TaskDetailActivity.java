@@ -64,6 +64,8 @@ public final class TaskDetailActivity extends Activity {
         heading.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
         heading.setGravity(Gravity.END);
         header.addView(heading, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        JarvisUi.adaptDetailHeader(header);
+        if (header.getOrientation() == LinearLayout.VERTICAL) heading.setGravity(Gravity.START);
         root.addView(header, matchWrap());
         ScrollView scroll = new ScrollView(this);
         content = new LinearLayout(this);

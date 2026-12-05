@@ -175,6 +175,8 @@ public final class ProactiveActivity extends Activity {
         card.addView(scoreRow, matchWrap(10, 0));
 
         importance = new SeekBar(this);
+        importance.setContentDescription("Minimum importance");
+        importance.setMinimumHeight(dp(48));
         importance.setMax(100);
         importance.setProgress(80);
         importance.setOnSeekBarChangeListener(
@@ -190,7 +192,7 @@ public final class ProactiveActivity extends Activity {
                 @Override public void onStopTrackingTouch(SeekBar seekBar) {}
             }
         );
-        card.addView(importance, matchWrap());
+        card.addView(importance, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(48)));
         card.addView(
             text(
                 "Quiet hours: 22:00–07:00. Critical security events may still notify.",
@@ -203,6 +205,7 @@ public final class ProactiveActivity extends Activity {
         for (String category : ProactiveSettings.CATEGORIES) {
             CheckBox check = new CheckBox(this);
             check.setText(label(category));
+            check.setMinHeight(dp(48));
             check.setTextSize(14);
             check.setTextColor(BLACK);
             check.setChecked(true);
@@ -439,7 +442,7 @@ public final class ProactiveActivity extends Activity {
         control.setContentDescription(titleValue);
         control.setMinHeight(dp(48));
         control.setText("");
-        control.setMinWidth(0);
+        control.setMinWidth(dp(48));
         row.addView(control, wrap());
         return row;
     }

@@ -37,8 +37,18 @@ public class RedesignPreviewTest {
             for (Class<? extends Activity> type : new Class[]{HomeActivity.class, MainActivity.class,
                     TasksActivity.class, SettingsActivity.class, AutonomyActivity.class,
                     ChatHistoryActivity.class, ProactiveActivity.class, IntegrationsActivity.class,
-                    UpdatesActivity.class, ImprovementsActivity.class}) {
-                try (ActivityController<? extends Activity> screen = Robolectric.buildActivity(type).create()) {
+                    UpdatesActivity.class, ImprovementsActivity.class, TaskDetailActivity.class,
+                    RoomDetailActivity.class, HomeDetailActivity.class}) {
+                android.content.Intent intent = new android.content.Intent(RuntimeEnvironment.getApplication(), type);
+                intent.putExtra(TaskDetailActivity.EXTRA_TASK_ID, "preview-task");
+                intent.putExtra(RoomDetailActivity.EXTRA_AREA_ID, "living_room");
+                intent.putExtra(HomeDetailActivity.EXTRA_KIND, "camera");
+                intent.putExtra(HomeDetailActivity.EXTRA_ID, "camera.living_room_clear");
+                intent.putExtra(HomeDetailActivity.EXTRA_STALE, true);
+                Method homeFixture = HomeExperienceUiTest.class.getDeclaredMethod("fixture"); homeFixture.setAccessible(true);
+                new HomeSnapshotStore(RuntimeEnvironment.getApplication(), new SecureStore(RuntimeEnvironment.getApplication()).userId())
+                    .save((JSONObject) homeFixture.invoke(null), "preview", System.currentTimeMillis());
+                try (ActivityController<? extends Activity> screen = Robolectric.buildActivity(type, intent).create()) {
                     Activity activity = screen.get();
                     if (activity instanceof ChatHistoryActivity || activity instanceof ProactiveActivity
                             || activity instanceof IntegrationsActivity || activity instanceof ImprovementsActivity) {
@@ -56,6 +66,11 @@ public class RedesignPreviewTest {
                         render.setAccessible(true);
                         render.invoke(activity, java.util.List.of(TaskItem.fromJson((JSONObject) fixture.invoke(null))),
                             new JSONObject().put("ACTIVE", 1), true, System.currentTimeMillis());
+                    }
+                    if (activity instanceof TaskDetailActivity) {
+                        Method fixture = PremiumShellAndInputTest.class.getDeclaredMethod("smartInbox"); fixture.setAccessible(true);
+                        Method render = TaskDetailActivity.class.getDeclaredMethod("render", TaskItem.class); render.setAccessible(true);
+                        render.invoke(activity, TaskItem.fromJson((JSONObject) fixture.invoke(null)));
                     }
                     if (activity instanceof AutonomyActivity) {
                         Field state = AutonomyActivity.class.getDeclaredField("state"); state.setAccessible(true);
@@ -75,6 +90,19 @@ public class RedesignPreviewTest {
                     File directory = new File("build/reports/ui-previews"); assertTrue(directory.isDirectory() || directory.mkdirs());
                     File file = new File(directory, type.getSimpleName() + (scale > 1 ? "-large-type" : "-small-phone") + ".png");
                     try (FileOutputStream out = new FileOutputStream(file)) { assertTrue(bitmap.compress(Bitmap.CompressFormat.PNG, 100, out)); }
+                    if (activity instanceof SettingsActivity) {
+                        Field field = SettingsActivity.class.getDeclaredField("voice"); field.setAccessible(true);
+                        View voice = (View) field.get(activity);
+                        android.view.ViewParent parent = voice.getParent();
+                        while (!(parent instanceof android.widget.ScrollView)) parent = parent.getParent();
+                        android.widget.ScrollView scroll = (android.widget.ScrollView) parent;
+                        android.graphics.Rect bounds = new android.graphics.Rect(0, 0, voice.getWidth(), voice.getHeight());
+                        scroll.offsetDescendantRectToMyCoords(voice, bounds);
+                        scroll.scrollTo(0, bounds.top - 8);
+                        canvas.drawColor(android.graphics.Color.WHITE); root.draw(canvas);
+                        File selectedVoice = new File(directory, "SettingsActivity-voice" + (scale > 1 ? "-large-type" : "-small-phone") + ".png");
+                        try (FileOutputStream out = new FileOutputStream(selectedVoice)) { assertTrue(bitmap.compress(Bitmap.CompressFormat.PNG, 100, out)); }
+                    }
                     bitmap.recycle();
                 }
             }

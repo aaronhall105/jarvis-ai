@@ -943,7 +943,7 @@ public final class SettingsActivity extends androidx.activity.ComponentActivity 
         control.setMinHeight(dp(48));
         control.setText("");
         control.setShowText(false);
-        control.setMinWidth(0);
+        control.setMinWidth(dp(48));
         row.addView(control, new LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.WRAP_CONTENT,
             ViewGroup.LayoutParams.WRAP_CONTENT
@@ -983,7 +983,9 @@ public final class SettingsActivity extends androidx.activity.ComponentActivity 
             @Override public View getView(int position, View convertView, ViewGroup parent) {
                 TextView row = (TextView) super.getView(position, convertView, parent);
                 row.setText(getItem(position) + "   ▾"); row.setTextSize(15); row.setTextColor(BLACK);
-                row.setGravity(Gravity.CENTER_VERTICAL); row.setPadding(dp(14), 0, dp(12), 0);
+                row.setSingleLine(false);
+                row.setEllipsize(null);
+                row.setGravity(Gravity.CENTER_VERTICAL); row.setPadding(dp(14), dp(10), dp(12), dp(10));
                 return row;
             }
         };

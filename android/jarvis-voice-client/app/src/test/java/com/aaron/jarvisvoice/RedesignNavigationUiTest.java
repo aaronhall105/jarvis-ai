@@ -81,6 +81,50 @@ public class RedesignNavigationUiTest {
         }
     }
 
+    @org.robolectric.annotation.GraphicsMode(org.robolectric.annotation.GraphicsMode.Mode.NATIVE)
+    @Test public void largeTypeWelcomeIsFullyLaidOutAndScrollableInShortViewport() throws Exception {
+        RuntimeEnvironment.setFontScale(2f);
+        try (ActivityController<MainActivity> screen = Robolectric.buildActivity(MainActivity.class).create()) {
+            View root = screen.get().findViewById(android.R.id.content);
+            Field empty = MainActivity.class.getDeclaredField("emptyState"); empty.setAccessible(true);
+            android.widget.ScrollView scroll = (android.widget.ScrollView) empty.get(screen.get());
+            for (int height : new int[]{640, 440}) {
+                root.measure(View.MeasureSpec.makeMeasureSpec(320, View.MeasureSpec.EXACTLY),
+                    View.MeasureSpec.makeMeasureSpec(height, View.MeasureSpec.EXACTLY));
+                root.layout(0, 0, 320, height);
+                ViewGroup copy = (ViewGroup) scroll.getChildAt(0);
+                assertTrue(copy.getTop() >= 0);
+                for (int i = 0; i < copy.getChildCount(); i++) {
+                    TextView text = (TextView) copy.getChildAt(i);
+                    assertTrue(text.getTop() >= 0);
+                    assertTrue(text.getBottom() <= copy.getHeight());
+                    assertTrue(text.getLayout().getHeight() + text.getCompoundPaddingTop()
+                        + text.getCompoundPaddingBottom() <= text.getHeight());
+                }
+                scroll.scrollTo(0, copy.getHeight());
+                assertTrue(copy.getHeight() <= scroll.getHeight() + scroll.getScrollY());
+            }
+        } finally { RuntimeEnvironment.setFontScale(1f); }
+    }
+
+    @org.robolectric.annotation.GraphicsMode(org.robolectric.annotation.GraphicsMode.Mode.NATIVE)
+    @Test public void selectedVoiceWrapsWithoutLosingItsFullNameAtLargeType() throws Exception {
+        RuntimeEnvironment.setFontScale(2f);
+        try (ActivityController<SettingsActivity> screen = Robolectric.buildActivity(SettingsActivity.class).create()) {
+            layout(screen.get().findViewById(android.R.id.content));
+            Field field = SettingsActivity.class.getDeclaredField("voice"); field.setAccessible(true);
+            android.widget.Spinner voice = (android.widget.Spinner) field.get(screen.get());
+            TextView selected = (TextView) voice.getSelectedView();
+            assertTrue(selected.getLineCount() > 1);
+            for (int line = 0; line < selected.getLineCount(); line++) {
+                assertEquals(0, selected.getLayout().getEllipsisCount(line));
+            }
+            assertTrue(selected.getLayout().getHeight() + selected.getCompoundPaddingTop()
+                + selected.getCompoundPaddingBottom() <= selected.getHeight());
+            assertEquals(0, voice.getSelectedItemPosition());
+        } finally { RuntimeEnvironment.setFontScale(1f); }
+    }
+
     @Test public void unsavedSettingsAreVisibleAndNavigationRequiresDiscardDecision() throws Exception {
         try (ActivityController<SettingsActivity> screen = Robolectric.buildActivity(SettingsActivity.class).create()) {
             SettingsActivity activity = screen.get();
@@ -99,6 +143,34 @@ public class RedesignNavigationUiTest {
             ShadowAlertDialog.getLatestAlertDialog().getButton(AlertDialog.BUTTON_POSITIVE).performClick();
             shadowOf(android.os.Looper.getMainLooper()).idle();
             assertEquals(HomeActivity.class.getName(), shadowOf(activity).getNextStartedActivity().getComponent().getClassName());
+        }
+    }
+
+    @org.robolectric.annotation.GraphicsMode(org.robolectric.annotation.GraphicsMode.Mode.NATIVE)
+    @Test public void settingsAndActivityControlsHaveAccessibleTouchTargets() {
+        for (float scale : new float[]{1f, 2f}) {
+            RuntimeEnvironment.setFontScale(scale);
+            try {
+                for (Class<? extends Activity> type : new Class[]{SettingsActivity.class, ProactiveActivity.class, ChatHistoryActivity.class}) {
+                    try (ActivityController<? extends Activity> screen = Robolectric.buildActivity(type).create()) {
+                        View root = screen.get().findViewById(android.R.id.content);
+                        layout(root);
+                        assertControlTargets(root);
+                    }
+                }
+            } finally { RuntimeEnvironment.setFontScale(1f); }
+        }
+    }
+
+    private static void assertControlTargets(View view) {
+        if (view.getVisibility() != View.VISIBLE) return;
+        if (view instanceof android.widget.CompoundButton || view instanceof android.widget.SeekBar
+                || view instanceof EditText) {
+            assertTrue(view.getClass().getSimpleName() + " needs 48 dp width", view.getMeasuredWidth() >= 48);
+            assertTrue(view.getClass().getSimpleName() + " needs 48 dp height", view.getMeasuredHeight() >= 48);
+        }
+        if (view instanceof ViewGroup) for (int i = 0; i < ((ViewGroup) view).getChildCount(); i++) {
+            assertControlTargets(((ViewGroup) view).getChildAt(i));
         }
     }
 

@@ -113,6 +113,7 @@ public final class ChatHistoryActivity extends Activity {
         search = new EditText(this);
         search.setHint("Search chats");
         search.setSingleLine(true);
+        search.setMinHeight(dp(48));
         search.setTextSize(15);
         search.setTextColor(BLACK);
         search.setHintTextColor(MID);
