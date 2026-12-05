@@ -966,7 +966,7 @@
       "android/jarvis-voice-client/app/src/main/java/com/aaron/jarvisvoice/ImprovementsActivity.java": "5fa707031ed62b46dc7d4cc394f5a26d840856c68e843e801f64dcc8348934b9"
     },
     "exact_source": {
-      "commit": "d6a28851d2dec4400094257c8fef8f309f6aa818",
+      "commit": "f708d9564fbe14f797cbbae3c205d270f4cd5fc4",
       "files": [
         "android/jarvis-voice-client/app/src/main/java/com/aaron/jarvisvoice/ChatHistoryActivity.java",
         "android/jarvis-voice-client/app/src/main/java/com/aaron/jarvisvoice/ProactiveActivity.java",
