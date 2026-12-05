@@ -113,7 +113,8 @@ public final class AutonomyActivity extends Activity {
     private void renderContent(String error) {
         content.removeAllViews();
         primaryShown = false;
-        button("Back", this::finish);
+        Button back = button("Back", this::finish);
+        back.setLayoutParams(new LinearLayout.LayoutParams(-2, -2));
         TextView title = heading("Improve Jarvis");
         title.setTextSize(28);
         text("Tell Jarvis what you would like to improve.");
@@ -205,7 +206,7 @@ public final class AutonomyActivity extends Activity {
         if (developmentRequest != null) {
             text(developmentRequest.optString("goal"));
             text(ImprovementLabels.requestStatus(developmentRequest.optString("status")));
-            text("Recording a request does not start work or approve spending.");
+
             if (!requestLoading && !("prepare".equals(productKind) && productPreview != null)
                     && "ready".equals(developmentRequest.optString("status")))
                 button("Review plan", () -> loadProduct("prepare", Integer.toString(developmentRequest.optInt("candidate_id"))));
@@ -471,9 +472,9 @@ public final class AutonomyActivity extends Activity {
         String kind = productKind;
         String title = kind.equals("prepare") ? "Prepare this plan?"
             : kind.equals("activation") ? "Start approved work?" : "Send these changes for review?";
-        String explanation = kind.equals("prepare") ? "Your enrolled key signs this exact candidate and scope. The task still needs development approval and separate activation."
-            : kind.equals("activation") ? "This separately authorizes Guardian activation for the approved task and bounded execution. The protected runtime must STOP Guardian afterward."
-            : "This uses separate PR publication authority bound to the displayed diff and evidence. It does not authorize merging or deploying.";
+        String explanation = kind.equals("prepare") ? "Save this reviewed plan and its limits. This does not start paid work. Approving the work and starting it are separate decisions."
+            : kind.equals("activation") ? "Start only this approved task, within its approved scope, cost and time limits. This does not approve publishing or installing the changes."
+            : "Send only these reviewed changes and check results as a draft pull request. This does not merge code or install an update.";
         new AlertDialog.Builder(this).setTitle(title).setMessage(explanation)
             .setNegativeButton("Cancel", null).setPositiveButton("Confirm", (dialog, which) -> {
                 if (busy || !kind.equals(productKind) || productPreview == null
@@ -492,7 +493,7 @@ public final class AutonomyActivity extends Activity {
                     busy = false; productPreview = null; productError = null;
                     if (isFinishing() || isDestroyed()) return;
                     new AlertDialog.Builder(this).setMessage(error == null
-                        ? "Protected request acknowledged. Refreshing the recorded result." : error)
+                        ? "Request acknowledged. Checking the recorded result." : error)
                         .setPositiveButton("OK", null).show();
                     refresh();
                 };
@@ -536,6 +537,7 @@ public final class AutonomyActivity extends Activity {
             .setMessage(stop ? "Jarvis will continue working normally, but automatic research, development and updates will stop."
                 : "This requires your enrolled operator identity. Observe-only mode will not start engineering work.")
             .setNegativeButton("Cancel", null).setPositiveButton(stop ? "Stop" : "Resume", (dialog, which) -> {
+                if (busy || state == null) return;
                 busy = true;
                 client.control(action, state.optString("guardian_generation"), (result, error) -> {
                     busy = false;
@@ -576,15 +578,17 @@ public final class AutonomyActivity extends Activity {
     private void confirmDevelopment(JSONObject task) {
         if (state == null || busy || !AutonomyPresentation.developmentApprovalAvailable(task)) return;
         new AlertDialog.Builder(this).setTitle("Approve this work?")
-            .setMessage("Review the exact goal, source, files, model, cost and deadline above. "
-                + "Your Android Keystore key will sign this task only; it will not activate Guardian.")
+            .setMessage("Approve only the goal, affected files, model, maximum cost and time limit you reviewed. "
+                + "This does not start the work. Starting requires a separate confirmation.")
             .setNegativeButton("Cancel", null).setPositiveButton("Approve this work", (dialog, which) -> {
+                if (busy || state == null || state.optJSONObject("development_task") != task
+                    || !AutonomyPresentation.developmentApprovalAvailable(task)) return;
                 busy = true;
                 client.approveDevelopment(task, (result, error) -> {
                     busy = false;
                     if (isFinishing() || isDestroyed()) return;
                     new AlertDialog.Builder(this)
-                        .setMessage(error == null ? "Approval submitted. Guardian activation remains separate." : error)
+                        .setMessage(error == null ? "Approval submitted. Starting the work is a separate step." : error)
                         .setPositiveButton("OK", null).show();
                     refresh();
                 });

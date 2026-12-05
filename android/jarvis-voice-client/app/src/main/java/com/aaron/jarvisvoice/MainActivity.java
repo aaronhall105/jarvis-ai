@@ -523,7 +523,7 @@ public final class MainActivity extends Activity {
         sendButton = iconButton(
             R.drawable.ic_send,
             "Send message",
-            BLACK,
+            JarvisUi.ACCENT,
             WHITE
         );
         sendButton.setOnClickListener(

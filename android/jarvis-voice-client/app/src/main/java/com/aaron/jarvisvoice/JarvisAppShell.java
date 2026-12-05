@@ -150,7 +150,11 @@ final class JarvisAppShell {
         ImageButton menu = action(activity, R.drawable.ic_more, "Conversation menu", JarvisUi.BLACK, () -> {
             java.util.ArrayList<String> labels = new java.util.ArrayList<>();
             java.util.ArrayList<Runnable> callbacks = new java.util.ArrayList<>();
-            labels.add(mode.getText().toString().contains("Developer") ? "Delete developer session" : "New chat"); callbacks.add(actions::onNewChat);
+            if (newChat.getVisibility() == View.VISIBLE) {
+                boolean developer = mode.getText().toString().contains("Developer");
+                labels.add(developer ? (destination == Destination.CHAT ? "Delete developer session" : "Open developer session") : "New chat");
+                callbacks.add(actions::onNewChat);
+            }
             if (clearChat.getVisibility() == View.VISIBLE) {
                 labels.add("Clear current chat"); callbacks.add(actions::onClearChat);
             }

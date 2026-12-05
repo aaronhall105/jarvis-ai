@@ -83,6 +83,46 @@ public class ImprovementFlowUiTest {
         assertEquals("This improvement did not pass the checks", ImprovementLabels.status(new JSONObject().put("status", "failed")));
     }
 
+    @Test public void runningAndReviewStatesNeverOfferAnOldDevelopmentApproval() throws Exception {
+        try (ActivityController<AutonomyActivity> screen = Robolectric.buildActivity(AutonomyActivity.class).create()) {
+            AutonomyActivity activity = screen.get();
+            JSONObject task = approval();
+            for (String phase : new String[]{"running", "review_pending", "review_required", "failed"}) {
+                set(activity, "state", new JSONObject().put("status", "STOPPED").put("development_task", task)
+                    .put("development_status", new JSONObject().put("status", phase)));
+                Method render = AutonomyActivity.class.getDeclaredMethod("render", String.class);
+                render.setAccessible(true); render.invoke(activity, (Object) null);
+                assertNull(find(activity.findViewById(android.R.id.content), "Approve this work"));
+            }
+        }
+    }
+
+    @Test public void duplicateApprovalConfirmationCannotSubmitAgain() throws Exception {
+        try (ActivityController<AutonomyActivity> screen = Robolectric.buildActivity(AutonomyActivity.class).create()) {
+            AutonomyActivity activity = screen.get();
+            JSONObject task = approval();
+            set(activity, "state", new JSONObject().put("development_task", task));
+            Method confirm = AutonomyActivity.class.getDeclaredMethod("confirmDevelopment", JSONObject.class);
+            confirm.setAccessible(true); confirm.invoke(activity, task);
+            set(activity, "busy", true);
+            Field client = AutonomyActivity.class.getDeclaredField("client"); client.setAccessible(true);
+            Object original = client.get(activity);
+            client.set(activity, null); // Any attempt to contact or sign would fail this test.
+            try {
+                org.robolectric.shadows.ShadowAlertDialog.getLatestAlertDialog()
+                    .getButton(android.app.AlertDialog.BUTTON_POSITIVE).performClick();
+                org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle();
+            } finally { client.set(activity, original); }
+        }
+    }
+
+    private static JSONObject approval() throws Exception {
+        JSONObject task = DevelopmentProductTest.preparation();
+        for (String field : new String[]{"candidate_id", "candidate_sha256", "evidence_sha256", "request_id"}) task.remove(field);
+        return task.put("action", "approve_development").put("task_id", "00000000-0000-4000-8000-000000000001")
+            .put("request_ref", "approval-78").put("parameters_sha256", "a".repeat(64));
+    }
+
     private static void set(Object target, String name, Object value) throws Exception {
         Field field = target.getClass().getDeclaredField(name); field.setAccessible(true); field.set(target, value);
     }

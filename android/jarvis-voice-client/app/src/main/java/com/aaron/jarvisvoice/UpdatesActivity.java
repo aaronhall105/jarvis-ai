@@ -32,26 +32,33 @@ public final class UpdatesActivity extends Activity {
     private View content() {
         LinearLayout page = new LinearLayout(this); page.setOrientation(LinearLayout.VERTICAL);
         page.setPadding(dp(20), dp(20), dp(20), dp(36)); page.setBackgroundColor(Color.WHITE);
-        title(page, "Jarvis Updates", 27); label(page, "CURRENT VERSION"); title(page, JarvisVersion.RELEASE, 18);
-        label(page, "UPDATE CHANNEL");
-        channel = new Spinner(this); channel.setAdapter(new ArrayAdapter<>(this, android.R.layout.simple_spinner_dropdown_item, new String[]{"Alpha", "Beta", "Stable"}));
+        button(page, "Back", view -> finish());
+        title(page, "Updates", 27); label(page, "Current version"); title(page, JarvisVersion.RELEASE, 18);
+        label(page, "Update channel");
+        channel = new Spinner(this); channel.setContentDescription("Update channel"); channel.setMinimumHeight(dp(48)); channel.setAdapter(new ArrayAdapter<>(this, android.R.layout.simple_spinner_dropdown_item, new String[]{"Alpha", "Beta", "Stable"}));
         channel.setSelection(switch (prefs.channel()) { case ALPHA -> 0; case BETA -> 1; case STABLE -> 2; });
         channel.setOnItemSelectedListener(new android.widget.AdapterView.OnItemSelectedListener() {
             public void onNothingSelected(android.widget.AdapterView<?> parent) {}
             public void onItemSelected(android.widget.AdapterView<?> parent, View view, int position, long id) {
                 prefs.setChannel(position == 0 ? UpdateChannel.ALPHA : position == 1 ? UpdateChannel.BETA : UpdateChannel.STABLE); refresh();
             }}); page.addView(channel);
-        label(page, "AUTOMATIC UPDATES"); automatic = toggle(page, "Check automatically", prefs.automaticChecks());
+        label(page, "Automatic updates"); automatic = toggle(page, "Check automatically", prefs.automaticChecks());
         wifi = toggle(page, "Download automatically on Wi-Fi", prefs.wifiAutoDownload());
         automatic.setOnCheckedChangeListener((v, checked) -> { prefs.setAutomaticChecks(checked); UpdateManager.schedule(this); });
         wifi.setOnCheckedChangeListener((v, checked) -> prefs.setWifiAutoDownload(checked));
-        label(page, "STATUS"); status = text(page, "Not checked yet"); progress = new ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal);
+        label(page, "Status"); status = text(page, "Not checked yet"); progress = new ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal);
         progress.setMax(100); progress.setVisibility(View.GONE); page.addView(progress, match());
-        label(page, "AVAILABLE UPDATE"); available = text(page, "None"); notes = text(page, "");
-        download = button(page, "Download Update", this::download); install = button(page, "Install Update", this::install); check = button(page, "Check for updates", this::check);
-        label(page, "INTEGRITY"); integrity = text(page, "Not verified");
-        label(page, "PREVIOUS VERSION / ROLLBACK INFO"); history = text(page, "");
-        ScrollView scroll = new ScrollView(this); scroll.addView(page); return scroll;
+        label(page, "Available update"); available = text(page, "None"); notes = text(page, "");
+        download = button(page, "Download update", this::download); install = button(page, "Install update", this::install); check = button(page, "Check for updates", this::check);
+        label(page, "Integrity"); integrity = text(page, "Not verified");
+        label(page, "Previous version and recovery"); history = text(page, "");
+        ScrollView scroll = new ScrollView(this); scroll.addView(page);
+        scroll.setOnApplyWindowInsetsListener((view, insets) -> {
+            android.graphics.Insets bars = insets.getInsets(WindowInsets.Type.systemBars());
+            page.setPadding(dp(20) + bars.left, dp(16) + bars.top, dp(20) + bars.right, dp(20) + bars.bottom);
+            return insets;
+        });
+        return scroll;
     }
 
     private void check(View ignored) {
@@ -99,10 +106,10 @@ public final class UpdatesActivity extends Activity {
             return "Installed OTA verified: checksum, package, version and signing certificate";
         return "Not verified — no matching Jarvis OTA verification record";
     }
-    private Switch toggle(LinearLayout page, String title, boolean checked) { Switch value = new Switch(this); value.setText(title); value.setChecked(checked); page.addView(value, match()); return value; }
-    private Button button(LinearLayout page, String title, View.OnClickListener listener) { Button value = new Button(this); value.setText(title); value.setOnClickListener(listener); page.addView(value, match()); return value; }
+    private Switch toggle(LinearLayout page, String title, boolean checked) { Switch value = new Switch(this); value.setText(title); value.setMinHeight(dp(48)); value.setChecked(checked); page.addView(value, match()); return value; }
+    private Button button(LinearLayout page, String title, View.OnClickListener listener) { Button value = new Button(this); value.setText(title); JarvisUi.styleButton(value, "Check for updates".equals(title)); value.setOnClickListener(listener); page.addView(value, match()); return value; }
     private void label(LinearLayout page, String value) { TextView view = text(page, value); view.setTextColor(Color.rgb(90,90,90)); view.setPadding(0, dp(22), 0, dp(5)); }
-    private void title(LinearLayout page, String value, int size) { TextView view = text(page, value); view.setTextSize(size); }
+    private void title(LinearLayout page, String value, int size) { TextView view = text(page, value); view.setTextSize(size); view.setAccessibilityHeading(true); }
     private TextView text(LinearLayout page, String value) { TextView view = new TextView(this); view.setText(value); view.setTextSize(15); view.setTextColor(Color.rgb(20,20,20)); page.addView(view, match()); return view; }
     private LinearLayout.LayoutParams match() { return new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT); }
     private int dp(int value) { return Math.round(value * getResources().getDisplayMetrics().density); }

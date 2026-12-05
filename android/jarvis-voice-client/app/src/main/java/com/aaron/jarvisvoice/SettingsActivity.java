@@ -33,7 +33,7 @@ import android.widget.Toast;
 
 import java.util.List;
 
-public final class SettingsActivity extends Activity {
+public final class SettingsActivity extends androidx.activity.ComponentActivity {
     static final String INTEGRATIONS_SECTION_TAG = "settings_integrations_section";
     static final String INTEGRATIONS_CONTENT_TAG = "settings_integrations_content";
     static final String INTEGRATIONS_BUTTON_TAG = "settings_integrations_open";
@@ -91,10 +91,9 @@ public final class SettingsActivity extends Activity {
         applySystemBarAppearance();
         loadSettings();
         watchChanges();
-        if (android.os.Build.VERSION.SDK_INT >= 33) {
-            getOnBackInvokedDispatcher().registerOnBackInvokedCallback(
-                android.window.OnBackInvokedDispatcher.PRIORITY_DEFAULT, () -> leaveSettings(this::finish));
-        }
+        getOnBackPressedDispatcher().addCallback(this, new androidx.activity.OnBackPressedCallback(true) {
+            @Override public void handleOnBackPressed() { leaveSettings(SettingsActivity.this::finish); }
+        });
     }
 
     @Override protected void onStart() {
@@ -201,8 +200,6 @@ public final class SettingsActivity extends Activity {
             finish();
         });
     }
-
-    @Override public void onBackPressed() { leaveSettings(this::finish); }
 
     private void leaveSettings(Runnable leave) {
         if (savedForm == null || savedForm.equals(formState())) { leave.run(); return; }

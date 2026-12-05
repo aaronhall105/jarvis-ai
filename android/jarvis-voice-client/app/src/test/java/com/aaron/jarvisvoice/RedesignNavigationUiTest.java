@@ -102,6 +102,23 @@ public class RedesignNavigationUiTest {
         }
     }
 
+    @Test public void backDispatcherProtectsUnsavedSettingsAndCleanBackStillReturns() throws Exception {
+        try (ActivityController<SettingsActivity> screen = Robolectric.buildActivity(SettingsActivity.class).create().start()) {
+            SettingsActivity activity = screen.get();
+            Field name = SettingsActivity.class.getDeclaredField("userName"); name.setAccessible(true);
+            ((EditText) name.get(activity)).setText("A different name");
+            activity.getOnBackPressedDispatcher().onBackPressed();
+            assertNotNull(ShadowAlertDialog.getLatestAlertDialog());
+            assertFalse(activity.isFinishing());
+            ShadowAlertDialog.getLatestAlertDialog().getButton(AlertDialog.BUTTON_NEGATIVE).performClick();
+            shadowOf(android.os.Looper.getMainLooper()).idle();
+        }
+        try (ActivityController<SettingsActivity> screen = Robolectric.buildActivity(SettingsActivity.class).create().start()) {
+            screen.get().getOnBackPressedDispatcher().onBackPressed();
+            assertTrue(screen.get().isFinishing());
+        }
+    }
+
     @Test public void tasksOpenImprovementFlowAndConversationMenuRetainsClearConfirmation() {
         try (ActivityController<TasksActivity> screen = Robolectric.buildActivity(TasksActivity.class).create()) {
             ImprovementFlowUiTest.find(screen.get().findViewById(android.R.id.content), "Improve Jarvis").performClick();

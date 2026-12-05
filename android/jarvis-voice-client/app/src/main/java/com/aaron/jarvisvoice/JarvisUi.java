@@ -99,6 +99,23 @@ final class JarvisUi {
         return button;
     }
 
+    /** Give page titles their own line on narrow screens or when the user requests large text. */
+    static void adaptDetailHeader(android.widget.LinearLayout row) {
+        if (row.getResources().getConfiguration().fontScale < 1.5f
+                && row.getResources().getConfiguration().screenWidthDp >= 360) return;
+        row.setOrientation(android.widget.LinearLayout.VERTICAL);
+        row.setGravity(Gravity.START);
+        for (int i = 0; i < row.getChildCount(); i++) {
+            android.view.View child = row.getChildAt(i);
+            if (child instanceof ImageButton) continue;
+            android.widget.LinearLayout.LayoutParams params = new android.widget.LinearLayout.LayoutParams(
+                android.view.ViewGroup.LayoutParams.MATCH_PARENT, android.view.ViewGroup.LayoutParams.WRAP_CONTENT);
+            params.topMargin = dp(row.getContext(), 8);
+            child.setLayoutParams(params);
+            if (child instanceof android.widget.LinearLayout) child.setPadding(0, 0, 0, 0);
+        }
+    }
+
     static void styleButton(android.widget.Button button, boolean primary) {
         Context context = button.getContext();
         button.setAllCaps(false);

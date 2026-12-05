@@ -25,11 +25,11 @@ import java.util.Locale;
 
 /** Integrations & accounts page inside the existing Jarvis Android app. */
 public final class IntegrationsActivity extends Activity {
-    private static final int BLACK = Color.rgb(20, 20, 20);
-    private static final int MID = Color.rgb(102, 102, 102);
-    private static final int LINE = Color.rgb(225, 225, 225);
-    private static final int SOFT = Color.rgb(247, 247, 247);
-    private static final int WHITE = Color.WHITE;
+    private static final int BLACK = JarvisUi.BLACK;
+    private static final int MID = JarvisUi.MID;
+    private static final int LINE = JarvisUi.LINE;
+    private static final int SOFT = JarvisUi.SOFT;
+    private static final int WHITE = JarvisUi.WHITE;
 
     private IntegrationsClient client;
     private LinearLayout providerList;
@@ -167,7 +167,7 @@ public final class IntegrationsActivity extends Activity {
         back.setPadding(dp(10), dp(10), dp(10), dp(10));
         back.setBackground(rounded(SOFT, 21, 0, Color.TRANSPARENT));
         back.setOnClickListener(view -> finish());
-        row.addView(back, new LinearLayout.LayoutParams(dp(42), dp(42)));
+        row.addView(back, new LinearLayout.LayoutParams(dp(48), dp(48)));
 
         LinearLayout copy = new LinearLayout(this);
         copy.setOrientation(LinearLayout.VERTICAL);
@@ -246,7 +246,7 @@ public final class IntegrationsActivity extends Activity {
         value.setText(label);
         value.setTextSize(14);
         value.setTextColor(BLACK);
-        value.setMinHeight(dp(46));
+        value.setMinHeight(dp(48));
         return value;
     }
 
@@ -545,7 +545,7 @@ public final class IntegrationsActivity extends Activity {
         value.setTextColor(WHITE);
         value.setTextSize(14);
         value.setMinHeight(dp(48));
-        value.setBackground(rounded(BLACK, 16, 0, Color.TRANSPARENT));
+        JarvisUi.styleButton(value, true);
         return value;
     }
 

@@ -29,11 +29,11 @@ import java.time.ZoneId;
 import java.util.List;
 
 public final class ChatHistoryActivity extends Activity {
-    private static final int BLACK = Color.rgb(20, 20, 20);
-    private static final int MID = Color.rgb(103, 103, 103);
-    private static final int LINE = Color.rgb(226, 226, 226);
-    private static final int SOFT = Color.rgb(246, 246, 246);
-    private static final int WHITE = Color.WHITE;
+    private static final int BLACK = JarvisUi.BLACK;
+    private static final int MID = JarvisUi.MID;
+    private static final int LINE = JarvisUi.LINE;
+    private static final int SOFT = JarvisUi.SOFT;
+    private static final int WHITE = JarvisUi.WHITE;
 
     private ChatHistoryStore history;
     private SecureStore store;
@@ -68,7 +68,7 @@ public final class ChatHistoryActivity extends Activity {
         back.setOnClickListener(view -> finish());
         top.addView(
             back,
-            new LinearLayout.LayoutParams(dp(42), dp(42))
+            new LinearLayout.LayoutParams(dp(48), dp(48))
         );
 
         LinearLayout titleBlock = new LinearLayout(this);
@@ -103,10 +103,11 @@ public final class ChatHistoryActivity extends Activity {
             newChat,
             new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT,
-                dp(44)
+                ViewGroup.LayoutParams.WRAP_CONTENT
             )
         );
 
+        JarvisUi.adaptDetailHeader(top);
         root.addView(top, matchWrap());
 
         search = new EditText(this);
@@ -168,9 +169,9 @@ public final class ChatHistoryActivity extends Activity {
                 WindowInsets.Type.systemBars()
             );
             top.setPadding(
-                dp(10) + bars.left,
+                dp(16) + bars.left,
                 dp(8) + bars.top,
-                dp(12) + bars.right,
+                dp(16) + bars.right,
                 dp(8)
             );
             scroll.setPadding(
@@ -324,7 +325,7 @@ public final class ChatHistoryActivity extends Activity {
         );
 
         ImageButton menu = iconButton(
-            R.drawable.ic_settings,
+            R.drawable.ic_more,
             "Chat options"
         );
         menu.setOnClickListener(view ->
@@ -332,7 +333,7 @@ public final class ChatHistoryActivity extends Activity {
         );
         row.addView(
             menu,
-            new LinearLayout.LayoutParams(dp(40), dp(40))
+            new LinearLayout.LayoutParams(dp(48), dp(48))
         );
 
         row.setOnClickListener(view ->
@@ -479,16 +480,7 @@ public final class ChatHistoryActivity extends Activity {
     private Button button(String label) {
         Button value = new Button(this);
         value.setText(label);
-        value.setAllCaps(false);
-        value.setTextSize(14);
-        value.setTextColor(WHITE);
-        value.setPadding(dp(14), 0, dp(14), 0);
-        value.setBackground(rounded(
-            BLACK,
-            16,
-            0,
-            Color.TRANSPARENT
-        ));
+        JarvisUi.styleButton(value, true);
         return value;
     }
 

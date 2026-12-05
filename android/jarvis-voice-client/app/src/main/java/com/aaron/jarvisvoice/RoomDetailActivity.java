@@ -443,7 +443,7 @@ public final class RoomDetailActivity extends Activity {
         button.setMinHeight(dp(JarvisUi.TOUCH_TARGET));
         button.setPadding(dp(14), dp(7), dp(14), dp(7));
         button.setBackground(JarvisUi.rounded(
-            this, JarvisUi.SOFT, JarvisUi.RADIUS_PILL, 1, JarvisUi.LINE
+            this, JarvisUi.SOFT, JarvisUi.RADIUS_SMALL, 1, JarvisUi.LINE
         ));
         return button;
     }

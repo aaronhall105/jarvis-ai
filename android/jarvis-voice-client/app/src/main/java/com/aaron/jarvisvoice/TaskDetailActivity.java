@@ -23,10 +23,10 @@ import org.json.JSONObject;
 /** Detailed evidence, timeline and valid controls for one durable task. */
 public final class TaskDetailActivity extends Activity {
     public static final String EXTRA_TASK_ID = "task_id";
-    private static final int BLACK = Color.rgb(20, 20, 20);
-    private static final int MID = Color.rgb(103, 103, 103);
-    private static final int LINE = Color.rgb(226, 226, 226);
-    private static final int SOFT = Color.rgb(246, 246, 246);
+    private static final int BLACK = JarvisUi.BLACK;
+    private static final int MID = JarvisUi.MID;
+    private static final int LINE = JarvisUi.LINE;
+    private static final int SOFT = JarvisUi.SOFT;
     private TaskCentreClient client;
     private LinearLayout content;
     private String taskId;
@@ -77,6 +77,11 @@ public final class TaskDetailActivity extends Activity {
         root.addView(scroll, new LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f
         ));
+        root.setOnApplyWindowInsetsListener((view, insets) -> {
+            android.graphics.Insets bars = insets.getInsets(android.view.WindowInsets.Type.systemBars());
+            root.setPadding(dp(18) + bars.left, dp(18) + bars.top, dp(18) + bars.right, dp(12) + bars.bottom);
+            return insets;
+        });
         return root;
     }
 
@@ -478,8 +483,7 @@ public final class TaskDetailActivity extends Activity {
         button.setText(label);
         button.setTextSize(14);
         button.setTextColor(primary ? Color.WHITE : BLACK);
-        button.setBackground(rounded(primary ? BLACK : SOFT, 20, primary ? 0 : 1, LINE));
-        button.setMinHeight(dp(44));
+        JarvisUi.styleButton(button, primary);
         return button;
     }
 

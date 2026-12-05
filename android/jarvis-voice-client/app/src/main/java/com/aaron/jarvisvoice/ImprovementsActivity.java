@@ -27,11 +27,11 @@ import org.json.JSONArray;
 import org.json.JSONObject;
 
 public final class ImprovementsActivity extends androidx.activity.ComponentActivity {
-    private static final int BLACK = Color.rgb(20, 20, 20);
-    private static final int MID = Color.rgb(103, 103, 103);
-    private static final int LINE = Color.rgb(226, 226, 226);
-    private static final int SOFT = Color.rgb(246, 246, 246);
-    private static final int WHITE = Color.WHITE;
+    private static final int BLACK = JarvisUi.BLACK;
+    private static final int MID = JarvisUi.MID;
+    private static final int LINE = JarvisUi.LINE;
+    private static final int SOFT = JarvisUi.SOFT;
+    private static final int WHITE = JarvisUi.WHITE;
 
     private final Handler handler =
         new Handler(Looper.getMainLooper());
@@ -286,7 +286,7 @@ public final class ImprovementsActivity extends androidx.activity.ComponentActiv
         LinearLayout.LayoutParams left =
             new LinearLayout.LayoutParams(
                 0,
-                dp(42),
+                ViewGroup.LayoutParams.WRAP_CONTENT,
                 1f
             );
 
@@ -295,7 +295,7 @@ public final class ImprovementsActivity extends androidx.activity.ComponentActiv
         LinearLayout.LayoutParams right =
             new LinearLayout.LayoutParams(
                 0,
-                dp(42),
+                ViewGroup.LayoutParams.WRAP_CONTENT,
                 1f
             );
 
@@ -493,8 +493,8 @@ public final class ImprovementsActivity extends androidx.activity.ComponentActiv
         row.addView(
             back,
             new LinearLayout.LayoutParams(
-                dp(42),
-                dp(42)
+                dp(48),
+                dp(48)
             )
         );
 
@@ -570,10 +570,11 @@ public final class ImprovementsActivity extends androidx.activity.ComponentActiv
             refresh,
             new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT,
-                dp(42)
+                ViewGroup.LayoutParams.WRAP_CONTENT
             )
         );
 
+        JarvisUi.adaptDetailHeader(row);
         return row;
     }
 
@@ -840,7 +841,7 @@ public final class ImprovementsActivity extends androidx.activity.ComponentActiv
         LinearLayout.LayoutParams reviewParams =
             new LinearLayout.LayoutParams(
                 0,
-                dp(42),
+                ViewGroup.LayoutParams.WRAP_CONTENT,
                 1f
             );
 
@@ -862,7 +863,7 @@ public final class ImprovementsActivity extends androidx.activity.ComponentActiv
             LinearLayout.LayoutParams restoreParams =
                 new LinearLayout.LayoutParams(
                     0,
-                    dp(42),
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
                     1f
                 );
 
@@ -883,7 +884,7 @@ public final class ImprovementsActivity extends androidx.activity.ComponentActiv
             LinearLayout.LayoutParams archiveParams =
                 new LinearLayout.LayoutParams(
                     0,
-                    dp(42),
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
                     1f
                 );
 
@@ -988,8 +989,8 @@ public final class ImprovementsActivity extends androidx.activity.ComponentActiv
         header.addView(
             back,
             new LinearLayout.LayoutParams(
-                dp(42),
-                dp(42)
+                dp(48),
+                dp(48)
             )
         );
 
@@ -2918,56 +2919,17 @@ public final class ImprovementsActivity extends androidx.activity.ComponentActiv
             : clean;
     }
 
-    private Button primaryButton(
-        String label
-    ) {
-        Button button =
-            new Button(this);
-
+    private Button primaryButton(String label) {
+        Button button = new Button(this);
         button.setText(label);
-        button.setTextColor(WHITE);
-        button.setTextSize(14);
-        button.setAllCaps(false);
-
-        button.setTypeface(
-            Typeface.create(
-                "sans-serif-medium",
-                Typeface.NORMAL
-            )
-        );
-
-        button.setBackground(
-            rounded(
-                BLACK,
-                14,
-                1,
-                BLACK
-            )
-        );
-
+        JarvisUi.styleButton(button, true);
         return button;
     }
 
-    private Button secondaryButton(
-        String label
-    ) {
-        Button button =
-            new Button(this);
-
+    private Button secondaryButton(String label) {
+        Button button = new Button(this);
         button.setText(label);
-        button.setTextColor(BLACK);
-        button.setTextSize(14);
-        button.setAllCaps(false);
-
-        button.setBackground(
-            rounded(
-                SOFT,
-                14,
-                1,
-                LINE
-            )
-        );
-
+        JarvisUi.styleButton(button, false);
         return button;
     }
 

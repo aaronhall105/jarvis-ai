@@ -128,19 +128,16 @@ public final class TasksActivity extends Activity {
         body.addView(improve, matchWrap(0, dp(8)));
         body.addView(filters(), matchWrap(0, dp(10)));
 
-        ScrollView scroll = new ScrollView(this);
-        scroll.setFillViewport(true);
         taskList = new LinearLayout(this);
         taskList.setOrientation(LinearLayout.VERTICAL);
         taskList.setPadding(0, 0, 0, dp(24));
-        scroll.addView(taskList, new ScrollView.LayoutParams(
-            ViewGroup.LayoutParams.MATCH_PARENT,
-            ViewGroup.LayoutParams.WRAP_CONTENT
+        body.addView(taskList, matchWrap());
+        ScrollView scroll = new ScrollView(this);
+        scroll.setFillViewport(true);
+        scroll.addView(body, new ScrollView.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
         ));
-        body.addView(scroll, new LinearLayout.LayoutParams(
-            ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f
-        ));
-        root.addView(body, new LinearLayout.LayoutParams(
+        root.addView(scroll, new LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f
         ));
         root.addView(appShell.navigationFrame, matchWrap());
@@ -226,7 +223,7 @@ public final class TasksActivity extends Activity {
             LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(
                 largeType ? ViewGroup.LayoutParams.WRAP_CONTENT : 0, ViewGroup.LayoutParams.WRAP_CONTENT, largeType ? 0f : 1f
             );
-            if (largeType) { button.setSingleLine(true); button.setPadding(dp(16), dp(8), dp(16), dp(8)); }
+            if (largeType) { button.setMaxLines(1); button.setPadding(dp(16), dp(8), dp(16), dp(8)); }
             if (!value.equals(FILTERS[FILTERS.length - 1])) params.setMarginEnd(dp(4));
             filterRow.addView(button, params);
         }
