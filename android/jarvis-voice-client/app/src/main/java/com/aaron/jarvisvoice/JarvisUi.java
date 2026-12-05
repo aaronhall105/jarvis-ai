@@ -11,7 +11,8 @@ import android.widget.TextView;
 
 /** Shared visual tokens and primitives for the phone Jarvis interface. */
 final class JarvisUi {
-    static final int BLACK = Color.rgb(20, 20, 20);
+    static final int BLACK = Color.rgb(34, 39, 46);
+    static final int ACCENT = Color.rgb(34, 90, 170);
     static final int MID = Color.rgb(103, 103, 103);
     static final int LINE = Color.rgb(226, 226, 226);
     static final int SOFT = Color.rgb(246, 246, 246);
@@ -37,7 +38,7 @@ final class JarvisUi {
     static final int TOUCH_TARGET = 48;
     static final int ACTION_VISUAL = 36;
     static final int PRIMARY_NAV_HEIGHT = 48;
-    static final int FILTER_HEIGHT = 44;
+    static final int FILTER_HEIGHT = 48;
 
     private JarvisUi() {}
 
@@ -96,6 +97,17 @@ final class JarvisUi {
             dp(context, inset)
         ));
         return button;
+    }
+
+    static void styleButton(android.widget.Button button, boolean primary) {
+        Context context = button.getContext();
+        button.setAllCaps(false);
+        button.setTextSize(16);
+        button.setTextColor(primary ? WHITE : BLACK);
+        button.setMinHeight(dp(context, TOUCH_TARGET));
+        button.setPadding(dp(context, 16), dp(context, 12), dp(context, 16), dp(context, 12));
+        button.setBackground(rounded(context, primary ? ACCENT : SOFT, RADIUS_SMALL, primary ? 0 : 1, LINE));
+        button.setStateListAnimator(null);
     }
 
     static TextView segmentedItem(Context context, String label, boolean selected) {

@@ -123,6 +123,9 @@ public final class TasksActivity extends Activity {
         retry.setOnClickListener(view -> refresh());
         connectionRow.addView(retry, wrapWrap());
         body.addView(connectionRow, matchWrap(0, dp(8)));
+        Button improve = button("Improve Jarvis");
+        improve.setOnClickListener(view -> startActivity(new Intent(this, AutonomyActivity.class)));
+        body.addView(improve, matchWrap(0, dp(8)));
         body.addView(filters(), matchWrap(0, dp(10)));
 
         ScrollView scroll = new ScrollView(this);
