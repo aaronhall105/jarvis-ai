@@ -35,7 +35,7 @@ public final class IntegrationsSettingsUiTest {
         "Assistant and overlay",
         "Connections",
         "Integrations",
-        "Developer",
+        "Advanced tools",
         "Updates",
         "Diagnostics"
     );

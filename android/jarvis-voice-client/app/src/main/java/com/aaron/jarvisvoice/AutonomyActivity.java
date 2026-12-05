@@ -22,6 +22,8 @@ import org.json.JSONObject;
 /** Plain-language, evidence-backed development dashboard. Never an authority toggle. */
 public final class AutonomyActivity extends Activity {
     private LinearLayout content;
+    private final java.util.Set<String> expanded = new java.util.HashSet<>();
+    private boolean primaryShown;
     private AutonomyClient client;
     private JSONObject state;
     private boolean busy;
@@ -60,8 +62,14 @@ public final class AutonomyActivity extends Activity {
         scroll.setBackgroundColor(JarvisUi.WHITE);
         content = new LinearLayout(this);
         content.setOrientation(LinearLayout.VERTICAL);
-        int padding = (int) (24 * getResources().getDisplayMetrics().density);
-        content.setPadding(padding, padding * 2, padding, padding * 2);
+        int padding = JarvisUi.dp(this, JarvisUi.PAGE_MARGIN);
+        content.setPadding(padding, padding, padding, padding);
+        scroll.setOnApplyWindowInsetsListener((view, insets) -> {
+            android.graphics.Insets bars = insets.getInsets(android.view.WindowInsets.Type.systemBars()
+                | android.view.WindowInsets.Type.ime());
+            content.setPadding(padding + bars.left, padding + bars.top, padding + bars.right, padding + bars.bottom);
+            return insets;
+        });
         scroll.addView(content);
         setContentView(scroll);
     }
@@ -104,109 +112,118 @@ public final class AutonomyActivity extends Activity {
 
     private void renderContent(String error) {
         content.removeAllViews();
-        button("Back", this::finish);
-        heading("JARVIS DEVELOPMENT");
+        primaryShown = false;
+        Button back = button("Back", this::finish);
+        back.setLayoutParams(new LinearLayout.LayoutParams(-2, -2));
+        TextView title = heading("Improve Jarvis");
+        title.setTextSize(28);
+        text("Tell Jarvis what you would like to improve.");
         renderRequest();
         if ("prepare".equals(productKind)) renderProductPreview();
-        button("Set up operator controls", this::enrollment);
         if (state == null) {
-            heading("NEEDS ATTENTION"); text(error == null ? "Loading observations…" : error);
-            button("Refresh", this::refresh); return;
+            heading("Needs attention");
+            text(error == null ? "Checking the latest status…" : "Status is unavailable. Check again before continuing.");
+            if (error != null) disclosure("Connection details", () -> text(error));
+            if (!"prepare".equals(productKind)) renderProductPreview();
+        } else {
+            JSONObject lifecycle = state.optJSONObject("development_status");
+            heading(ImprovementLabels.status(lifecycle));
+            if (lifecycle != null && !lifecycle.isNull("task_id")) {
+                String taskId = lifecycle.optString("task_id");
+                if (lifecycle.optBoolean("approval_accepted") && "approval_requested".equals(lifecycle.optString("status")))
+                    button("Review start", () -> loadProduct("activation", taskId));
+                if (lifecycle.optBoolean("proposal_available") && "review_required".equals(lifecycle.optString("status")))
+                    button("Review changes", () -> loadProduct("proposal", taskId));
+            }
+            if (!"prepare".equals(productKind)) renderProductPreview();
+            JSONObject task = state.optJSONObject("development_task");
+            // An old task envelope must not offer another approval during execution or review.
+            String phase = lifecycle == null ? "" : lifecycle.optString("status");
+            if (task != null && !java.util.Set.of("running", "review_pending", "review_required", "failed").contains(phase))
+                renderDevelopmentTask(task, lifecycle != null && lifecycle.optBoolean("approval_accepted"));
+            if ("STOPPED".equals(AutonomyPresentation.status(state)))
+                text("Development is stopped. Normal Jarvis functions remain available.");
+            button("Stop development", () -> confirm("stop"));
         }
-        String status = AutonomyPresentation.status(state);
-        heading("AUTONOMOUS DEVELOPMENT " + status);
+        button("Check status", this::refresh);
+        disclosure("Previous requests and recovery", () -> {
+            text("Open an existing request using its saved recovery ID. This only checks its recorded status.");
+            button("Open existing development request", this::openExistingRequest);
+            if (developmentRequest != null) {
+                exactDetails("Request recovery details", developmentRequest);
+                try {
+                    if (!requestLoading && requestError == null && requests.pending() == null)
+                        button("Request another improvement", this::requestImprovement);
+                } catch (Exception invalid) { text("Check the saved request before making another."); }
+            }
+        });
+        disclosure("Advanced details", () -> {
+            button("Set up operator controls", this::enrollment);
+            if (state != null) renderObservations();
+        });
+    }
+
+    private void renderObservations() {
+        heading("Development observations");
         text(state.optString("explanation"));
-        if (!state.optString("observation_notice").isBlank()) text(state.optString("observation_notice"));
-        heading("CURRENTLY WORKING ON");
+        text(state.optString("observation_notice"));
+        heading("Current activity");
         text(AutonomyPresentation.currentTitle(state));
         JSONObject current = state.optJSONObject("current");
-        if (current == null) text("I'm watching for useful improvements.");
-        else {
-            heading("WHY"); text(current.optString("why"));
-            heading("WHAT I'M DOING"); text(current.optString("doing"));
+        if (current != null) {
+            text(current.optString("why")); text(current.optString("doing"));
             text(AutonomyPresentation.progress(state));
         }
-        JSONObject developmentTask = state.optJSONObject("development_task");
-        heading("SUPERVISED DEVELOPMENT TASK");
-        JSONObject lifecycle = state.optJSONObject("development_status");
-        text(AutonomyPresentation.developmentStatus(lifecycle));
-        if (lifecycle != null && !lifecycle.isNull("task_id")) {
-            String taskId = lifecycle.optString("task_id");
-            text("Task: " + taskId + "\nState: " + lifecycle.optString("lifecycle_state")
-                + "\nProvider calls recorded: " + lifecycle.optInt("provider_calls"));
-            if (lifecycle.optBoolean("approval_accepted") && "approval_requested".equals(lifecycle.optString("status")))
-                button("Check separate activation prerequisites", () -> loadProduct("activation", taskId));
-            if (lifecycle.optBoolean("proposal_available") && "review_required".equals(lifecycle.optString("status")))
-                button("Review verified code proposal", () -> loadProduct("proposal", taskId));
-        }
-        if (!"prepare".equals(productKind)) renderProductPreview();
-        if (developmentTask != null) renderDevelopmentTask(developmentTask,
-            lifecycle != null && lifecycle.optBoolean("approval_accepted"));
-        heading("WHAT I'M PLANNING");
+        heading("Plans");
         JSONArray plans = state.optJSONArray("plans");
         if (plans == null || plans.length() == 0) text("No evidence-backed plans yet.");
         else for (int i = 0; i < plans.length(); i++) {
             JSONObject plan = plans.optJSONObject(i);
             if (plan != null) text("Considering · " + plan.optString("title"));
         }
-        heading("RECENT IMPROVEMENTS");
+        heading("Past improvements");
         renderList(state.optJSONArray("recent_improvements"), "No autonomous improvements installed yet.");
-        heading("EXPERIMENTS AND ROLLBACKS");
+        heading("Experiments and rollbacks");
         renderList(state.optJSONArray("rollbacks"), "No rollback outcomes recorded.");
-        heading("WHAT JARVIS CAN DO");
+        heading("Capabilities");
         JSONArray capabilities = state.optJSONArray("capabilities");
-        for (String category : new String[]{"HOME", "VOICE", "COMMUNICATION", "RESEARCH", "DEVELOPER", "MEMORY", "AUTOMATION"}) {
-            if (capabilities == null) break;
-            boolean shown = false;
-            for (int i = 0; i < capabilities.length(); i++) {
-                JSONObject item = capabilities.optJSONObject(i);
-                if (item == null || !item.optString("category").equals(category)) continue;
-                if (!shown) { heading(category); shown = true; }
-                text(item.optString("name") + " · " + AutonomyPresentation.capability(item));
-            }
+        if (capabilities != null) for (int i = 0; i < capabilities.length(); i++) {
+            JSONObject item = capabilities.optJSONObject(i);
+            if (item != null) text(item.optString("category") + " · " + item.optString("name")
+                + " · " + AutonomyPresentation.capability(item));
         }
-        text("Not yet verified means this dashboard has no current evidence. It does not mean the capability is broken.");
-        heading("TODAY"); text(state.optString("daily_summary", "No confirmed development activity."));
-        button("STOP AUTONOMOUS DEVELOPMENT", () -> confirm("stop"));
-        if (status.equals("STOPPED") && !AutonomyPresentation.resumeAvailable(state))
-            text("Global autonomous activation is unavailable. A verified task requires its separate task-bound confirmation above.");
-        text("Operator key enrollment is required. A failed request never changes the displayed authority.");
-        TextView details = text(state.optJSONObject("technical") == null ? "No details" : state.optJSONObject("technical").toString());
-        details.setVisibility(View.GONE);
-        button("Technical details", () -> details.setVisibility(details.getVisibility() == View.GONE ? View.VISIBLE : View.GONE));
-        button("Refresh", this::refresh);
+        text("Not yet verified means there is no current evidence. It does not mean the capability is broken.");
+        heading("Today"); text(state.optString("daily_summary", "No confirmed development activity."));
+        exactDetails("Exact observation record", state);
     }
 
     private void renderRequest() {
-        heading("YOUR DEVELOPMENT REQUEST");
-        if (requestError != null) text(requestError);
-        button("Open existing development request", this::openExistingRequest);
+        heading("Your latest request");
+        if (requestError != null) {
+            text("Your request needs attention. Check its recorded status before submitting anything else.");
+            disclosure("Request connection details", () -> text(requestError));
+        }
         if (developmentRequest != null) {
-            if (!developmentRequest.optString("goal").isBlank()) text(developmentRequest.optString("goal"));
-            text("Request: " + developmentRequest.optString("request_id")
-                + "\nCandidate: " + developmentRequest.optInt("candidate_id")
-                + "\nStatus: " + developmentRequest.optString("status")
-                + "\n" + developmentRequest.optString("reason"));
-            if (!developmentRequest.isNull("source_sha"))
-                text("Source: " + developmentRequest.optString("source_sha")
-                    + "\nFiles: " + developmentRequest.optJSONArray("affected_files"));
-            if (developmentRequest.optJSONArray("acceptance_criteria") != null)
-                text("Acceptance criteria: " + developmentRequest.optJSONArray("acceptance_criteria"));
-            text("A recorded request does not authorize provider spending, activation, integration or deployment.");
-            if (!requestLoading && "ready".equals(developmentRequest.optString("status")))
-                button("Review task preparation", () -> loadProduct("prepare", Integer.toString(developmentRequest.optInt("candidate_id"))));
+            text(developmentRequest.optString("goal"));
+            text(ImprovementLabels.requestStatus(developmentRequest.optString("status")));
+
+            if (!requestLoading && !("prepare".equals(productKind) && productPreview != null)
+                    && "ready".equals(developmentRequest.optString("status")))
+                button("Review plan", () -> loadProduct("prepare", Integer.toString(developmentRequest.optInt("candidate_id"))));
             if ("needs_review".equals(developmentRequest.optString("status"))) {
-                text("Jarvis still needs to inspect the source and propose an evidenced file scope. No task has started.");
-                button("Ask Jarvis to inspect the requested improvement", () -> startActivity(
+                text("No task has started.");
+                button("Ask Jarvis to check the source", () -> startActivity(
                     new android.content.Intent(this, MainActivity.class)
                         .putExtra(MainActivity.EXTRA_DEVELOPMENT_SCOPE_REQUEST, developmentRequest.optString("request_id"))));
             }
+            disclosure("Request details", () -> exactDetails("Exact request", developmentRequest));
         }
         try {
             if (requests.pending() != null) {
-                text("Submission confirmation is pending. Refresh reconciles the saved request identity.");
-                button("Retry saved request", () -> submitRequest(null));
-            } else button("Request a supervised improvement", this::requestImprovement);
+                text("The request has not been confirmed. Check status to recover the saved request; do not submit it again.");
+            } else if (!requestLoading && requestError == null && developmentRequest == null) {
+                button("Request an improvement", this::requestImprovement);
+            }
         } catch (Exception invalid) { text("Saved request needs attention. Nothing will be resubmitted automatically."); }
     }
 
@@ -265,7 +282,7 @@ public final class AutonomyActivity extends Activity {
         input.setHint("Describe the application improvement and the behavior you observed.");
         String objective = getIntent().getStringExtra("development_objective");
         if (objective != null) input.setText(objective);
-        new AlertDialog.Builder(this).setTitle("Request supervised development")
+        new AlertDialog.Builder(this).setTitle("Request an improvement")
             .setMessage("Jarvis records your objective for evidence and scope review. This does not start a task or authorize spending.")
             .setView(input).setNegativeButton("Cancel", null)
             .setPositiveButton("Record request", (dialog, which) -> submitRequest(input.getText().toString())).show();
@@ -361,18 +378,19 @@ public final class AutonomyActivity extends Activity {
 
     private void renderProductPreview() {
         if (productLoading) {
-            previewAnchor = heading("LOADING PROTECTED REVIEW");
+            previewAnchor = heading("Loading review");
             text("Loading " + productKind + " review. No approval is being submitted.");
             return;
         }
         if (productError != null) {
-            previewAnchor = heading("PROTECTED REQUEST NEEDS ATTENTION");
-            text(productError);
-            button("Retry read-only review", () -> loadProduct(productKind, productIdentity));
+            previewAnchor = heading("Review needs attention");
+            text("The review could not be confirmed. Check the recorded status before continuing.");
+            disclosure("Review error details", () -> text(productError));
+            button("Check review status", () -> loadProduct(productKind, productIdentity));
             return;
         }
         if (productPreview == null) return;
-        previewAnchor = heading("PROTECTED " + productKind.toUpperCase(java.util.Locale.ROOT) + " REVIEW");
+        previewAnchor = heading(ImprovementLabels.reviewTitle(productKind));
         if (productPreview.optInt("version") != 3 || !"ready".equals(productPreview.optString("status"))) {
             text("No authorization is available: " + productPreview.optString("reason", "protected service unavailable"));
             return;
@@ -383,22 +401,18 @@ public final class AutonomyActivity extends Activity {
                 AutonomyControl.preparationFields(request);
                 if (!matchesPreparation(request))
                     throw new IllegalArgumentException("candidate changed");
-                text(request.getString("goal") + "\nCandidate: " + request.getInt("candidate_id")
-                    + "\nSource: " + request.getString("source_sha") + "\nFiles: " + request.getJSONArray("allowed_paths")
-                    + "\nProvider/model: " + request.getString("provider") + "/" + request.getString("model")
-                    + "\nMaximum calls/cost/deadline: " + request.getInt("max_calls") + " / $"
-                    + request.get("max_cost_usd") + " / " + request.getInt("deadline_seconds") + " seconds"
-                    + "\nEvidence: " + request.getString("evidence_sha256") + "\nExpires: " + request.getLong("expires_at"));
-                button("Prepare this exact task", () -> confirmProduct(request));
+                text(request.getString("goal"));
+                text("Affected files: " + request.getJSONArray("allowed_paths"));
+                limits(request);
+                text("Preparing the plan does not start paid work. Approval and start are separate steps.");
+                disclosure("Exact preparation review", () -> exactDetails("Original preparation envelope", request));
+                button("Prepare this plan", () -> confirmProduct(request));
             } else if (productKind.equals("activation")) {
                 AutonomyControl.activationFields(request);
                 if (!productIdentity.equals(request.getString("task_id"))) throw new IllegalArgumentException("task changed");
-                text("The protected broker verified this task's separate owner approval."
-                    + "\nTask: " + request.getString("task_id") + "\nApproval: " + request.getString("approval_id")
-                    + "\nSource: " + request.getString("source_sha") + "\nParameters: " + request.getString("parameters_sha256")
-                    + "\nGuardian generation: " + request.getString("guardian_generation")
-                    + "\nExpires: " + request.getLong("expires_at"));
-                button("Authorize separate task activation", () -> confirmProduct(request));
+                text("Approval verified. Starting is a separate decision and applies only to this approved task.");
+                disclosure("Exact start review", () -> exactDetails("Original activation envelope", request));
+                button("Start approved work", () -> confirmProduct(request));
             } else {
                 renderProposal(productPreview, request);
             }
@@ -410,28 +424,37 @@ public final class AutonomyActivity extends Activity {
     private void renderProposal(JSONObject preview, JSONObject request) throws Exception {
         // Validation includes the actual displayed diff; server claims alone never enable signing.
         JSONObject proposal = DevelopmentProposal.verified(preview, productIdentity);
-        text("Verified proposal for task " + productIdentity + "\nBase: " + proposal.getString("base_sha")
-            + "\nFiles: " + proposal.getJSONArray("allowed_paths") + "\nDiff SHA-256: " + proposal.getString("diff_sha256"));
-        heading("TEST AND SECURITY EVIDENCE");
-        text(proposal.getJSONArray("checks").toString(2));
-        text("Provider calls: " + proposal.getInt("provider_calls") + "\nRecorded provider cost estimate: $" + proposal.get("cost_usd"));
-        heading("PROPOSED SOURCE DIFF");
-        TextView diff = text(proposal.getString("diff")); diff.setTextIsSelectable(true);
-        diff.setTypeface(Typeface.MONOSPACE); diff.setTextSize(12);
+        text("Changes are ready for your review.");
+        text("Affected files: " + proposal.getJSONArray("allowed_paths"));
+        text("Provider calls: " + proposal.getInt("provider_calls") + "\nRecorded provider cost estimate: $"
+            + proposal.get("cost_usd") + "\nThis estimate is not confirmed billing.");
+        disclosure("Check results and exact changes", () -> {
+            heading("Check results");
+            text(proposal.optJSONArray("checks").toString());
+            heading("Exact changes");
+            TextView diff = text(proposal.optString("diff"));
+            diff.setTextIsSelectable(true); diff.setTypeface(Typeface.MONOSPACE); diff.setTextSize(14);
+            exactDetails("Complete proposal evidence", proposal);
+        });
+        disclosure("Exact publication review", () -> exactDetails("Original publication envelope", request));
         JSONObject handoff = preview.optJSONObject("handoff");
         if (handoff != null) {
-            text("Recorded publication: " + handoff.toString(2));
+            disclosure("Publication receipt", () -> exactDetails("Recorded publication", handoff));
             String url = DevelopmentProposal.verifiedPullRequestUrl(proposal, handoff);
-            if (url != null) button("Open pull request", () -> startActivity(new android.content.Intent(
-                android.content.Intent.ACTION_VIEW, android.net.Uri.parse(url))));
+            if (url != null) {
+                heading("Sent for review");
+                text("Pull request #" + handoff.getInt("number") + ". No update has been installed.");
+                button("Open pull request", () -> startActivity(new android.content.Intent(
+                    android.content.Intent.ACTION_VIEW, android.net.Uri.parse(url))));
+            }
             else text("Publication is pending or needs reconciliation. Do not submit another approval; refresh to reconcile its recorded result.");
             return;
         }
         if (request == null) { text("PR publication is not configured. The proposal remains available for review."); return; }
         AutonomyControl.integrationFields(request);
         if (!DevelopmentProposal.matchesApproval(proposal, request)) throw new IllegalArgumentException("proposal changed");
-        text("Separate approval publishes only this verified diff as a pull request. Merge and deployment remain separate.");
-        button("Authorize pull request for this proposal", () -> confirmProduct(request));
+        text("Send only these reviewed changes as a draft pull request. This does not merge code or install an update.");
+        button("Send for review", () -> confirmProduct(request));
     }
 
     private boolean matchesPreparation(JSONObject request) throws Exception {
@@ -447,11 +470,11 @@ public final class AutonomyActivity extends Activity {
     private void confirmProduct(JSONObject request) {
         if (busy) return;
         String kind = productKind;
-        String title = kind.equals("prepare") ? "Prepare this bounded task?"
-            : kind.equals("activation") ? "Activate only this approved task?" : "Publish this reviewed proposal as a PR?";
-        String explanation = kind.equals("prepare") ? "Your enrolled key signs this exact candidate and scope. The task still needs development approval and separate activation."
-            : kind.equals("activation") ? "This separately authorizes Guardian activation for the approved task and bounded execution. The protected runtime must STOP Guardian afterward."
-            : "This uses separate PR publication authority bound to the displayed diff and evidence. It does not authorize merging or deploying.";
+        String title = kind.equals("prepare") ? "Prepare this plan?"
+            : kind.equals("activation") ? "Start approved work?" : "Send these changes for review?";
+        String explanation = kind.equals("prepare") ? "Save this reviewed plan and its limits. This does not start paid work. Approving the work and starting it are separate decisions."
+            : kind.equals("activation") ? "Start only this approved task, within its approved scope, cost and time limits. This does not approve publishing or installing the changes."
+            : "Send only these reviewed changes and check results as a draft pull request. This does not merge code or install an update.";
         new AlertDialog.Builder(this).setTitle(title).setMessage(explanation)
             .setNegativeButton("Cancel", null).setPositiveButton("Confirm", (dialog, which) -> {
                 if (busy || !kind.equals(productKind) || productPreview == null
@@ -470,7 +493,7 @@ public final class AutonomyActivity extends Activity {
                     busy = false; productPreview = null; productError = null;
                     if (isFinishing() || isDestroyed()) return;
                     new AlertDialog.Builder(this).setMessage(error == null
-                        ? "Protected request acknowledged. Refreshing the recorded result." : error)
+                        ? "Request acknowledged. Checking the recorded result." : error)
                         .setPositiveButton("OK", null).show();
                     refresh();
                 };
@@ -510,10 +533,11 @@ public final class AutonomyActivity extends Activity {
     private void confirm(String action) {
         if (state == null || busy) return;
         boolean stop = action.equals("stop");
-        new AlertDialog.Builder(this).setTitle(stop ? "Stop Jarvis improving himself?" : "Resume autonomous development?")
+        new AlertDialog.Builder(this).setTitle(stop ? "Stop development?" : "Resume autonomous development?")
             .setMessage(stop ? "Jarvis will continue working normally, but automatic research, development and updates will stop."
                 : "This requires your enrolled operator identity. Observe-only mode will not start engineering work.")
             .setNegativeButton("Cancel", null).setPositiveButton(stop ? "Stop" : "Resume", (dialog, which) -> {
+                if (busy || state == null) return;
                 busy = true;
                 client.control(action, state.optString("guardian_generation"), (result, error) -> {
                     busy = false;
@@ -527,64 +551,110 @@ public final class AutonomyActivity extends Activity {
     private void renderDevelopmentTask(JSONObject task, boolean approvalAccepted) {
         long expires = task.optLong("expires_at", 0);
         if ("unavailable".equals(task.optString("status"))) {
-            heading("OWNER REVIEW UNAVAILABLE");
+            heading("Approval unavailable");
             text("The protected task publisher is unavailable. Refresh later; no approval is possible.");
             return;
         }
         if (!AutonomyControl.manualReview(task) && expires <= System.currentTimeMillis() / 1000) {
-            heading("OWNER REVIEW EXPIRED");
+            heading("Approval expired");
             text("This development approval expired. Refresh for a new task; no approval is possible.");
             return;
         }
         if (!AutonomyPresentation.developmentApprovalAvailable(task)) {
-            heading("OWNER REVIEW BLOCKED");
+            heading("Approval blocked");
             text("The task envelope is incomplete or outside the signed approval policy. No approval is possible.");
             return;
         }
-        heading("OWNER REVIEW REQUIRED");
+        heading("Review before approving");
         text(task.optString("goal", "A bounded development task is waiting for your review."));
-        text("Task: " + task.optString("task_id") + "\nApproval: " + task.optString("request_ref")
-            + "\nSource: " + task.optString("source_sha") + "\nParameters: "
-            + task.optString("parameters_sha256") + "\nFiles: " + task.optJSONArray("allowed_paths")
-            + "\nProvider/model: " + task.optString("provider") + "/" + task.optString("model")
-            + "\nMaximum provider requests: " + task.optInt("max_calls")
-            + "\nMaximum cost: $" + task.optString("max_cost_usd") + "\nDeadline: "
-            + task.optString("deadline_seconds") + " seconds (execution only)\n"
-            + AutonomyControl.reviewDeadlineLabel(task));
+        text("Affected files: " + task.optJSONArray("allowed_paths"));
+        limits(task);
+        text(AutonomyControl.reviewDeadlineLabel(task));
+        disclosure("Exact approval review", () -> exactDetails("Original development envelope", task));
         if (approvalAccepted) text("The protected broker has verified this development approval. Activation remains separate.");
-        else button("Authorize this development task", () -> confirmDevelopment(task));
+        else button("Approve this work", () -> confirmDevelopment(task));
     }
 
     private void confirmDevelopment(JSONObject task) {
         if (state == null || busy || !AutonomyPresentation.developmentApprovalAvailable(task)) return;
-        new AlertDialog.Builder(this).setTitle("Authorize one development task?")
-            .setMessage("Review the exact goal, source, files, model, cost and deadline above. "
-                + "Your Android Keystore key will sign this task only; it will not activate Guardian.")
-            .setNegativeButton("Cancel", null).setPositiveButton("Authorize", (dialog, which) -> {
+        new AlertDialog.Builder(this).setTitle("Approve this work?")
+            .setMessage("Approve only the goal, affected files, model, maximum cost and time limit you reviewed. "
+                + "This does not start the work. Starting requires a separate confirmation.")
+            .setNegativeButton("Cancel", null).setPositiveButton("Approve this work", (dialog, which) -> {
+                if (busy || state == null || state.optJSONObject("development_task") != task
+                    || !AutonomyPresentation.developmentApprovalAvailable(task)) return;
                 busy = true;
                 client.approveDevelopment(task, (result, error) -> {
                     busy = false;
                     if (isFinishing() || isDestroyed()) return;
                     new AlertDialog.Builder(this)
-                        .setMessage(error == null ? "Approval submitted. Guardian activation remains separate." : error)
+                        .setMessage(error == null ? "Approval submitted. Starting the work is a separate step." : error)
                         .setPositiveButton("OK", null).show();
                     refresh();
                 });
             }).show();
     }
 
-    private TextView text(String value) {
-        TextView view = new TextView(this); view.setText(value); view.setTextSize(16);
-        view.setTextColor(JarvisUi.BLACK); view.setPadding(0, 12, 0, 12); content.addView(view); return view;
+    private void limits(JSONObject value) {
+        text("Maximum cost: $" + value.optString("max_cost_usd")
+            + "\nMaximum provider calls: " + value.optInt("max_calls")
+            + "\nMaximum execution time: " + value.optInt("deadline_seconds") + " seconds");
     }
-    private TextView heading(String value) { TextView view = text(value); view.setTypeface(null, Typeface.BOLD); return view; }
-    private void button(String value, Runnable action) {
-        Button view = new Button(this); view.setText(value); view.setTextColor(JarvisUi.BLACK);
-        view.setAllCaps(false);
-        view.setMinHeight((int) (JarvisUi.TOUCH_TARGET * getResources().getDisplayMetrics().density));
-        view.setBackground(JarvisUi.rounded(this, JarvisUi.SOFT, JarvisUi.RADIUS_PILL, 1, JarvisUi.LINE));
+
+    private void exactDetails(String label, JSONObject value) {
+        heading(label);
+        TextView details = text(value == null ? "No record available" : value.toString());
+        details.setTextIsSelectable(true);
+        details.setTypeface(Typeface.MONOSPACE);
+        details.setTextSize(14);
+    }
+
+    private void disclosure(String label, Runnable body) {
+        LinearLayout parent = content;
+        LinearLayout panel = new LinearLayout(this);
+        panel.setOrientation(LinearLayout.VERTICAL);
+        int padding = JarvisUi.dp(this, 12);
+        panel.setPadding(padding, padding, padding, padding);
+        panel.setBackground(JarvisUi.rounded(this, JarvisUi.SOFT, JarvisUi.RADIUS_SMALL, 1, JarvisUi.LINE));
+        panel.setVisibility(expanded.contains(label) ? View.VISIBLE : View.GONE);
+        Button toggle = button(label, () -> {
+            boolean open = panel.getVisibility() != View.VISIBLE;
+            panel.setVisibility(open ? View.VISIBLE : View.GONE);
+            if (open) expanded.add(label); else expanded.remove(label);
+        });
+        toggle.setStateDescription(expanded.contains(label) ? "Expanded" : "Collapsed");
+        toggle.setOnClickListener(v -> {
+            boolean open = panel.getVisibility() != View.VISIBLE;
+            panel.setVisibility(open ? View.VISIBLE : View.GONE);
+            if (open) expanded.add(label); else expanded.remove(label);
+            toggle.setStateDescription(open ? "Expanded" : "Collapsed");
+        });
+        parent.addView(panel, new LinearLayout.LayoutParams(-1, -2));
+        content = panel;
+        try { body.run(); } finally { content = parent; }
+    }
+
+    private TextView text(String value) {
+        TextView view = JarvisUi.text(this, value, 16, JarvisUi.BLACK);
+        int gap = JarvisUi.dp(this, 8);
+        view.setPadding(0, gap, 0, gap); content.addView(view); return view;
+    }
+    private TextView heading(String value) {
+        TextView view = text(value); view.setTypeface(null, Typeface.BOLD);
+        view.setTextSize(20); view.setAccessibilityHeading(true); return view;
+    }
+    private Button button(String value, Runnable action) {
+        Button view = new Button(this); view.setText(value);
+        boolean primary = !primaryShown && (value.equals("Review plan") || value.equals("Approve this work")
+            || value.equals("Start approved work") || value.equals("Send for review") || value.equals("Prepare this plan")
+            || value.equals("Review changes") || value.equals("Review start") || value.equals("Ask Jarvis to check the source")
+            || (value.equals("Request an improvement") && developmentRequest == null));
+        if (primary) primaryShown = true;
+        JarvisUi.styleButton(view, primary);
+        if (value.equals("Stop development")) view.setTextColor(JarvisUi.DANGER);
         LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(-1, -2);
-        params.setMargins(0, 12, 0, 12);
+        params.setMargins(0, JarvisUi.dp(this, 6), 0, JarvisUi.dp(this, 6));
         view.setOnClickListener(v -> action.run()); content.addView(view, params);
+        return view;
     }
 }

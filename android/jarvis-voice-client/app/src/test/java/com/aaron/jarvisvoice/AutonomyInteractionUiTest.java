@@ -31,8 +31,8 @@ public class AutonomyInteractionUiTest {
             invoke(activity, "loadProduct", new Class<?>[]{String.class, String.class}, "prepare", "80");
             assertEquals(true, get(activity, "busy"));
             assertEquals(true, get(activity, "productLoading"));
-            assertTrue(labels(activity).contains("LOADING PROTECTED REVIEW"));
-            assertFalse(labels(activity).contains("Prepare this exact task"));
+            assertTrue(labels(activity).contains("Loading review"));
+            assertFalse(labels(activity).contains("Prepare this plan"));
         }
     }
 
@@ -53,11 +53,11 @@ public class AutonomyInteractionUiTest {
             set(activity, "productError", "Protected review unavailable");
             invoke(activity, "render", new Class<?>[]{String.class}, (Object) null);
             List<String> labels = labels(activity);
-            assertTrue(labels.indexOf("PROTECTED REQUEST NEEDS ATTENTION") >= 0);
-            assertTrue(labels.indexOf("PROTECTED REQUEST NEEDS ATTENTION")
-                < labels.indexOf("AUTONOMOUS DEVELOPMENT STOPPED"));
-            assertTrue(labels.contains("Retry read-only review"));
-            assertFalse(labels.contains("Prepare this exact task"));
+            assertTrue(labels.indexOf("Review needs attention") >= 0);
+            assertTrue(labels.indexOf("Review needs attention")
+                < labels.indexOf("Development is stopped. Normal Jarvis functions remain available."));
+            assertTrue(labels.contains("Check review status"));
+            assertFalse(labels.contains("Prepare this plan"));
         }
     }
 

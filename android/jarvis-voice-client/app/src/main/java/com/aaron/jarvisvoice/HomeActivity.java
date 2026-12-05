@@ -86,9 +86,11 @@ public final class HomeActivity extends Activity {
         appShell.clearChat.setVisibility(View.GONE);
         root.addView(appShell.view, matchWrap());
 
-        Button development = button("Jarvis Development");
-        development.setOnClickListener(view -> startActivity(new Intent(this, AutonomyActivity.class)));
-        root.addView(development, matchWrap());
+        TextView pageTitle = text("Home", 26, JarvisUi.BLACK);
+        pageTitle.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
+        pageTitle.setAccessibilityHeading(true);
+        pageTitle.setPadding(dp(16), 0, dp(16), dp(4));
+        root.addView(pageTitle, matchWrap());
 
         LinearLayout statusRow = new LinearLayout(this);
         statusRow.setOrientation(LinearLayout.HORIZONTAL);
@@ -117,6 +119,7 @@ public final class HomeActivity extends Activity {
         root.addView(scroll, new LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f
         ));
+        root.addView(appShell.navigationFrame, matchWrap());
         return root;
     }
 
@@ -213,6 +216,7 @@ public final class HomeActivity extends Activity {
                 : "Updated " + TasksActivity.relativeTimeMillis(receivedAtMillis)
         );
         content.addView(summaryCard(home, stale), matchWrap(0, dp(14)));
+        if (home.incidents().length() > 0) addIncidents(home.incidents(), stale);
         if (home.people().length() > 0) addPeople(home.people());
         if (home.rooms().length() > 0) addRooms(home.rooms());
         if (home.lights().optInt("total_count", 0) > 0) addLights(home, stale);
@@ -224,7 +228,7 @@ public final class HomeActivity extends Activity {
         if (home.appliances().length() > 0) addSimpleSection("Appliances", home.appliances());
         if (home.energy().length() > 0) addEnergy(home.energy());
         if (home.activeMedia().length() > 0) addSimpleSection("Active media", home.activeMedia());
-        if (home.incidents().length() > 0) addIncidents(home.incidents(), stale);
+
         if (home.events().length() > 0) addRecentActivity(home.events(), stale);
         double elapsedMs = (SystemClock.elapsedRealtimeNanos() - started) / 1_000_000.0;
         Log.d(PERFORMANCE_TAG, String.format(java.util.Locale.ROOT, "render_ms=%.3f", elapsedMs));
@@ -611,7 +615,7 @@ public final class HomeActivity extends Activity {
         root.setOnApplyWindowInsetsListener((view, windowInsets) -> {
             Insets bars = windowInsets.getInsets(WindowInsets.Type.systemBars());
             appShell.applySystemInsets(bars);
-            root.setPadding(0, 0, 0, bars.bottom);
+            root.setPadding(0, 0, 0, 0);
             return windowInsets;
         });
         root.requestApplyInsets();

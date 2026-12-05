@@ -30,11 +30,11 @@ import java.util.Locale;
 import java.util.Map;
 
 public final class ProactiveActivity extends Activity {
-    private static final int BLACK = Color.rgb(20, 20, 20);
-    private static final int MID = Color.rgb(103, 103, 103);
-    private static final int LINE = Color.rgb(226, 226, 226);
-    private static final int SOFT = Color.rgb(246, 246, 246);
-    private static final int WHITE = Color.WHITE;
+    private static final int BLACK = JarvisUi.BLACK;
+    private static final int MID = JarvisUi.MID;
+    private static final int LINE = JarvisUi.LINE;
+    private static final int SOFT = JarvisUi.SOFT;
+    private static final int WHITE = JarvisUi.WHITE;
 
     private ProactiveClient client;
     private SecureStore store;
@@ -78,7 +78,7 @@ public final class ProactiveActivity extends Activity {
 
         ImageButton back = iconButton(R.drawable.ic_back, "Back");
         back.setOnClickListener(view -> finish());
-        top.addView(back, new LinearLayout.LayoutParams(dp(42), dp(42)));
+        top.addView(back, new LinearLayout.LayoutParams(dp(48), dp(48)));
 
         LinearLayout titleBlock = new LinearLayout(this);
         titleBlock.setOrientation(LinearLayout.VERTICAL);
@@ -97,8 +97,9 @@ public final class ProactiveActivity extends Activity {
         refresh.setOnClickListener(view -> load());
         top.addView(
             refresh,
-            new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(44))
+            new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT)
         );
+        JarvisUi.adaptDetailHeader(top);
         root.addView(top, matchWrap());
 
         ScrollView scroll = new ScrollView(this);
@@ -129,9 +130,9 @@ public final class ProactiveActivity extends Activity {
         root.setOnApplyWindowInsetsListener((view, insets) -> {
             Insets bars = insets.getInsets(WindowInsets.Type.systemBars());
             top.setPadding(
-                dp(10) + bars.left,
+                dp(16) + bars.left,
                 dp(8) + bars.top,
-                dp(12) + bars.right,
+                dp(16) + bars.right,
                 dp(8)
             );
             scroll.setPadding(bars.left, 0, bars.right, bars.bottom);
@@ -174,6 +175,8 @@ public final class ProactiveActivity extends Activity {
         card.addView(scoreRow, matchWrap(10, 0));
 
         importance = new SeekBar(this);
+        importance.setContentDescription("Minimum importance");
+        importance.setMinimumHeight(dp(48));
         importance.setMax(100);
         importance.setProgress(80);
         importance.setOnSeekBarChangeListener(
@@ -189,7 +192,7 @@ public final class ProactiveActivity extends Activity {
                 @Override public void onStopTrackingTouch(SeekBar seekBar) {}
             }
         );
-        card.addView(importance, matchWrap());
+        card.addView(importance, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(48)));
         card.addView(
             text(
                 "Quiet hours: 22:00–07:00. Critical security events may still notify.",
@@ -202,6 +205,7 @@ public final class ProactiveActivity extends Activity {
         for (String category : ProactiveSettings.CATEGORIES) {
             CheckBox check = new CheckBox(this);
             check.setText(label(category));
+            check.setMinHeight(dp(48));
             check.setTextSize(14);
             check.setTextColor(BLACK);
             check.setChecked(true);
@@ -435,8 +439,10 @@ public final class ProactiveActivity extends Activity {
             copy,
             new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
         );
+        control.setContentDescription(titleValue);
+        control.setMinHeight(dp(48));
         control.setText("");
-        control.setMinWidth(0);
+        control.setMinWidth(dp(48));
         row.addView(control, wrap());
         return row;
     }
@@ -451,7 +457,7 @@ public final class ProactiveActivity extends Activity {
     private LinearLayout.LayoutParams actionParams() {
         LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.WRAP_CONTENT,
-            dp(40)
+            ViewGroup.LayoutParams.WRAP_CONTENT
         );
         params.rightMargin = dp(7);
         return params;
@@ -474,7 +480,7 @@ public final class ProactiveActivity extends Activity {
         button.setAllCaps(false);
         button.setTextColor(WHITE);
         button.setTextSize(14);
-        button.setBackground(rounded(BLACK, 16, 0, Color.TRANSPARENT));
+        JarvisUi.styleButton(button, true);
         return button;
     }
 
@@ -484,7 +490,7 @@ public final class ProactiveActivity extends Activity {
         button.setAllCaps(false);
         button.setTextColor(BLACK);
         button.setTextSize(14);
-        button.setBackground(rounded(SOFT, 16, 1, LINE));
+        JarvisUi.styleButton(button, false);
         return button;
     }
 

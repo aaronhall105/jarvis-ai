@@ -12,7 +12,7 @@ import android.widget.TextView;
 
 /** One visual header and primary navigation shell shared by Home, Chat and Tasks. */
 final class JarvisAppShell {
-    enum Destination { HOME, CHAT, TASKS }
+    enum Destination { HOME, CHAT, TASKS, SETTINGS }
 
     interface Actions {
         void onMode();
@@ -78,7 +78,7 @@ final class JarvisAppShell {
                 JarvisUi.dp(navigationFrame.getContext(), JarvisUi.PAGE_MARGIN) + bars.left,
                 0,
                 JarvisUi.dp(navigationFrame.getContext(), JarvisUi.PAGE_MARGIN) + bars.right,
-                0
+                bars.bottom
             );
         }
     }
@@ -119,9 +119,11 @@ final class JarvisAppShell {
         mode.setPadding(0, JarvisUi.dp(activity, 3), JarvisUi.dp(activity, 12), JarvisUi.dp(activity, 2));
         mode.setContentDescription("Assistant selector, " + modeLabel.replace("⌄", "").trim());
         mode.setOnClickListener(view -> actions.onMode());
+        mode.setMinHeight(JarvisUi.dp(activity, JarvisUi.TOUCH_TARGET));
+        mode.setGravity(Gravity.CENTER_VERTICAL);
         titleBlock.addView(mode, matchWrap());
         TextView context = JarvisUi.text(activity, contextLabel, 12, JarvisUi.MID);
-        context.setMaxLines(1);
+        context.setMaxLines(2);
         context.setPadding(0, JarvisUi.dp(activity, 2), JarvisUi.dp(activity, 8), 0);
         titleBlock.addView(context, matchWrap());
         topBar.addView(titleBlock, new LinearLayout.LayoutParams(
@@ -137,63 +139,38 @@ final class JarvisAppShell {
         ImageButton newChat = action(
             activity, R.drawable.ic_add, "New chat", JarvisUi.BLACK, actions::onNewChat
         );
-        topBar.addView(newChat, iconParams(activity, 0));
+
         ImageButton clearChat = action(
             activity, R.drawable.ic_delete, "Clear current chat", JarvisUi.DANGER, actions::onClearChat
         );
-        topBar.addView(clearChat, iconParams(activity, 0));
+
         ImageButton settings = action(
             activity, R.drawable.ic_settings, "Settings", JarvisUi.BLACK, actions::onSettings
         );
-        topBar.addView(settings, iconParams(activity, 0));
+        ImageButton menu = action(activity, R.drawable.ic_more, "Conversation menu", JarvisUi.BLACK, () -> {
+            java.util.ArrayList<String> labels = new java.util.ArrayList<>();
+            java.util.ArrayList<Runnable> callbacks = new java.util.ArrayList<>();
+            if (newChat.getVisibility() == View.VISIBLE) {
+                boolean developer = mode.getText().toString().contains("Developer");
+                labels.add(developer ? (destination == Destination.CHAT ? "Delete developer session" : "Open developer session") : "New chat");
+                callbacks.add(actions::onNewChat);
+            }
+            if (clearChat.getVisibility() == View.VISIBLE) {
+                labels.add("Clear current chat"); callbacks.add(actions::onClearChat);
+            }
+            labels.add("Advanced tools and assistant mode"); callbacks.add(actions::onMode);
+            new android.app.AlertDialog.Builder(activity).setTitle("Conversation")
+                .setItems(labels.toArray(new String[0]), (dialog, which) -> callbacks.get(which).run())
+                .setNegativeButton("Close", null).show();
+        });
+        topBar.addView(menu, iconParams(activity, 0));
         shell.addView(topBar, matchWrap());
 
-        LinearLayout navigationFrame = new LinearLayout(activity);
-        navigationFrame.setOrientation(LinearLayout.HORIZONTAL);
-        navigationFrame.setContentDescription("Primary navigation");
-        navigationFrame.setPadding(
-            JarvisUi.dp(activity, JarvisUi.PAGE_MARGIN),
-            0,
-            JarvisUi.dp(activity, JarvisUi.PAGE_MARGIN),
-            0
-        );
-        LinearLayout navigation = new LinearLayout(activity);
-        navigation.setOrientation(LinearLayout.HORIZONTAL);
-        navigation.setPadding(
-            JarvisUi.dp(activity, 3),
-            JarvisUi.dp(activity, 3),
-            JarvisUi.dp(activity, 3),
-            JarvisUi.dp(activity, 3)
-        );
-        navigation.setBackground(JarvisUi.rounded(
-            activity, JarvisUi.SOFT, JarvisUi.RADIUS_LARGE, 1, JarvisUi.LINE
-        ));
-        TextView home = JarvisUi.segmentedItem(activity, "Home", destination == Destination.HOME);
-        home.setOnClickListener(view -> actions.onHome());
-        navigation.addView(home, new LinearLayout.LayoutParams(
-            0,
-            JarvisUi.dp(activity, JarvisUi.PRIMARY_NAV_HEIGHT - 6),
-            1f
-        ));
-        TextView chat = JarvisUi.segmentedItem(activity, "Chat", destination == Destination.CHAT);
-        chat.setOnClickListener(view -> actions.onChat());
-        navigation.addView(chat, new LinearLayout.LayoutParams(
-            0,
-            JarvisUi.dp(activity, JarvisUi.PRIMARY_NAV_HEIGHT - 6),
-            1f
-        ));
-        TextView tasks = JarvisUi.segmentedItem(activity, "Tasks", destination == Destination.TASKS);
-        tasks.setOnClickListener(view -> actions.onTasks());
-        navigation.addView(tasks, new LinearLayout.LayoutParams(
-            0,
-            JarvisUi.dp(activity, JarvisUi.PRIMARY_NAV_HEIGHT - 6),
-            1f
-        ));
-        navigationFrame.addView(navigation, new LinearLayout.LayoutParams(
-            ViewGroup.LayoutParams.MATCH_PARENT,
-            JarvisUi.dp(activity, JarvisUi.PRIMARY_NAV_HEIGHT)
-        ));
-        shell.addView(navigationFrame, matchWrap(JarvisUi.dp(activity, JarvisUi.SPACE_4), JarvisUi.dp(activity, JarvisUi.SPACE_8)));
+        LinearLayout navigationFrame = navigation(activity, destination,
+            actions::onHome, actions::onChat, actions::onTasks, actions::onSettings);
+        TextView home = navigationFrame.findViewWithTag(Destination.HOME);
+        TextView chat = navigationFrame.findViewWithTag(Destination.CHAT);
+        TextView tasks = navigationFrame.findViewWithTag(Destination.TASKS);
 
         return new Header(
             shell,
@@ -209,6 +186,51 @@ final class JarvisAppShell {
             clearChat,
             settings
         );
+    }
+
+    /** Attach once, after the weighted page body. Height grows with the user's font size. */
+    static LinearLayout navigation(Activity activity, Destination selected,
+            Runnable home, Runnable chat, Runnable tasks, Runnable settings) {
+        LinearLayout frame = new LinearLayout(activity);
+        frame.setOrientation(LinearLayout.VERTICAL);
+        frame.setContentDescription("Primary navigation");
+        frame.setBackgroundColor(JarvisUi.WHITE);
+        frame.setPadding(JarvisUi.dp(activity, JarvisUi.PAGE_MARGIN), 0,
+            JarvisUi.dp(activity, JarvisUi.PAGE_MARGIN), 0);
+        boolean largeType = activity.getResources().getConfiguration().fontScale >= 1.5f;
+        LinearLayout row = null;
+        String[] labels = {"Home", "Chat", "Tasks", "Settings"};
+        int[] icons = {R.drawable.ic_home, R.drawable.ic_chat, R.drawable.ic_tasks, R.drawable.ic_settings};
+        Runnable[] actions = {home, chat, tasks, settings};
+        for (int i = 0; i < labels.length; i++) {
+            if (i == 0 || (largeType && i == 2)) {
+                row = new LinearLayout(activity);
+                row.setOrientation(LinearLayout.HORIZONTAL);
+                frame.addView(row, matchWrap());
+            }
+            boolean active = selected.ordinal() == i;
+            TextView tab = JarvisUi.text(activity, labels[i], 12, active ? JarvisUi.ACCENT : JarvisUi.MID);
+            tab.setGravity(Gravity.CENTER);
+            tab.setMinHeight(JarvisUi.dp(activity, JarvisUi.PRIMARY_NAV_HEIGHT));
+            tab.setPadding(0, JarvisUi.dp(activity, 8), 0, JarvisUi.dp(activity, 8));
+            tab.setTypeface(Typeface.create(active ? "sans-serif-medium" : "sans-serif", Typeface.NORMAL));
+            android.graphics.drawable.Drawable icon = activity.getDrawable(icons[i]).mutate();
+            icon.setTint(active ? JarvisUi.ACCENT : JarvisUi.MID);
+            icon.setBounds(0, 0, JarvisUi.dp(activity, 24), JarvisUi.dp(activity, 24));
+            if (largeType) tab.setCompoundDrawables(icon, null, null, null);
+            else tab.setCompoundDrawables(null, icon, null, null);
+            tab.setCompoundDrawablePadding(JarvisUi.dp(activity, 4));
+            tab.setBackground(JarvisUi.rounded(activity, active ? JarvisUi.SOFT : JarvisUi.WHITE,
+                JarvisUi.RADIUS_SMALL, 0, JarvisUi.LINE));
+            tab.setContentDescription(labels[i] + (active ? ", selected" : ""));
+            tab.setSelected(active);
+            tab.setTag(Destination.values()[i]);
+            tab.setFocusable(true);
+            Runnable action = actions[i];
+            tab.setOnClickListener(view -> action.run());
+            row.addView(tab, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f));
+        }
+        return frame;
     }
 
     private static ImageButton action(

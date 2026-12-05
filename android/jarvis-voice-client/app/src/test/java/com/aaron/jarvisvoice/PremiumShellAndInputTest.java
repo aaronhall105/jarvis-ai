@@ -70,8 +70,8 @@ public final class PremiumShellAndInputTest {
         View taskHeader = findDescription(
             tasksController.get().findViewById(android.R.id.content), "Jarvis app header"
         );
-        View chatNavigation = findDescription(chatHeader, "Primary navigation");
-        View taskNavigation = findDescription(taskHeader, "Primary navigation");
+        View chatNavigation = findDescription(chatController.get().findViewById(android.R.id.content), "Primary navigation");
+        View taskNavigation = findDescription(tasksController.get().findViewById(android.R.id.content), "Primary navigation");
         assertNotNull(homeHeader);
         assertNotNull(chatHeader);
         assertNotNull(taskHeader);
@@ -81,14 +81,14 @@ public final class PremiumShellAndInputTest {
             measureAtWidth(chatHeader, width);
             measureAtWidth(taskHeader, width);
             measureAtWidth(homeHeader, width);
+            measureAtWidth(chatNavigation, width);
+            measureAtWidth(taskNavigation, width);
             assertEquals(homeHeader.getMeasuredHeight(), chatHeader.getMeasuredHeight());
             assertEquals(chatHeader.getMeasuredWidth(), taskHeader.getMeasuredWidth());
             assertEquals(chatHeader.getMeasuredHeight(), taskHeader.getMeasuredHeight());
             assertEquals(chatNavigation.getMeasuredHeight(), taskNavigation.getMeasuredHeight());
-            assertEquals(
-                JarvisUi.dp(chatController.get(), JarvisUi.PRIMARY_NAV_HEIGHT),
-                chatNavigation.getMeasuredHeight()
-            );
+            assertTrue(chatNavigation.getMeasuredHeight()
+                >= JarvisUi.dp(chatController.get(), JarvisUi.PRIMARY_NAV_HEIGHT));
             TextView chatWordmark = findText(chatHeader, "J A R V I S");
             TextView taskWordmark = findText(taskHeader, "J A R V I S");
             assertEquals(chatWordmark.getLeft(), taskWordmark.getLeft());
@@ -103,20 +103,27 @@ public final class PremiumShellAndInputTest {
         }
         assertNotNull(findText(chatHeader, "J A R V I S"));
         assertNotNull(findText(homeHeader, "J A R V I S"));
-        assertNotNull(findText(homeHeader, "Home"));
-        assertNotNull(findText(homeHeader, "Chat"));
-        assertNotNull(findText(homeHeader, "Tasks"));
+        assertNotNull(findText(homeController.get().findViewById(android.R.id.content), "Home"));
+        assertNotNull(findText(homeController.get().findViewById(android.R.id.content), "Chat"));
+        assertNotNull(findText(homeController.get().findViewById(android.R.id.content), "Tasks"));
         assertNotNull(findText(taskHeader, "J A R V I S"));
         assertNotNull(findDescription(chatHeader, "House activity"));
         assertNotNull(findDescription(taskHeader, "House activity"));
-        for (String action : new String[] {"New chat", "Clear current chat", "Settings"}) {
-            assertNotNull(findDescription(chatHeader, action));
-            assertNotNull(findDescription(taskHeader, action));
+        for (View header : new View[]{chatHeader, taskHeader}) {
+            View menu = findDescription(header, "Conversation menu");
+            assertNotNull(menu);
+            menu.performClick();
+            android.app.AlertDialog dialog = org.robolectric.shadows.ShadowAlertDialog.getLatestAlertDialog();
+            android.widget.ListAdapter items = dialog.getListView().getAdapter();
+            assertEquals("New chat", items.getItem(0));
+            assertEquals("Clear current chat", items.getItem(1));
+            assertEquals("Advanced tools and assistant mode", items.getItem(2));
+            dialog.dismiss();
         }
-        assertEquals(
-            JarvisUi.dp(chatController.get(), JarvisUi.TOUCH_TARGET),
-            findDescription(chatHeader, "Settings").getMeasuredWidth()
-        );
+        assertNotNull(findDescription(chatNavigation, "Settings"));
+        assertNotNull(findDescription(taskNavigation, "Settings"));
+        assertTrue(findDescription(chatNavigation, "Settings").getMeasuredWidth()
+            >= JarvisUi.dp(chatController.get(), JarvisUi.TOUCH_TARGET));
         homeController.destroy();
         chatController.destroy();
         tasksController.destroy();

@@ -34,19 +34,19 @@ public class DevelopmentProductUiTest {
             set(activity, "developmentRequest", old);
             render(activity, new JSONObject().put("status", "STOPPED"));
             assertTrue(buttons(activity).contains("Open existing development request"));
-            assertFalse(buttons(activity).contains("Review task preparation"));
+            assertFalse(buttons(activity).contains("Review plan"));
 
             Method callback = AutonomyActivity.class.getDeclaredMethod("requestCallback", String.class);
             callback.setAccessible(true);
             ((ImprovementApiClient.JsonCallback) callback.invoke(activity, target)).onSuccess(old);
-            assertFalse(buttons(activity).contains("Review task preparation"));
-            assertFalse(buttons(activity).contains("Prepare this exact task"));
+            assertFalse(buttons(activity).contains("Review plan"));
+            assertFalse(buttons(activity).contains("Prepare this plan"));
             assertEquals(previous, store.lastRequestId());
 
             ((ImprovementApiClient.JsonCallback) callback.invoke(activity, target)).onSuccess(recovered);
             assertEquals(target, store.lastRequestId());
-            assertTrue(buttons(activity).contains("Review task preparation"));
-            assertFalse(buttons(activity).contains("Prepare this exact task"));
+            assertTrue(buttons(activity).contains("Review plan"));
+            assertFalse(buttons(activity).contains("Prepare this plan"));
         }
     }
 
@@ -57,10 +57,10 @@ public class DevelopmentProductUiTest {
                 .put("development_status", new JSONObject().put("status", "idle"))
                 .put("development_task", new JSONObject().put("status", "unavailable"));
             render(activity, state);
-            assertFalse(buttons(activity).contains("Authorize this development task"));
+            assertFalse(buttons(activity).contains("Approve this work"));
             JSONObject expired = new JSONObject().put("expires_at", 1).put("goal", "Expired improvement");
             render(activity, state.put("development_task", expired));
-            assertFalse(buttons(activity).contains("Authorize this development task"));
+            assertFalse(buttons(activity).contains("Approve this work"));
         }
     }
 
@@ -76,19 +76,19 @@ public class DevelopmentProductUiTest {
                 .put("request_ref", "approval-78").put("parameters_sha256", "a".repeat(64));
             state.put("development_task", task);
             render(activity, state);
-            assertFalse(buttons(activity).contains("Check separate activation prerequisites"));
-            assertTrue(buttons(activity).contains("Authorize this development task"));
+            assertFalse(buttons(activity).contains("Review start"));
+            assertTrue(buttons(activity).contains("Approve this work"));
             render(activity, state.put("development_status", lifecycle.put("approval_accepted", true)));
-            assertTrue(buttons(activity).contains("Check separate activation prerequisites"));
-            assertFalse(buttons(activity).contains("Authorize this development task"));
-            assertFalse(buttons(activity).contains("Authorize separate task activation"));
+            assertTrue(buttons(activity).contains("Review start"));
+            assertFalse(buttons(activity).contains("Approve this work"));
+            assertFalse(buttons(activity).contains("Start approved work"));
             lifecycle.put("status", "review_required").put("proposal_available", false);
             render(activity, state);
-            assertFalse(buttons(activity).contains("Review verified code proposal"));
+            assertFalse(buttons(activity).contains("Review changes"));
             lifecycle.put("proposal_available", true);
             render(activity, state);
-            assertTrue(buttons(activity).contains("Review verified code proposal"));
-            assertFalse(buttons(activity).contains("Authorize pull request for this proposal"));
+            assertTrue(buttons(activity).contains("Review changes"));
+            assertFalse(buttons(activity).contains("Send for review"));
         }
     }
 
@@ -107,7 +107,7 @@ public class DevelopmentProductUiTest {
                     .put("url", "https://github.com/aaronhall105/jarvis-ai/pull/123");
                 set(activity, "productPreview", preview.put("request", JSONObject.NULL).put("handoff", receipt));
                 render(activity, state);
-                assertFalse(buttons(activity).contains("Authorize pull request for this proposal"));
+                assertFalse(buttons(activity).contains("Send for review"));
                 assertEquals(status.equals("PR_REVIEW_REQUIRED"), buttons(activity).contains("Open pull request"));
             }
         }
