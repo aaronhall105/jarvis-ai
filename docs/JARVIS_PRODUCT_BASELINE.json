@@ -961,12 +961,12 @@
       "android/jarvis-voice-client/app/src/main/res/drawable-nodpi/ic_launcher_foreground.png": "48f71005d585a8494463cf3b8c4db8ca1b8e82a7b4fb4942db67c0c1dcbe74af",
       "android/jarvis-voice-client/app/src/main/res/drawable-nodpi/jarvis_wordmark_master.png": "da33a713573cc452e9de9868053ae095eba241b8f5d5ed72ad8f939eb8b3c5fa",
       "android/jarvis-voice-client/app/src/main/res/drawable/ic_jarvis.xml": "b252ac194a15bd535680f3831b318ddef7db50bc695c59b0a563919c57cbcbf9",
-      "android/jarvis-voice-client/app/src/main/java/com/aaron/jarvisvoice/MainActivity.java": "8fef0f6243d50d1acb554039bc5a555bd2072e76b076874a739c6cde4b3ce3b5",
-      "android/jarvis-voice-client/app/src/main/java/com/aaron/jarvisvoice/SettingsActivity.java": "a8c33342d6b3113c2be9a64b27b3a45e27e49036a30a94b674aaaaa52aced0f2",
-      "android/jarvis-voice-client/app/src/main/java/com/aaron/jarvisvoice/ImprovementsActivity.java": "84eacbc2966f37be4c393bec80f389e79982a02dca309dcb6c540136648a5347"
+      "android/jarvis-voice-client/app/src/main/java/com/aaron/jarvisvoice/MainActivity.java": "03261586b1e2deb9cafa4cb397e9957d408c57ac0826cc096663d60ed4508e9b",
+      "android/jarvis-voice-client/app/src/main/java/com/aaron/jarvisvoice/SettingsActivity.java": "90a79ac0e409a6cbaed048f5eb2158ad3e37d6d4370f7fae265e4b680437bc48",
+      "android/jarvis-voice-client/app/src/main/java/com/aaron/jarvisvoice/ImprovementsActivity.java": "5fa707031ed62b46dc7d4cc394f5a26d840856c68e843e801f64dcc8348934b9"
     },
     "exact_source": {
-      "commit": "1eb4c5913a3e69213ec45ad726bebb45779e3c01",
+      "commit": "d6a28851d2dec4400094257c8fef8f309f6aa818",
       "files": [
         "android/jarvis-voice-client/app/src/main/java/com/aaron/jarvisvoice/ChatHistoryActivity.java",
         "android/jarvis-voice-client/app/src/main/java/com/aaron/jarvisvoice/ProactiveActivity.java",

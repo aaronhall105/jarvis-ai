@@ -1,9 +1,16 @@
-# Guide improvement reviews and unify the Android interface
+The Android interface previously exposed technical recovery details alongside everyday actions and used inconsistent navigation and layouts. This redesign adds a guided Improve Jarvis flow, one Home/Chat/Tasks/Settings navigation system, explicit unsaved Settings state and consistent secondary screens. Separate preparation, approval, activation and publication remain separate owner decisions; complete signed evidence and diffs remain accessible.
 
-Jarvis's improvement dashboard exposes technical records and many competing actions on the everyday screen. This change presents the latest request, friendly status and next permitted action, with full envelopes, diff, checks, recovery and setup available in explicit panels. Preparation, spending approval, activation and publication keep their separate existing authorization paths.
+Visual review corrected large-font Chat clipping, truncated selected voice text, undersized controls and a crowded task-detail header. All 28 native Android previews were reviewed at 320 × 640 dp with 100% and 200% font scales. These use test fixtures and are not physical-device screenshots.
 
-Home, Chat, Tasks and Settings now share labelled bottom navigation; Tasks links to Improve Jarvis, Chat moves destructive actions into its confirmed conversation menu, and Settings keeps Save and unsaved-change state visible. Shared styling, scalable targets and inset handling extend to detail, history, accounts, updates and recovery screens. Developer session tools remain accessible. No runtime API, signer, permission, release or worker policy changes.
+Validation:
 
-Validation: 375 Phone tests, 1 Wear test and 30 shared Watch-protocol tests pass. Phone/Wear lint passes with 0 errors (196/22 warnings), and both debug builds succeed unsigned. Native 320 dp and 200%-font previews and detailed validation are in [the review report](JARVIS_UI_REDESIGN_REVIEW.md).
+- 378 Phone, 1 Wear and 30 shared-protocol tests pass locally; Phone/Wear lint and unsigned debug builds pass.
+- Original-application lint comparison: Phone 197 → 196 warnings; Wear 22 → 22; zero new warnings and zero errors. No lint suppression added.
+- The five protected screen-source differences were reviewed individually. Only their three digest values and shared exact-source commit reference were updated, with explicit before/after evidence. All protected files, security assertions, installed APK provenance, branding/signing identity and verifier tests remain intact. Baseline verification and its seven tests pass.
+- Initial GitHub Android, quality/security and CodeQL checks passed; core rejected the five source pins before their review. The unchanged CI and CodeQL workflows run again on the final source; current results appear in the PR checks. CodeQL covers Python, not Java.
 
-**Review blockers:** the unchanged product baseline rejects five intentional source differences in MainActivity, SettingsActivity, ImprovementsActivity, ChatHistoryActivity and ProactiveActivity. Their exact scope and preservation evidence are documented in the report; no baseline checks were relaxed. GitHub CI/CodeQL and physical-device/live-service acceptance remain pending. This is a source-only change, not release, merge, signing, deployment or installation authorization.
+Review evidence: [full review and device handoff](docs/reviews/JARVIS_UI_REDESIGN_REVIEW.md), [pin changes](docs/reviews/JARVIS_UI_BASELINE_PIN_REVIEW.json), [lint comparison](docs/reviews/JARVIS_UI_LINT_COMPARISON.json), [28 previews](docs/reviews/jarvis-ui-previews).
+
+Ready for owner-authorized physical-device testing once final-head checks pass. TalkBack, real keyboard/system-bar behavior, microphone/wake/assistant overlay, paired Watch, live accounts/Home Assistant and slow/offline service flows remain to be exercised on hardware. Existing authorization is still required for live signed or paid development operations.
+
+No merge, deployment, production signing or application installation. Backend, existing signing keys and installed app/data are untouched. Dependency installation and temporary debug signing are authorized only on GitHub runners for automated testing; local builds remain unsigned.

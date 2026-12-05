@@ -1,0 +1,56 @@
+{
+  "reviewed_source_commit": "d6a28851d2dec4400094257c8fef8f309f6aa818",
+  "original_application_commit": "8c4ee2e63e8a01194c7611675a3800ca29a4d4bc",
+  "review": "JARVIS_UI_REDESIGN_REVIEW.md#individual-preservation-findings",
+  "sha256_changes": {
+    "android/jarvis-voice-client/app/src/main/java/com/aaron/jarvisvoice/MainActivity.java": {
+      "before": "8fef0f6243d50d1acb554039bc5a555bd2072e76b076874a739c6cde4b3ce3b5",
+      "after": "03261586b1e2deb9cafa4cb397e9957d408c57ac0826cc096663d60ed4508e9b"
+    },
+    "android/jarvis-voice-client/app/src/main/java/com/aaron/jarvisvoice/SettingsActivity.java": {
+      "before": "a8c33342d6b3113c2be9a64b27b3a45e27e49036a30a94b674aaaaa52aced0f2",
+      "after": "90a79ac0e409a6cbaed048f5eb2158ad3e37d6d4370f7fae265e4b680437bc48"
+    },
+    "android/jarvis-voice-client/app/src/main/java/com/aaron/jarvisvoice/ImprovementsActivity.java": {
+      "before": "84eacbc2966f37be4c393bec80f389e79982a02dca309dcb6c540136648a5347",
+      "after": "5fa707031ed62b46dc7d4cc394f5a26d840856c68e843e801f64dcc8348934b9"
+    }
+  },
+  "exact_source": {
+    "before_commit": "1eb4c5913a3e69213ec45ad726bebb45779e3c01",
+    "after_commit": "d6a28851d2dec4400094257c8fef8f309f6aa818",
+    "unchanged_file_list": true,
+    "file_evidence": {
+      "android/jarvis-voice-client/app/src/main/java/com/aaron/jarvisvoice/ChatHistoryActivity.java": {
+        "before_sha256": "bf6f4d37eeb0c74aa80ac9a2c9db96560997b4ce48c98684bdf268e7eea62176",
+        "after_sha256": "c3c6e716e514ddeb32cf4c2e24e99b4e9f5b108dabbcd4f4d45f840837fde392",
+        "byte_identical": false
+      },
+      "android/jarvis-voice-client/app/src/main/java/com/aaron/jarvisvoice/ProactiveActivity.java": {
+        "before_sha256": "6810de0427c59ef71807b91e995eca6f54569b305af084951e733561f03af85a",
+        "after_sha256": "56141efe760e1f90c26f002cba1bb78c00e7a7a3a8a622e202a70ff45765a0c4",
+        "byte_identical": false
+      },
+      "android/jarvis-voice-client/wear/src/main/java/com/aaron/jarvisvoice/wear/JarvisWearActivity.java": {
+        "before_sha256": "e25506c24cba8d9651f37541fa0dceeabdf783078bacec0ae0f2ae39718437e8",
+        "after_sha256": "e25506c24cba8d9651f37541fa0dceeabdf783078bacec0ae0f2ae39718437e8",
+        "byte_identical": true
+      },
+      "android/jarvis-voice-client/wear/src/main/java/com/aaron/jarvisvoice/wear/WearChannelManager.java": {
+        "before_sha256": "331b871f72f0467392f3cc2f52f4a8c65e8be938e16afce9d44200ef7ff4727d",
+        "after_sha256": "331b871f72f0467392f3cc2f52f4a8c65e8be938e16afce9d44200ef7ff4727d",
+        "byte_identical": true
+      },
+      "android/jarvis-voice-client/wear/src/main/java/com/aaron/jarvisvoice/wear/WearVoiceService.java": {
+        "before_sha256": "c0ab7900746e94910c98c39fb7636d6e5d81173221638f6610878d5f2e4ef829",
+        "after_sha256": "c0ab7900746e94910c98c39fb7636d6e5d81173221638f6610878d5f2e4ef829",
+        "byte_identical": true
+      },
+      "android/jarvis-voice-client/wearprotocol/src/main/java/com/aaron/jarvisvoice/protocol/WearWireProtocol.java": {
+        "before_sha256": "0f460c78f2d270ee7df130ba9704beeabeca37aabd92d20f5806d6b60ed0f5e7",
+        "after_sha256": "0f460c78f2d270ee7df130ba9704beeabeca37aabd92d20f5806d6b60ed0f5e7",
+        "byte_identical": true
+      }
+    }
+  }
+}

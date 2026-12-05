@@ -1,0 +1,33 @@
+{
+  "original_commit": "8c4ee2e63e8a01194c7611675a3800ca29a4d4bc",
+  "method": "Multiset comparison by issue id, message, project-relative file and stripped source line; line numbers and checkout roots ignored. Same cached toolchain, offline lintDebug, no suppressions added.",
+  "modules": {
+    "app": {
+      "original": {
+        "Warning": 197
+      },
+      "redesign": {
+        "Warning": 196
+      },
+      "introduced": [],
+      "resolved": [
+        [
+          "UnusedResources",
+          "The resource `R.drawable.ic_more` appears to be unused",
+          "app/src/main/res/drawable/ic_more.xml",
+          "<vector xmlns:android=\"http://schemas.android.com/apk/res/android\""
+        ]
+      ]
+    },
+    "wear": {
+      "original": {
+        "Warning": 22
+      },
+      "redesign": {
+        "Warning": 22
+      },
+      "introduced": [],
+      "resolved": []
+    }
+  }
+}
