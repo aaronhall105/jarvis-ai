@@ -43,6 +43,10 @@ public final class AutonomyActivity extends Activity {
     private String productKind = "";
     private String productIdentity = "";
     private String productError;
+    private JSONObject discoveryPage;
+    private int discoveryOffset;
+    private boolean discoveryLoading;
+    private String discoveryError;
     private final Handler handler = new Handler(Looper.getMainLooper());
     private final Runnable refreshLoop = new Runnable() {
         @Override public void run() {
@@ -117,7 +121,8 @@ public final class AutonomyActivity extends Activity {
         back.setLayoutParams(new LinearLayout.LayoutParams(-2, -2));
         TextView title = heading("Improve Jarvis");
         title.setTextSize(28);
-        text("Tell Jarvis what you would like to improve.");
+        text("See what Jarvis is reviewing, choose improvements and follow their progress.");
+        if (state != null) renderDiscovery();
         renderRequest();
         if ("prepare".equals(productKind)) renderProductPreview();
         if (state == null) {
@@ -126,6 +131,7 @@ public final class AutonomyActivity extends Activity {
             if (error != null) disclosure("Connection details", () -> text(error));
             if (!"prepare".equals(productKind)) renderProductPreview();
         } else {
+            heading("In progress");
             JSONObject lifecycle = state.optJSONObject("development_status");
             heading(ImprovementLabels.status(lifecycle));
             if (lifecycle != null && !lifecycle.isNull("task_id")) {
@@ -146,6 +152,13 @@ public final class AutonomyActivity extends Activity {
             button("Stop development", () -> confirm("stop"));
         }
         button("Check status", this::refresh);
+        heading("Results");
+        if (state != null) {
+            JSONObject lifecycle = state.optJSONObject("development_status");
+            if (lifecycle != null && "review_required".equals(lifecycle.optString("status")))
+                text("Changes are ready for protected release review. They are not installed yet.");
+            renderList(state.optJSONArray("recent_improvements"), "No released improvements with confirmed benefits yet.");
+        } else text("Results are unavailable until the connection is restored.");
         disclosure("Previous requests and recovery", () -> {
             text("Open an existing request using its saved recovery ID. This only checks its recorded status.");
             button("Open existing development request", this::openExistingRequest);
@@ -160,6 +173,66 @@ public final class AutonomyActivity extends Activity {
         disclosure("Advanced details", () -> {
             button("Set up operator controls", this::enrollment);
             if (state != null) renderObservations();
+        });
+    }
+
+    private void renderDiscovery() {
+        JSONObject page = discoveryPage == null ? state.optJSONObject("discovery") : discoveryPage;
+        heading("Researching");
+        text(ImprovementDashboard.coverage(page));
+        if (page != null) {
+            JSONArray areas = page.optJSONArray("coverage");
+            disclosure("Review coverage", () -> {
+                if (areas != null) for (int i = 0; i < areas.length(); i++) {
+                    JSONObject area = areas.optJSONObject(i);
+                    if (area != null) text(ImprovementDashboard.bounded(area.optString("label"), "Area")
+                        + " · " + ImprovementDashboard.areaStatus(area));
+                }
+                text("Source review uses bounded local checks. A finding is a suggestion, not proof of a defect or a released improvement.");
+            });
+        }
+        heading("Available improvements");
+        if (discoveryError != null) text("Suggestions could not be refreshed. Showing the last received page.");
+        if (discoveryLoading) text("Loading suggestions…");
+        JSONArray items = page == null ? null : page.optJSONArray("items");
+        if (items == null || items.length() == 0) {
+            text(page == null ? "Continuous review is not available from the connected service yet."
+                : "No evidence-backed suggestions on this page yet. Reviews can continue independently of active work.");
+            if (discoveryOffset > 0)
+                button("Previous suggestions", () -> loadDiscovery(Math.max(0, discoveryOffset - ImprovementDashboard.PAGE_SIZE)));
+            button("Refresh suggestions", () -> loadDiscovery(discoveryOffset));
+            return;
+        }
+        int shown = Math.min(ImprovementDashboard.PAGE_SIZE, items.length());
+        for (int i = 0; i < shown; i++) {
+            JSONObject item = items.optJSONObject(i);
+            if (item == null) continue;
+            heading(ImprovementDashboard.title(item));
+            text(ImprovementDashboard.benefit(item));
+            text(ImprovementDashboard.findingStatus(item));
+            // Discovery data is unprivileged. Even approval_available=true cannot
+            // create an approval, Keystore operation, or execution request here.
+            disclosure("finding:" + item.optString("id"), "Details: " + ImprovementDashboard.title(item),
+                () -> exactDetails("Evidence and source", item));
+        }
+        int total = Math.max(shown, page.optInt("total", shown));
+        text((discoveryOffset + 1) + "–" + (discoveryOffset + shown) + " of " + total + " suggestions");
+        if (discoveryOffset > 0)
+            button("Previous suggestions", () -> loadDiscovery(Math.max(0, discoveryOffset - ImprovementDashboard.PAGE_SIZE)));
+        if (discoveryOffset + shown < total && discoveryOffset + shown <= 100000)
+            button("More suggestions", () -> loadDiscovery(discoveryOffset + shown));
+        button("Refresh suggestions", () -> loadDiscovery(discoveryOffset));
+    }
+
+    private void loadDiscovery(int offset) {
+        if (discoveryLoading || busy || isFinishing() || isDestroyed()) return;
+        discoveryLoading = true; discoveryError = null; render(null);
+        client.improvements(offset, (value, error) -> {
+            discoveryLoading = false;
+            if (isFinishing() || isDestroyed()) return;
+            discoveryError = error;
+            if (error == null && value != null) { discoveryPage = value; discoveryOffset = offset; }
+            if (!busy) render(null);
         });
     }
 
@@ -610,23 +683,27 @@ public final class AutonomyActivity extends Activity {
     }
 
     private void disclosure(String label, Runnable body) {
+        disclosure(label, label, body);
+    }
+
+    private void disclosure(String key, String label, Runnable body) {
         LinearLayout parent = content;
         LinearLayout panel = new LinearLayout(this);
         panel.setOrientation(LinearLayout.VERTICAL);
         int padding = JarvisUi.dp(this, 12);
         panel.setPadding(padding, padding, padding, padding);
         panel.setBackground(JarvisUi.rounded(this, JarvisUi.SOFT, JarvisUi.RADIUS_SMALL, 1, JarvisUi.LINE));
-        panel.setVisibility(expanded.contains(label) ? View.VISIBLE : View.GONE);
+        panel.setVisibility(expanded.contains(key) ? View.VISIBLE : View.GONE);
         Button toggle = button(label, () -> {
             boolean open = panel.getVisibility() != View.VISIBLE;
             panel.setVisibility(open ? View.VISIBLE : View.GONE);
-            if (open) expanded.add(label); else expanded.remove(label);
+            if (open) expanded.add(key); else expanded.remove(key);
         });
-        toggle.setStateDescription(expanded.contains(label) ? "Expanded" : "Collapsed");
+        toggle.setStateDescription(expanded.contains(key) ? "Expanded" : "Collapsed");
         toggle.setOnClickListener(v -> {
             boolean open = panel.getVisibility() != View.VISIBLE;
             panel.setVisibility(open ? View.VISIBLE : View.GONE);
-            if (open) expanded.add(label); else expanded.remove(label);
+            if (open) expanded.add(key); else expanded.remove(key);
             toggle.setStateDescription(open ? "Expanded" : "Collapsed");
         });
         parent.addView(panel, new LinearLayout.LayoutParams(-1, -2));

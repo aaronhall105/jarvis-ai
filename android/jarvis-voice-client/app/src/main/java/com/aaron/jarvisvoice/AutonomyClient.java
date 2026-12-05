@@ -31,6 +31,11 @@ final class AutonomyClient implements AutoCloseable {
 
     void observe(Callback callback) { request("/observe", new JSONObject(), callback); }
 
+    void improvements(int offset, Callback callback) {
+        if (offset < 0 || offset > 100000) { deliver(callback, null, "Invalid improvement page."); return; }
+        request("/improvements?limit=5&offset=" + offset, null, callback);
+    }
+
     void preparation(int candidateId, Callback callback) {
         if (candidateId < 1) { deliver(callback, null, "Invalid candidate identity."); return; }
         request("/development/prepare/" + candidateId, null, callback);
