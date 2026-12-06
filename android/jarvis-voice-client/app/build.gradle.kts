@@ -54,6 +54,13 @@ android {
     }
 }
 
+tasks.withType<Test>().configureEach {
+    // Use the same Maven Central endpoint as Gradle for Robolectric's Android runtime.
+    // Its separate resolver otherwise defaults to repo1 and can fail before tests start.
+    systemProperty("robolectric.dependency.repo.url", "https://repo.maven.apache.org/maven2")
+    testLogging.exceptionFormat = org.gradle.api.tasks.testing.logging.TestExceptionFormat.FULL
+}
+
 dependencies {
     implementation(project(":wearprotocol"))
     implementation("com.google.android.gms:play-services-wearable:20.0.1")

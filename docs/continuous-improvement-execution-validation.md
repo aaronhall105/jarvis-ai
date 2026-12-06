@@ -10,6 +10,10 @@ process, permission, key, backend or installed application was changed.
   protocol tests, with no failures or skips (424 total). Both application builds
   were unsigned. Lint findings exactly match the Alpha51 release reports: 194
   phone warnings and 22 Watch warnings; no new or resolved findings.
+- GitHub's initial Android attempt and retry could not download Robolectric's
+  Android runtime. Test configuration now uses Maven Central's canonical endpoint
+  and logs complete exception details; dependency versions and all checks remain
+  unchanged. The final commit must pass the existing Android CI job.
 - Small-screen and 200% text previews cover the four improvement sections;
   accessible headings, scrolling and minimum button size are asserted.
 - Ruff, formatting, the existing Core/gateway mypy target and the new protected
