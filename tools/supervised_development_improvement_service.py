@@ -44,13 +44,18 @@ def configuration(policy: dict) -> dict:
     }
     if (
         not isinstance(value, dict)
-        or set(value) != fields
+        or set(value) not in (fields, fields | {"mobile_verification_seconds"})
         or type(value.get("version")) is not int
         or value["version"] != 1
     ):
         raise Denied("improvement_capability_not_provisioned")
     if type(value["budget_microusd"]) is not int or not 0 <= value["budget_microusd"] <= 1_000_000:
         raise Denied("improvement_budget_policy")
+    if "mobile_verification_seconds" in value and (
+        type(value["mobile_verification_seconds"]) is not int
+        or not 1 <= value["mobile_verification_seconds"] <= 300
+    ):
+        raise Denied("improvement_verification_policy")
     return value
 
 
@@ -191,7 +196,11 @@ def prepare_candidate(candidate, policy):
     from tools.supervised_development_pipeline import GovernorTask
 
     config = configuration(policy)
-    limits = {k: v for k, v in config.items() if k not in {"version", "budget_microusd"}}
+    limits = {
+        k: v
+        for k, v in config.items()
+        if k not in {"version", "budget_microusd", "mobile_verification_seconds"}
+    }
     # Candidate eligibility already checks source, reproduction and evidence.
     # Never turn an unreviewed discovery hypothesis into an executable offer.
     if candidate.get("eligible") is not True:
@@ -199,6 +208,8 @@ def prepare_candidate(candidate, policy):
     evidence = candidate["evidence"]
     paths = list(candidate["allowed_paths"])
     profile = evidence.get("profile", "python-v1")
+    if profile != "python-v1" and config.get("mobile_verification_seconds"):
+        limits["verification_seconds"] = config["mobile_verification_seconds"]
     detail = {
         "title": evidence.get("display_title", candidate["summary"][:200]),
         "benefit": evidence.get("expected_benefit", candidate["summary"]),
@@ -226,6 +237,7 @@ def prepare_candidate(candidate, policy):
         profile=profile,
         max_input_tokens=limits["max_input_tokens"],
         max_output_tokens=limits["max_output_tokens"],
+        verification_seconds=limits.get("verification_seconds", 0),
     )
     _execution_readiness(task, CANONICAL, WORKTREE_ROOT)
     return {
@@ -341,6 +353,8 @@ class ProtectedImprovementService:
                 grant_sha256=digest(original),
                 revocation_epoch=original["revocation_epoch"],
                 deadline_seconds=original["deadline_seconds"],
+                verification_seconds=original.get("verification_seconds", 0),
+                profile=original["profile"],
                 ready=lambda: (
                     self.offers.request(original["improvement_id"], original["revision"])
                     == {k: v for k, v in original.items() if k not in {"key_id", "signature"}}

@@ -26,6 +26,54 @@ from tools.supervised_development_controller import LifecycleError
 from tools.supervised_development_profiles import CHECKS, MOBILE_PATHS, ANDROID
 
 ROOT = Path("/opt/jarvis-supervised-mobile-v1")
+RESOURCE_LIMITS = {"memory_bytes": 4 * 1024**3, "swap_bytes": 0, "cpu_percent": 400, "tasks": 512}
+
+
+def qualified_resource_limits() -> dict[str, int]:
+    """Read kernel cgroup limits; callers cannot supply a resource attestation."""
+    try:
+        group = next(
+            line[3:]
+            for line in Path("/proc/self/cgroup").read_text().splitlines()
+            if line.startswith("0::")
+        )
+        root = Path("/sys/fs/cgroup")
+        current = root / group.lstrip("/")
+        if not current.resolve().is_relative_to(root):
+            raise ValueError("invalid cgroup")
+        memory: list[int] = []
+        swap: list[int] = []
+        tasks: list[int] = []
+        cpu: list[int] = []
+        for path in (current, *current.parents):
+            if not path.is_relative_to(root):
+                break
+            for name, values in (
+                ("memory.max", memory),
+                ("memory.swap.max", swap),
+                ("pids.max", tasks),
+            ):
+                file = path / name
+                if file.exists() and (value := file.read_text().strip()) != "max":
+                    values.append(int(value))
+            file = path / "cpu.max"
+            if file.exists():
+                quota, period = file.read_text().split()
+                if quota != "max":
+                    cpu.append(int(quota) * 100 // int(period))
+        actual = {
+            "memory_bytes": min(memory),
+            "swap_bytes": min(swap),
+            "cpu_percent": min(cpu),
+            "tasks": min(tasks),
+        }
+        if actual != RESOURCE_LIMITS:
+            raise ValueError("unqualified resource envelope")
+        return actual
+    except (OSError, ValueError, StopIteration, ZeroDivisionError) as error:
+        raise LifecycleError("mobile_resources_unqualified") from error
+
+
 TASKS = [
     ":app:testDebugUnitTest",
     ":wear:testDebugUnitTest",
@@ -43,9 +91,16 @@ BOOTSTRAP = r"""
 import hashlib,json,os,pathlib,shutil,subprocess,sys,zipfile,xml.etree.ElementTree as E
 bundle=pathlib.Path(sys.argv[1]); marker=sys.argv[2]; tasks=json.loads(sys.argv[3])
 pathlib.Path('/tmp/home/.android').mkdir(parents=True, exist_ok=True)
-shutil.copytree(bundle/'cache', '/tmp/gradle-home', dirs_exist_ok=True)
+def cache_file(source,destination):
+    # Immutable artifacts stay on the sealed read-only mount. Only small Gradle
+    # metadata is copied; copying all JARs into tmpfs needlessly consumes RAM.
+    if pathlib.Path(source).suffix in ('.jar','.aar','.pom','.module'):
+        os.symlink(source,destination)
+        return destination
+    return shutil.copy2(source,destination)
+shutil.copytree(bundle/'cache', '/tmp/gradle-home', dirs_exist_ok=True,copy_function=cache_file)
 for p in pathlib.Path('/tmp/gradle-home').rglob('*'):
-    p.chmod(p.stat().st_mode | (0o700 if p.is_dir() else 0o600))
+    if not p.is_symlink(): p.chmod(p.stat().st_mode | (0o700 if p.is_dir() else 0o600))
 pathlib.Path('/tmp/gradle-home').chmod(0o700)
 pathlib.Path('/tmp/unsigned.gradle').write_text(sys.argv[4]+"\nallprojects { tasks.withType(org.gradle.api.tasks.testing.Test).configureEach { systemProperty 'robolectric.offline', 'true'; systemProperty 'robolectric.dependency.dir', "+json.dumps(str(bundle/'robolectric'))+" } }")
 command=[str(bundle/'gradle/bin/gradle'),'--offline','--no-daemon','--console=plain',
@@ -85,6 +140,15 @@ class SealedMobileVerifier:
         self.last_output = ""  # Local verifier diagnostics; never an approval or provider input.
 
     def preflight(self, source_sha: str | None = None, deadline_seconds: int = 120) -> str:
+        if self.check_parents:
+            qualified_resource_limits()
+        return self._inspect(source_sha, deadline_seconds, qualification=True)
+
+    def inventory(self) -> str:
+        """Validate sealed tools only, for offline qualification; never execution readiness."""
+        return self._inspect(None, 300, qualification=False)
+
+    def _inspect(self, source_sha, deadline_seconds, *, qualification: bool) -> str:
         try:
             paths = [self.root, *self.root.parents] if self.check_parents else [self.root]
             for path in paths:
@@ -106,19 +170,31 @@ class SealedMobileVerifier:
                 raise LifecycleError("mobile_environment_untrusted")
             raw = manifest_path.read_bytes()
             manifest = json.loads(raw)
-            if set(manifest) != {"version", "files", "qualification"} or manifest["version"] != 2:
+            if set(manifest) != {"version", "files", "qualification"} or manifest["version"] != 3:
                 raise LifecycleError("mobile_environment_unqualified")
-            qualification = manifest["qualification"]
-            if (
-                not isinstance(qualification, dict)
-                or set(qualification) != {"source_sha", "checks", "passed", "duration_ms"}
-                or qualification["passed"] is not True
-                or not isinstance(qualification["source_sha"], str)
-                or not re.fullmatch(r"[0-9a-f]{40}", qualification["source_sha"])
-                or (source_sha is not None and qualification["source_sha"] != source_sha)
-                or qualification["checks"] != list(CHECKS["android-presentation-v1"][:-1])
-                or type(qualification["duration_ms"]) is not int
-                or not 1 <= qualification["duration_ms"] <= (min(120, deadline_seconds) - 30) * 1000
+            proof = manifest["qualification"]
+            if qualification and (
+                not isinstance(proof, dict)
+                or set(proof)
+                != {
+                    "source_sha",
+                    "checks",
+                    "passed",
+                    "duration_ms",
+                    "review_sha256",
+                    "profiles",
+                    "resources",
+                }
+                or proof["passed"] is not True
+                or not isinstance(proof["source_sha"], str)
+                or not re.fullmatch(r"[0-9a-f]{40}", proof["source_sha"])
+                or (source_sha is not None and proof["source_sha"] != source_sha)
+                or proof["checks"] != list(CHECKS["android-presentation-v1"])
+                or proof["profiles"] != sorted(MOBILE_PATHS)
+                or proof["resources"] != RESOURCE_LIMITS
+                or not re.fullmatch(r"[0-9a-f]{64}", str(proof["review_sha256"]))
+                or type(proof["duration_ms"]) is not int
+                or not 1 <= proof["duration_ms"] <= (min(300, deadline_seconds) - 30) * 1000
             ):
                 raise LifecycleError("mobile_environment_unqualified")
             actual: dict[str, Any] = {}
@@ -165,7 +241,9 @@ class SealedMobileVerifier:
             for required in ("cache", "assets", "jniLibs", "libs", "robolectric"):
                 if not (self.root / required).is_dir():
                     raise LifecycleError("mobile_environment_incomplete")
-            return hashlib.sha256(raw).hexdigest()
+            return hashlib.sha256(
+                json.dumps(manifest["files"], sort_keys=True, separators=(",", ":")).encode()
+            ).hexdigest()
         except (OSError, ValueError, TypeError, KeyError) as exc:
             raise LifecycleError("mobile_environment_unavailable") from exc
 
@@ -259,7 +337,9 @@ class SealedMobileVerifier:
         )
         if baseline.returncode:
             raise LifecycleError("mobile_product_baseline_failed")
-        environment_digest = self.preflight(task.source_sha, task.deadline_seconds)
+        environment_digest = self.preflight(
+            task.source_sha, getattr(task, "verification_seconds", 0) or task.deadline_seconds
+        )
         marker = "jarvis-mobile-completion:" + uuid.uuid4().hex + ":"
         command = self.command(workspace, marker)
         remaining = deadline - time.monotonic()

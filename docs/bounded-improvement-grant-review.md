@@ -9,7 +9,11 @@ keys are unchanged.
 ## One bounded implementation decision
 
 The original `jarvis-bounded-improvement-grant-v1` P-256 domain and signed fields
-are unchanged. One real enrolled-owner signature binds the improvement revision,
+remain valid for their original limits. Mobile grants use a separate v2 domain
+and an explicit signed `verification_seconds` field, capped at 300 seconds.
+The model-call window remains at most 120 seconds; call, token and spending
+limits are unchanged. Both broker policy and Guardian policy must separately
+provision the mobile allowance; no existing approval acquires extra time. One real enrolled-owner signature binds the improvement revision,
 exact displayed offer, task UUID, source SHA, paths, verification profile, model,
 call/token/cost/time limits, policy hash, revocation epoch, expiry and destination.
 It authorizes preparation, coding, tests, independent verification and preparation
@@ -81,7 +85,7 @@ code, checks the actual diff and verifier receipts, and requires successful
 profile checks. Candidate code cannot edit broker/Guardian code, credentials,
 signing material, verification policy, manifests, build logic or baseline pins.
 
-## Restricted mobile verification: implemented, not qualified for activation
+## Restricted mobile verification and qualification
 
 The exact PR159 paths remain unchanged: two phone presentation helpers, phone
 colors/styles, and Watch colors/styles/strings. There is no blanket Java/XML
@@ -99,17 +103,39 @@ phone/Watch/protocol tests, both lints, unsigned builds and the unchanged produc
 baseline must all pass. Independent review checks all three test result counts
 and the common sealed environment digest.
 
-Readiness additionally requires a root-protected qualification bound to the exact
-base source and all mandatory checks, leaving 30 seconds within the signed task
-window for preparation/coding. The reviewed task limit remains **120 seconds**.
-The isolated cached-tool rehearsal ran all 415 original Android/Watch/protocol
-tests successfully, but the complete fresh sandbox verification exceeded that
-limit before lint and packaging finished. No passing qualification was created.
-Mobile tasks therefore fail readiness **before any model reservation or call**.
-The final app source separately passes the normal unsigned build/test/lint checks.
-A faster qualified bundle or a separately reviewed change to the mobile time
-budget is still required; the current result is not a claim of usable live mobile
-autonomous development.
+Readiness requires a root-protected qualification bound to the exact base source,
+all mandatory checks, both mobile profiles and independent review. The tool
+inventory digest is stable across qualification; root-owned metadata and exact
+file hashes still protect every tool. A qualification run must leave 30 seconds
+of headroom within the separately signed verification allowance.
+
+The original complete isolated run took 129.4 seconds, demonstrating that the old
+shared 120-second window was insufficient. The new mobile-only allowance is five
+minutes, with a maximum seven-minute total task lease. Provider admission still
+expires after the original 120 seconds; verification cannot reserve a later paid
+call. Failed checks are still failures, and no check is skipped to fit the limit.
+
+Immutable dependency artifacts are read from the sealed mount rather than copied
+into writable tmpfs. Qualification uses a fixed cgroup envelope: 4 GiB RAM, no
+swap, four CPUs and 512 tasks. A 2 GiB experiment failed under memory pressure;
+that failure was retained, not converted into a pass. Production readiness reads
+kernel cgroup limits and refuses an unqualified envelope before any paid call.
+The proposed systemd override is an uninstalled `.example` file, not an automatic
+permission or resource-budget change.
+
+The opt-in `test_mobile_qualification.py` uses disposable genuine signatures and
+fixed provider responses to run actual phone and Watch edits, every required
+check, independent review, result export and a mocked separately signed draft-PR
+handoff. It cannot call a paid provider or publish a real PR. Exact final-source
+results and qualification hashes are recorded in PR160. The source-bound tool
+manifest remains in the isolated test bundle until an owner-approved installation.
+
+Result export now validates the original bounded parameters and passes the exact
+profile into the existing independent reviewer. Android accepts only the reviewed
+mobile presentation paths for the separate publication request. The original
+publication signing domain is unchanged; an implementation signature is rejected
+as publication authority. The publisher still creates draft PRs only, with
+separate owner merge/signing/deployment controls.
 
 ## Protected payload and historical baselines
 
@@ -120,7 +146,7 @@ All older source bundle pins and inventories remain frozen.
 
 The separately reviewed 48-file destination adds six protected improvement modules,
 the unchanged product verifier, and the disabled controller timer. Its pin is
-`374059ee16354cd46c4e5f75baf94ba2398f2f721bd942eebfa1797091d8b02b`.
+`c0c2206cb193c1bf1028157cf0c17d69415b28a0379be988474bfe18a06ba2d1`.
 The changes to existing payload modules are limited to Guardian leases, journal
 admission, bounded controller/pipeline execution, restricted scope/readiness and
 profile verification. Installer tests reconstruct historical bytes, test exact
@@ -145,7 +171,7 @@ limits, expiry, duplicate/restart behavior, owner-authentication refusal, large
 text, navigation and previews.
 
 Remaining owner-controlled actions are source review/merge and a concrete,
-separately reviewed installation/authority rollout. Mobile qualification is an
-additional technical blocker. Live provider spending, physical-device testing,
+separately reviewed installation/authority rollout, including the explicit mobile
+verification budget and tested resource envelope. Live provider spending, physical-device testing,
 production signing, backend deployment and OTA publication are not part of this
 source-development authorization.

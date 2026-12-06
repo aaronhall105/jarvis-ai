@@ -274,10 +274,16 @@ def handoff_status(task_id: str, expected: dict[str, Any]) -> dict[str, Any] | N
 def relay(action: str, body: dict[str, Any]) -> dict[str, Any]:
     if (
         action not in FIELDS
-        or set(body) != FIELDS[action]
+        or set(body)
+        != FIELDS[action]
+        | (
+            {"verification_seconds"}
+            if action == "implement_improvement" and body.get("version") == 2
+            else set()
+        )
         or body.get("action") != action
         or type(body.get("version")) is not int
-        or body["version"] != 1
+        or body["version"] not in ({1, 2} if action == "implement_improvement" else {1})
         or not _uuid(body.get("request_id"))
         or not isinstance(body.get("key_id"), str)
         or not re.fullmatch(r"[a-f0-9]{64}", body["key_id"])

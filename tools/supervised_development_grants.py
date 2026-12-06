@@ -22,6 +22,7 @@ from tools.autonomy_broker import Denied, Ledger, canonical, identifier, source_
 from tools.supervised_development_profiles import CHECKS, profile_paths
 
 DOMAIN = b"jarvis-bounded-improvement-grant-v1\n"
+MOBILE_DOMAIN = b"jarvis-bounded-improvement-grant-v2\n"
 OPERATIONS = ["prepare", "code", "test", "independent_verify", "prepare_result"]
 FIELDS = {
     "version",
@@ -59,12 +60,27 @@ def validate_terms(body: dict[str, Any], *, now: int) -> None:
     """Shared unsigned offer validation; it grants no authority."""
     if (
         not isinstance(body, dict)
-        or set(body) != FIELDS - {"key_id", "signature"}
+        or set(body)
+        != (FIELDS - {"key_id", "signature"})
+        | ({"verification_seconds"} if body.get("version") == 2 else set())
         or type(body.get("version")) is not int
-        or body["version"] != 1
+        or body["version"] not in {1, 2}
         or body.get("action") != "implement_improvement"
     ):
         raise Denied("improvement_grant_schema")
+    if body["version"] == 2:
+        from tools.supervised_development_profiles import (
+            MOBILE_PATHS,
+            MAX_MOBILE_VERIFICATION_SECONDS,
+        )
+
+        if (
+            not isinstance(body.get("profile"), str)
+            or body["profile"] not in MOBILE_PATHS
+            or type(body.get("verification_seconds")) is not int
+            or not 1 <= body["verification_seconds"] <= MAX_MOBILE_VERIFICATION_SECONDS
+        ):
+            raise Denied("improvement_verification_allowance")
     for field in ("request_id", "task_id", "revocation_epoch"):
         identifier(body[field])
     source_sha(body["source_sha"])
@@ -97,7 +113,9 @@ def validate_terms(body: dict[str, Any], *, now: int) -> None:
 
 def verify_grant(body: dict[str, Any], keys: dict[str, bytes], *, now: int) -> dict[str, Any]:
     """Real enrolled-owner signature; never accept a legacy domain or UI flag."""
-    if not isinstance(body, dict) or set(body) != FIELDS:
+    if not isinstance(body, dict) or set(body) != FIELDS | (
+        {"verification_seconds"} if body.get("version") == 2 else set()
+    ):
         raise Denied("improvement_grant_schema")
     validate_terms({k: v for k, v in body.items() if k not in {"key_id", "signature"}}, now=now)
     if not isinstance(body["key_id"], str) or not re.fullmatch(r"[0-9a-f]{64}", body["key_id"]):
@@ -116,7 +134,7 @@ def verify_grant(body: dict[str, Any], keys: dict[str, bytes], *, now: int) -> d
             raise ValueError
         verifier.verify(
             base64.b64decode(body["signature"], validate=True),
-            DOMAIN + canonical(signed),
+            (MOBILE_DOMAIN if body["version"] == 2 else DOMAIN) + canonical(signed),
             ec.ECDSA(hashes.SHA256()),
         )
     except (ValueError, TypeError, InvalidSignature):
@@ -518,6 +536,8 @@ def validate_parameters(body: dict[str, Any], parameters: dict[str, Any]) -> Non
         "max_input_tokens": body["max_input_tokens"],
         "max_output_tokens": body["max_output_tokens"],
     }
+    if body.get("version") == 2:
+        expected["verification_seconds"] = body["verification_seconds"]
     if (
         set(parameters) != set(expected) | {"goal"}
         or any(parameters[k] != v for k, v in expected.items())

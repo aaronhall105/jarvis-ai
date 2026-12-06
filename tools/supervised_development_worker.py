@@ -585,7 +585,7 @@ class BoundedDevelopmentWorker:
             or self.max_output_tokens > 65_536
         ):
             raise LifecycleError("worker_patch_policy_invalid")
-        from tools.supervised_development_profiles import profile_paths
+        from tools.supervised_development_profiles import profile_paths, verification_allowance
 
         bounded_grant = getattr(task, "approval_version", 1) == 3
         if (
@@ -603,12 +603,17 @@ class BoundedDevelopmentWorker:
             or not 1 <= self.max_output_tokens <= task.max_output_tokens
         ):
             raise LifecycleError("worker_grant_token_bounds")
+        allowance = verification_allowance(task)
+        verification_deadline = min(
+            deadline + allowance,
+            getattr(call_ledger, "verification_deadline_monotonic", deadline + allowance),
+        )
         mobile = bounded_grant and task.profile != "python-v1"
         if mobile:
             from tools.supervised_development_mobile import SealedMobileVerifier
 
             (self.mobile_verifier or SealedMobileVerifier()).preflight(
-                task.source_sha, task.deadline_seconds
+                task.source_sha, allowance or task.deadline_seconds
             )
         prices = self._pricing()
         worst = (self.max_input_tokens * prices[0] + self.max_output_tokens * prices[1]) / 1_000_000
@@ -683,7 +688,11 @@ class BoundedDevelopmentWorker:
                 raise LifecycleError("deadline_expired")
             payload = self._payload(raw)
             patch, paths, patch_hash = self._apply(workspace, payload, task)
-            tests = self._verify(workspace, task, deadline)
+            tests = self._verify(
+                workspace,
+                task,
+                min(verification_deadline, time.monotonic() + allowance) if allowance else deadline,
+            )
             attempts.append(
                 {
                     "call_id": call_id,
@@ -693,8 +702,10 @@ class BoundedDevelopmentWorker:
                 }
             )
             if not tests["passed"]:
+                if time.monotonic() >= deadline:
+                    break  # Verification time never authorizes a later paid retry.
                 continue
-            if time.monotonic() >= deadline:
+            if time.monotonic() >= verification_deadline:
                 raise LifecycleError("deadline_expired")
             if self._run_git(
                 "rev-parse", "HEAD", cwd=workspace

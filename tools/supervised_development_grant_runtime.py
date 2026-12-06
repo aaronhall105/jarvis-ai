@@ -33,6 +33,7 @@ def task_from_grant(body: dict[str, Any], goal: str) -> GovernorTask:
         grant_sha256=digest(body),
         max_input_tokens=body["max_input_tokens"],
         max_output_tokens=body["max_output_tokens"],
+        verification_seconds=body.get("verification_seconds", 0),
     )
 
 
@@ -129,6 +130,11 @@ class GrantCoordinator:
                 grant_sha256=digest(body),
                 revocation_epoch=body["revocation_epoch"],
                 deadline_seconds=body["deadline_seconds"],
+                **(
+                    {"verification_seconds": task.verification_seconds, "profile": task.profile}
+                    if task.verification_seconds
+                    else {}
+                ),
                 ready=lambda: self.readiness(task),
                 quiescent=self.quiescent,
             )

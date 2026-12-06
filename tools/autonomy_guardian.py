@@ -287,12 +287,29 @@ class Guardian:
         deadline_seconds: int,
         ready,
         quiescent,
+        verification_seconds: int = 0,
+        profile: str = "python-v1",
     ) -> dict[str, Any]:
         """Issue one task lease; the fixed controller must still admit its worker."""
         with self.lock():
             self.integrity()
             if euid != 0 or self.policy().get("bounded_tasks") is not True:
                 raise UnsafeState("Bounded tasks are not provisioned")
+            if (
+                type(verification_seconds) is not int
+                or not 0 <= verification_seconds <= 300
+                or (
+                    verification_seconds
+                    and (
+                        profile not in {"android-presentation-v1", "watch-presentation-v1"}
+                        or type(self.policy().get("mobile_verification_seconds")) is not int
+                        or not verification_seconds
+                        <= self.policy()["mobile_verification_seconds"]
+                        <= 300
+                    )
+                )
+            ):
+                raise UnsafeState("Mobile verification is not provisioned")
             previous = self.state()
             if (
                 previous.get("revocation_epoch") != revocation_epoch
@@ -316,7 +333,7 @@ class Guardian:
                 task_lease={
                     "task_id": task_id,
                     "grant_sha256": grant_sha256,
-                    "expires_at": int(time.time()) + deadline_seconds,
+                    "expires_at": int(time.time()) + deadline_seconds + verification_seconds,
                 },
             )
             try:

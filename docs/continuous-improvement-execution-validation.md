@@ -4,41 +4,47 @@ Source-only implementation on `feat/continuous-improvement-execution`, combining
 PR157 discovery, PR158 dashboard and PR159 bounded contracts. No production
 process, permission, key, backend or installed application was changed.
 
-## Recorded checks
+## Regression checks
 
-- The normal offline Android run passed 393 phone tests, one Watch test and 30
-  protocol tests, with no failures or skips (424 total). Both application builds
-  were unsigned. Lint findings exactly match the Alpha51 release reports: 194
-  phone warnings and 22 Watch warnings; no new or resolved findings.
-- GitHub's initial Android attempt and retry could not download Robolectric's
-  Android runtime. Test configuration now uses Maven Central's canonical endpoint
-  and logs complete exception details; dependency versions and all checks remain
-  unchanged. The final commit must pass the existing Android CI job.
-- Small-screen and 200% text previews cover the four improvement sections;
-  accessible headings, scrolling and minimum button size are asserted.
-- Ruff, formatting, the existing Core/gateway mypy target and the new protected
-  module mypy target pass. Bandit high-severity checks and the unchanged product
-  baseline pass.
-- All Python suites pass: 2,062 Core/gateway tests and 1,185 tools tests, totaling
-  3,247 passes, 12 skips and 170 subtests. The combined local process received
-  SIGTERM without a test failure; both complete groups were then rerun to normal
-  completion. Exact GitHub CI/CodeQL commit links are recorded in the pull request.
+The final pull request records exact-source results for the complete Python,
+Android, product baseline, typing, formatting, security and GitHub CI/CodeQL gates.
+Local regression runs passed 3,260 Python tests (14 skips and 170 subtests) and
+426 Android tests (395 phone, one Watch and 30 protocol). Both lints match
+Alpha51 exactly: 194 phone warnings and 22 Watch warnings, with no additions.
+Local application builds are unsigned. Small-screen and 200% text previews cover
+Researching, Available improvements, In progress and Results. All required
+checks remain enabled. The initial Robolectric download failure was resolved by
+using Maven Central's canonical endpoint without changing dependency versions.
 
-## Mobile qualification finding
+## Actual mobile qualification
 
-The isolated rehearsal used copies of existing cached tools and dependencies;
-no dependencies were installed and no APK was signed or installed. Inside the
-credential-free sandbox all 415 original phone/Watch/protocol tests passed. The
-complete verification did not finish within PR159's 120-second task window.
-Readiness now requires an actual passing, source-bound qualification; none was
-fabricated. Mobile implementation remains unavailable before a paid call until
-this is resolved without weakening checks or separately changing the reviewed
-budget.
+The complete initial offline sandbox measurement ran all 424 phone/Watch/protocol
+tests, both lints, unsigned builds and the product baseline in 129.4 seconds.
+The five-minute verification-only allowance is separately signed and policy-gated;
+provider calls still expire at 120 seconds, with unchanged call/token/cost limits.
+The absolute task lease is bounded by their sum (at most seven minutes).
 
-## Test limitations
+The verifier no longer copies immutable dependency JARs into writable tmpfs.
+A 2 GiB resource experiment failed under memory pressure; the tested envelope is
+4 GiB RAM, no swap, four CPUs and 512 tasks. Kernel resource limits, sealed tools,
+source identity, complete successful checks and independent review must match
+before mobile readiness is granted. No production resource limits were changed.
 
-Provider responses use deterministic fixture transports and disposable test keys.
-No paid development request, live owner signature, live broker task, device install,
-release operation or physical microphone/Watch interaction is claimed. Production
-activation still needs owner approval and the installed protected bundle must be
-verified against the approved source before use.
+The opt-in real qualification suite exercises both presentation profiles through
+actual source edits, builds, tests, independent review, protected result export,
+and a separately signed mocked draft-PR publication. It checks duplicate approval
+handling and verifies the original implementation signature cannot authorize
+publication. Final timings, source SHA, environment digest and report hashes are
+recorded in PR160; the evidence is retained in the isolated qualification bundle.
+
+## Authority and test limits
+
+Provider responses are deterministic fixtures using disposable test keys. No
+paid request, live owner signature, live broker task, production publication,
+physical-device interaction or installation is claimed. Existing multi-item queue,
+research independence, failure, retry, revocation, STOP and restart tests remain.
+
+The proposed resource override is an uninstalled example. Broker and Guardian
+mobile policy settings default off. Source review/merge and an exact protected
+rollout still require separate owner approval. Signing, OTA publication,
+installation and backend deployment retain their existing approval boundaries.

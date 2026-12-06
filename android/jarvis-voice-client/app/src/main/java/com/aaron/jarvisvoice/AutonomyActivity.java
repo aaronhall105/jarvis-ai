@@ -227,6 +227,8 @@ public final class AutonomyActivity extends Activity {
                 text(String.format(java.util.Locale.ROOT,
                     "Up to %s. Includes preparation, coding, tests and independent checks. Release stays a separate decision.",
                     BoundedImprovementRequest.costLabel(request.getLong("max_cost_microusd"))));
+                if (request.optInt("verification_seconds") > 0)
+                    text("App and Watch checks may take up to " + (request.getInt("verification_seconds") + 59) / 60 + " minutes. The AI time and spending limit stay the same.");
                 if (approvals.pending(offer)) text("Approval sent or awaiting confirmation. Check status; no new approval is needed.");
                 else button("Approve", () -> authenticateBoundedOwner(offer));
                 disclosure("scope:" + offer.optString("id"), "Technical details", () -> { text(detail.optString("goal")); exactDetails("Bounded scope", request); });

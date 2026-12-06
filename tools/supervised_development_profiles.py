@@ -66,3 +66,20 @@ def profile_paths(profile: object, paths: object) -> bool:
     if profile == "python-v1":
         return all(editable_path(path) and not path.startswith(ANDROID) for path in paths)
     return all(path in MOBILE_PATHS[profile] for path in paths)
+
+
+# Separate verification-only allowance. It never extends provider-call admission.
+MAX_MOBILE_VERIFICATION_SECONDS = 300
+
+
+def verification_allowance(task) -> int:
+    value = getattr(task, "verification_seconds", 0)
+    if type(value) is not int or not 0 <= value <= MAX_MOBILE_VERIFICATION_SECONDS:
+        raise ValueError("invalid_verification_allowance")
+    if value and (getattr(task, "approval_version", 1) != 3 or task.profile not in MOBILE_PATHS):
+        raise ValueError("invalid_verification_profile")
+    return value
+
+
+def execution_seconds(task) -> int:
+    return task.deadline_seconds + verification_allowance(task)

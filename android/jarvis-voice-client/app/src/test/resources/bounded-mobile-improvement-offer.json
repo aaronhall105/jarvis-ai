@@ -1,0 +1,46 @@
+{
+  "id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "revision": 1,
+  "state": "available",
+  "detail": {
+    "title": "Clearer Watch controls",
+    "benefit": "Make Watch actions easier to read and find.",
+    "goal": "Improve the reviewed Watch labels while preserving their behavior.",
+    "acceptance": [
+      "Watch labels remain clear and all checks pass."
+    ]
+  },
+  "request": {
+    "version": 2,
+    "action": "implement_improvement",
+    "request_id": "95088647-53c3-45de-9590-f38754834469",
+    "task_id": "c5631630-4fc1-4d83-9c28-51c1a0a58f65",
+    "improvement_id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "revision": 1,
+    "offer_sha256": "18e06e0484854c185198267eaa9276ec5f4959acc666e3981c5047df3527d46e",
+    "source_sha": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+    "allowed_paths": [
+      "android/jarvis-voice-client/wear/src/main/res/values/strings.xml"
+    ],
+    "profile": "watch-presentation-v1",
+    "provider": "openai",
+    "model": "fixture-model",
+    "max_calls": 1,
+    "max_input_tokens": 1000,
+    "max_output_tokens": 1000,
+    "max_cost_microusd": 200000,
+    "deadline_seconds": 120,
+    "policy_sha256": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+    "revocation_epoch": "3c06b02b-ed01-4b26-8a0e-b7bbeb4473fa",
+    "expires_at": 2000,
+    "operations": [
+      "prepare",
+      "code",
+      "test",
+      "independent_verify",
+      "prepare_result"
+    ],
+    "destination": "protected_local_result",
+    "verification_seconds": 300
+  }
+}

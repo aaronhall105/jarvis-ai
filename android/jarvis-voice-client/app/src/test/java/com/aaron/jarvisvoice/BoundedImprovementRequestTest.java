@@ -66,6 +66,28 @@ public class BoundedImprovementRequestTest {
         reopened.reserve(second);
         assertTrue(reopened.pending(second));
     }
+    @Test public void mobileVerificationHasSeparateSignedBound() throws Exception {
+        JSONObject offer = offer(), request = offer.getJSONObject("request");
+        request.put("version", 2).put("profile", "watch-presentation-v1")
+            .put("verification_seconds", 300).put("allowed_paths", new JSONArray()
+                .put("android/jarvis-voice-client/wear/src/main/res/values/strings.xml"));
+        assertEquals(300, BoundedImprovementRequest.fields(offer, 1000).get("verification_seconds"));
+        assertEquals(offer.getString("expected_mobile_canonical"), AutonomyControl.canonical(BoundedImprovementRequest.fields(offer, 1000)));
+        assertEquals("jarvis-bounded-improvement-grant-v2\n", BoundedImprovementRequest.domain(request));
+        request.put("verification_seconds", 301);
+        assertThrows(IllegalArgumentException.class, () -> BoundedImprovementRequest.fields(offer, 1000));
+        request.put("verification_seconds", 300).put("deadline_seconds", 121);
+        assertThrows(IllegalArgumentException.class, () -> BoundedImprovementRequest.fields(offer, 1000));
+        request.put("deadline_seconds", 120).put("version", 1);
+        assertThrows(IllegalArgumentException.class, () -> BoundedImprovementRequest.fields(offer, 1000));
+    }
+    @Test public void mobileResultNeedsSeparatePublicationApprovalAndRestrictedPaths() throws Exception {
+        JSONObject request = DevelopmentProductTest.integration();
+        request.put("allowed_paths", new JSONArray().put("android/jarvis-voice-client/wear/src/main/res/values/strings.xml"));
+        assertEquals("create_development_pr", AutonomyControl.integrationFields(request).get("action"));
+        request.put("allowed_paths", new JSONArray().put("android/jarvis-voice-client/app/src/main/java/com/aaron/jarvisvoice/AutonomyControl.java"));
+        assertThrows(IllegalArgumentException.class, () -> AutonomyControl.integrationFields(request));
+    }
     @Test public void expiredOrUnknownSchemaCannotEnableApprove() throws Exception {
         JSONObject offer = offer();
         assertThrows(IllegalArgumentException.class, () -> BoundedImprovementRequest.fields(offer, 2000));

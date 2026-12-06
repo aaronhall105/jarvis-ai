@@ -102,6 +102,7 @@ class ImprovementOffers:
                         "max_cost_microusd",
                         "deadline_seconds",
                     }
+                    | ({"verification_seconds"} if "verification_seconds" in limits else set())
                     or limits["provider"] != "openai"
                     or prepared.get("ready") is not True
                 ):
@@ -111,7 +112,7 @@ class ImprovementOffers:
                 if state.get("trusted") is not True or str(uuid.UUID(epoch)) != epoch:
                     raise Denied("improvement_guardian_unready")
                 request = {
-                    "version": 1,
+                    "version": 2 if "verification_seconds" in limits else 1,
                     "action": "implement_improvement",
                     "request_id": str(uuid.uuid4()),
                     "task_id": str(uuid.uuid4()),

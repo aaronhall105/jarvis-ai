@@ -104,7 +104,7 @@ SYSTEMD_ACL_BUNDLE = "c86fac57eff7a5de08996633498134cf7330d73e57cee89cc3c92b9d99
 # Preserve the exact Alpha51 source identity; new payload pins never redefine it.
 ALPHA51_BUNDLE = "84b2bd7c00e5d1211eec9a00db5963adca0cb2c220e59ea260c0ec5567c71de2"
 # Reviewed 48-file bounded-adapter payload; capability and timer remain disabled.
-UPGRADE_BUNDLE = "374059ee16354cd46c4e5f75baf94ba2398f2f721bd942eebfa1797091d8b02b"
+UPGRADE_BUNDLE = "c0c2206cb193c1bf1028157cf0c17d69415b28a0379be988474bfe18a06ba2d1"
 # Exact previously deployed timed-review product; preserve earlier source pins.
 TIMED_REVIEW_BUNDLE = "973dd051e3cc9aab4ac4ec9293b397e33a5180abaf535578454299d51299af41"
 

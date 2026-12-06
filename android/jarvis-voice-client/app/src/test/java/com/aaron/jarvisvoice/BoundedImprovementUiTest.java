@@ -22,7 +22,7 @@ import org.robolectric.annotation.Config;
 public class BoundedImprovementUiTest {
     static JSONObject fixture() throws Exception {
         JSONObject offer;
-        try (var stream = BoundedImprovementUiTest.class.getResourceAsStream("/bounded-improvement-offer.json")) {
+        try (var stream = BoundedImprovementUiTest.class.getResourceAsStream("/bounded-mobile-improvement-offer.json")) {
             offer = new JSONObject(new String(stream.readAllBytes(), StandardCharsets.UTF_8));
         }
         offer.getJSONObject("request").put("expires_at", System.currentTimeMillis()/1000 + 3600);
@@ -50,6 +50,7 @@ public class BoundedImprovementUiTest {
             }
             Button approve = (Button) ImprovementFlowUiTest.find(root, "Approve");
             assertNotNull(approve); assertTrue(approve.getMeasuredHeight() >= 48);
+            assertNotNull(ImprovementFlowUiTest.find(root, "App and Watch checks may take up to 5 minutes. The AI time and spending limit stay the same."));
             assertNull(ImprovementFlowUiTest.find(root, "Review start"));
             assertNull(ImprovementFlowUiTest.find(root, "Prepare this plan"));
             assertNotNull(ImprovementFlowUiTest.find(root, "Stop development"));

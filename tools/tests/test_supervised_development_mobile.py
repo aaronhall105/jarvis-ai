@@ -8,7 +8,7 @@ from pathlib import Path
 import pytest
 
 from tools.supervised_development_controller import LifecycleError
-from tools.supervised_development_mobile import SealedMobileVerifier
+from tools.supervised_development_mobile import SealedMobileVerifier, RESOURCE_LIMITS
 from tools.supervised_development_profiles import CHECKS
 
 
@@ -28,13 +28,16 @@ def bundle(tmp_path):
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_bytes(b"fixture, never executed")
     manifest = {
-        "version": 2,
+        "version": 3,
         "files": {},
         "qualification": {
             "source_sha": "a" * 40,
             "passed": True,
             "duration_ms": 60000,
-            "checks": list(CHECKS["android-presentation-v1"][:-1]),
+            "checks": list(CHECKS["android-presentation-v1"]),
+            "profiles": ["android-presentation-v1", "watch-presentation-v1"],
+            "review_sha256": "b" * 64,
+            "resources": RESOURCE_LIMITS,
         },
     }
 
@@ -150,3 +153,46 @@ def test_unqualified_mobile_profile_cannot_reserve_or_call_provider(bundle, tmp_
         worker.run(task, call_ledger=ledger)
     provider.assert_not_called()
     assert ledger.calls == {}
+
+
+@pytest.mark.parametrize(
+    "field,value",
+    [
+        ("memory.max", "max"),
+        ("memory.max", "536870912"),
+        ("memory.swap.max", "max"),
+        ("pids.max", "32"),
+        ("cpu.max", "100000 100000"),
+    ],
+)
+def test_production_resources_must_match_qualified_envelope(tmp_path, monkeypatch, field, value):
+    import tools.supervised_development_mobile as mobile
+
+    root = tmp_path / "cgroup"
+    unit = root / "unit"
+    unit.mkdir(parents=True)
+    for name, content in {
+        "memory.max": "4294967296",
+        "memory.swap.max": "0",
+        "pids.max": "512",
+        "cpu.max": "400000 100000",
+    }.items():
+        (unit / name).write_text(content)
+    proc = tmp_path / "self-cgroup"
+    proc.write_text("0::/unit\n")
+    original = Path
+    monkeypatch.setattr(
+        mobile,
+        "Path",
+        lambda path: (
+            proc
+            if path == "/proc/self/cgroup"
+            else root
+            if path == "/sys/fs/cgroup"
+            else original(path)
+        ),
+    )
+    assert mobile.qualified_resource_limits() == mobile.RESOURCE_LIMITS
+    (unit / field).write_text(value)
+    with pytest.raises(LifecycleError, match="resources_unqualified"):
+        mobile.qualified_resource_limits()

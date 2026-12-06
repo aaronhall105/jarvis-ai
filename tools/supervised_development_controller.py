@@ -361,6 +361,8 @@ class SupervisedDevelopmentController:
             "max_output_tokens": body["max_output_tokens"],
             "goal": goal,
         }
+        if body.get("version") == 2:
+            parameters["verification_seconds"] = body["verification_seconds"]
         validate_parameters(body, parameters)
         approval = {
             "approval_version": 3,
@@ -554,12 +556,14 @@ class SupervisedDevelopmentController:
                 self.db.execute("ROLLBACK")
             raise
 
-    def _check_deadline(self, task_id: str) -> None:
+    def _check_deadline(self, task_id: str, *, verification: bool = False) -> None:
         row = self._task(task_id)
         if row["state"] != RUNNING or row["started_at"] is None:
             return
         params = json.loads(row["parameters"])
-        if _now() - int(row["started_at"]) >= int(params["deadline_seconds"]):
+        if _now() - int(row["started_at"]) >= int(params["deadline_seconds"]) + (
+            int(params.get("verification_seconds", 0)) if verification else 0
+        ):
             self._transition(task_id, FAILED)
             raise LifecycleError("deadline_expired")
 
@@ -736,7 +740,7 @@ class SupervisedDevelopmentController:
         row = self._task(task_id)
         if row["state"] != RUNNING:
             raise LifecycleError("evidence_not_allowed")
-        self._check_deadline(task_id)
+        self._check_deadline(task_id, verification=True)
         required = {"proposal", "diff_sha256", "tests", "security"}
         if not required.issubset(evidence):
             raise LifecycleError("incomplete_evidence")
@@ -840,6 +844,8 @@ def _validate_admission_response(
             raise LifecycleError("admission_approval_version_mismatch")
     if approval_version == 3:
         required.update({"profile", "grant_sha256", "max_input_tokens", "max_output_tokens"})
+    if approval_version == 3 and "verification_seconds" in request:
+        required.add("verification_seconds")
     if set(response) != required or response.get("status") != "approved":
         raise LifecycleError("invalid_admission_attestation")
     if response.get("authority") != "jarvis-autonomy-broker":

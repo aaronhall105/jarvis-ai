@@ -158,10 +158,21 @@ def prepare_proposal(
         controller.close()
     _require(snapshot["state"] == REVIEW_REQUIRED, "integration_review_required")
     parameters, evidence = snapshot["parameters"], snapshot["evidence"]
+    profile = "python-v1"
+    if (snapshot["approval"] or {}).get("approval_version") == 3:
+        from tools.supervised_development_grants import validate_parameters
+
+        validate_parameters(snapshot["approval"]["grant"], parameters)
+        profile = parameters["profile"]
+    from tools.supervised_development_profiles import profile_paths
+
+    def permitted(path):
+        return profile_paths(profile, [path]) if profile != "python-v1" else editable_path(path)
+
     _require(
         isinstance(parameters.get("allowed_paths"), list)
         and bool(parameters["allowed_paths"])
-        and all(editable_path(path) for path in parameters["allowed_paths"]),
+        and all(permitted(path) for path in parameters["allowed_paths"]),
         "integration_scope_untrusted",
     )
     _require(isinstance(evidence, dict), "integration_evidence_missing")
@@ -185,6 +196,7 @@ def prepare_proposal(
         base_sha=base,
         allowed_paths=tuple(parameters["allowed_paths"]),
         expected_receipt_uid=expected_receipt_uid,
+        profile=profile,
     )
     checked = review.review(None, evidence)
     recorded = evidence.get("independent_review", {})
@@ -209,7 +221,7 @@ def prepare_proposal(
     for name in sorted(checked["changed_files"]):
         path = Path(name)
         _require(
-            editable_path(name)
+            permitted(name)
             and not path.is_absolute()
             and path.as_posix() == name
             and not any(part in {"", ".", ".."} for part in name.split("/"))

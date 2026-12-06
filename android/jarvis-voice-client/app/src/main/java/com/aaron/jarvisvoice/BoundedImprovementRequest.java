@@ -13,6 +13,9 @@ import org.json.JSONObject;
 final class BoundedImprovementRequest {
     private BoundedImprovementRequest() {}
     static final String DOMAIN = "jarvis-bounded-improvement-grant-v1\n";
+    static String domain(JSONObject request) throws Exception {
+        return request.getInt("version") == 2 ? "jarvis-bounded-improvement-grant-v2\n" : DOMAIN;
+    }
     private static final String ROOT = "android/jarvis-voice-client/";
     private static final Set<String> FIELDS = Set.of("version", "action", "request_id", "task_id",
         "improvement_id", "revision", "offer_sha256", "source_sha", "allowed_paths", "profile",
@@ -26,12 +29,20 @@ final class BoundedImprovementRequest {
     private static final Set<String> WATCH = Set.of(ROOT + "wear/src/main/res/values/colors.xml",
         ROOT + "wear/src/main/res/values/styles.xml", ROOT + "wear/src/main/res/values/strings.xml");
 
+    static boolean isMobilePresentationPath(String path) { return PHONE.contains(path) || WATCH.contains(path); }
+
     static TreeMap<String, Object> fields(JSONObject offer, long now) throws Exception {
         JSONObject request = offer.getJSONObject("request"), detail = offer.getJSONObject("detail");
-        if (!"available".equals(offer.getString("state")) || !keys(request).equals(FIELDS)) fail();
+        Set<String> expected = new HashSet<>(FIELDS);
+        number(request, "version", 1, 2);
+        if (request.getInt("version") == 2) {
+            expected.add("verification_seconds");
+            number(request, "verification_seconds", 1, 300);
+            if (!Set.of("android-presentation-v1", "watch-presentation-v1").contains(request.getString("profile"))) fail();
+        }
+        if (!"available".equals(offer.getString("state")) || !keys(request).equals(expected)) fail();
         TreeMap<String, Object> fields = new TreeMap<>();
-        for (String name : FIELDS) fields.put(name, request.get(name));
-        number(request, "version", 1, 1);
+        for (String name : expected) fields.put(name, request.get(name));
         number(request, "revision", 1, 1000000);
         number(request, "max_calls", 1, 4);
         number(request, "max_input_tokens", 1, 32768);

@@ -191,7 +191,9 @@ def _execution_readiness(
     if getattr(task, "approval_version", 1) == 3 and task.profile != "python-v1":
         from tools.supervised_development_mobile import SealedMobileVerifier
 
-        mobile_digest = SealedMobileVerifier().preflight(task.source_sha, task.deadline_seconds)
+        mobile_digest = SealedMobileVerifier().preflight(
+            task.source_sha, getattr(task, "verification_seconds", 0) or task.deadline_seconds
+        )
     return {
         **({"mobile_environment_sha256": mobile_digest} if mobile_digest else {}),
         "configuration_sha256": hashlib.sha256(
@@ -679,6 +681,7 @@ class SupervisedDevelopmentRuntime:
             grant_sha256=params.get("grant_sha256", ""),
             max_input_tokens=params.get("max_input_tokens", 0),
             max_output_tokens=params.get("max_output_tokens", 0),
+            verification_seconds=params.get("verification_seconds", 0),
         )
 
     def _run_worker_subprocess(self, task_id: str, task: GovernorTask) -> dict[str, Any]:
@@ -739,7 +742,9 @@ class SupervisedDevelopmentRuntime:
         # The execution budget is not extended by the service's cleanup grace.
         # Kill a blocked SDK/validation child at the signed wall-clock ceiling;
         # authoritative STOP and reap happen afterward, without another call.
-        timeout = max(1, int(task.deadline_seconds))
+        from tools.supervised_development_profiles import execution_seconds
+
+        timeout = max(1, execution_seconds(task))
         deadline = time.monotonic() + timeout
         try:
             while True:
