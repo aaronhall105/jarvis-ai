@@ -3,7 +3,7 @@
 import asyncio
 from typing import Any, Callable
 
-from fastapi import APIRouter, Header, HTTPException, Request
+from fastapi import APIRouter, Header, HTTPException, Query, Request
 
 from .autonomy import Governor
 from .autonomy_host import collect_report, development_lifecycle, guardian_status, relay_operator
@@ -26,11 +26,13 @@ def router(governor: Callable[[], Governor | None], authorised: Callable) -> API
         current = require(authorization)
         guardian = await asyncio.to_thread(guardian_status)
         development = await asyncio.to_thread(development_lifecycle)
+        implementation = await asyncio.to_thread(development_client.improvement_status)
         return {
             **current.snapshot(guardian),
             "guardian_generation": guardian.get("generation"),
             "operator_control": "signed_operator_required",
             "development_task": development.get("development_task"),
+            "implementation": implementation,
             "development_status": {
                 key: value for key, value in development.items() if key != "development_task"
             },
@@ -41,6 +43,21 @@ def router(governor: Callable[[], Governor | None], authorised: Callable) -> API
         current = require(authorization)
         await current.refresh(collect_report)
         return await status(authorization)
+
+    @routes.get("/improvements")
+    async def improvements(
+        authorization: str | None = Header(default=None),
+        limit: int = Query(default=50, ge=1, le=100),
+        offset: int = Query(default=0, ge=0, le=100000),
+    ) -> dict[str, Any]:
+        # Reading a backlog never creates/approves a task or calls a model.
+        discovery = require(authorization).discovery.snapshot(limit=limit, offset=offset)
+        return {
+            **discovery,
+            "implementation": await asyncio.to_thread(
+                development_client.improvement_status, min(limit, 50), offset
+            ),
+        }
 
     @routes.post("/control")
     async def control(request: Request, authorization: str | None = Header(default=None)):
@@ -123,6 +140,12 @@ def router(governor: Callable[[], Governor | None], authorised: Callable) -> API
     @routes.post("/development/start")
     async def start(request: Request, authorization: str | None = Header(default=None)):
         return await signed_product_action("prepare_development", request, authorization)
+
+    @routes.post("/improvements/approve")
+    async def approve_improvement(
+        request: Request, authorization: str | None = Header(default=None)
+    ):
+        return await signed_product_action("implement_improvement", request, authorization)
 
     @routes.post("/development/activate")
     async def activate(request: Request, authorization: str | None = Header(default=None)):

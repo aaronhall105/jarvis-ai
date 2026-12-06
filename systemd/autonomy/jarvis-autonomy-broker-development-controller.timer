@@ -1,0 +1,12 @@
+[Unit]
+Description=Retry durable Jarvis improvement preparation and approved queues
+# Install/enable only with separately reviewed bounded-improvement policy.
+
+[Timer]
+OnBootSec=2min
+OnUnitInactiveSec=5min
+RandomizedDelaySec=30s
+Unit=jarvis-autonomy-broker-development-controller.service
+
+[Install]
+WantedBy=timers.target

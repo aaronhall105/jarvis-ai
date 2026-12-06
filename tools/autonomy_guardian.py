@@ -148,7 +148,8 @@ class Guardian:
         value = json.loads((self.base / "state.json").read_text())
         if (
             not isinstance(value, dict)
-            or value.get("version") != 1
+            or type(value.get("version")) is not int
+            or value.get("version") not in {1, 2}
             or value.get("state") not in {"ACTIVE", "STOPPED"}
             or str(uuid.UUID(value["generation"])) != value["generation"]
             or (
@@ -157,6 +158,22 @@ class Guardian:
             )
         ):
             raise UnsafeState("Invalid Guardian state")
+        if value["version"] == 2:
+            if str(uuid.UUID(value["revocation_epoch"])) != value["revocation_epoch"]:
+                raise UnsafeState("Invalid revocation epoch")
+            lease = value.get("task_lease")
+            if lease is not None:
+                if (
+                    value["state"] != "ACTIVE"
+                    or not isinstance(lease, dict)
+                    or set(lease) != {"task_id", "grant_sha256", "expires_at"}
+                    or str(uuid.UUID(lease["task_id"])) != lease["task_id"]
+                    or not isinstance(lease["grant_sha256"], str)
+                    or len(lease["grant_sha256"]) != 64
+                    or any(c not in "0123456789abcdef" for c in lease["grant_sha256"])
+                    or type(lease["expires_at"]) is not int
+                ):
+                    raise UnsafeState("Invalid task lease")
         return value
 
     def integrity(self) -> None:
@@ -179,9 +196,15 @@ class Guardian:
             self.policy()
             self.integrity()
             value = self.state()
+            if value.get("task_lease", {}).get("expires_at", time.time() + 1) <= time.time():
+                raise UnsafeState("Task lease expired")
             result = {"state": value["state"], "generation": value["generation"], "trusted": True}
             if value.get("previous_generation") is not None:
                 result["previous_generation"] = value["previous_generation"]
+            if value["version"] == 2:
+                result["revocation_epoch"] = value["revocation_epoch"]
+                if "task_lease" in value:
+                    result["task_lease"] = value["task_lease"]
             return result
         except (OSError, ValueError, KeyError, TypeError, UnsafeState):
             return {"state": "STOPPED", "trusted": False, "reason": "Guardian validation failed"}
@@ -195,16 +218,22 @@ class Guardian:
             fcntl.flock(handle, fcntl.LOCK_EX)
             yield
 
-    def write_state(self, state: str) -> None:
+    def write_state(
+        self,
+        state: str,
+        *,
+        revocation_epoch: str | None = None,
+        task_lease: dict[str, Any] | None = None,
+    ) -> None:
         if state not in {"ACTIVE", "STOPPED"}:
             raise UnsafeState("Unknown state")
         self.secure(self.base, directory=True)
         previous_generation = None
+        try:
+            previous = self.state()
+        except (OSError, ValueError, KeyError, TypeError, UnsafeState):
+            previous = None
         if state == "ACTIVE":
-            try:
-                previous = self.state()
-            except (OSError, ValueError, KeyError, TypeError, UnsafeState):
-                previous = None
             if previous and previous["state"] == "STOPPED":
                 previous_generation = previous["generation"]
         value = {
@@ -215,6 +244,11 @@ class Guardian:
         }
         if previous_generation is not None:
             value["previous_generation"] = previous_generation
+        if revocation_epoch is not None or (previous and previous.get("version") == 2):
+            value["version"] = 2
+            value["revocation_epoch"] = revocation_epoch or str(uuid.uuid4())
+            if task_lease is not None:
+                value["task_lease"] = task_lease
         fd, name = tempfile.mkstemp(prefix=".state-", dir=self.base)
         try:
             with os.fdopen(fd, "w") as handle:
@@ -230,6 +264,113 @@ class Guardian:
                 os.close(directory)
         finally:
             Path(name).unlink(missing_ok=True)
+
+    def initialize_task_leases(self, euid: int, quiescent) -> None:
+        """Explicit protected migration; never called by status or approval."""
+        with self.lock():
+            self.integrity()
+            if euid != 0 or self.policy().get("bounded_tasks") is not True:
+                raise UnsafeState("Bounded tasks are not provisioned")
+            previous = self.state()
+            if previous["version"] != 1 or previous["state"] != "STOPPED" or not quiescent():
+                raise UnsafeState("Task lease migration requires quiescence")
+            self.write_state("STOPPED", revocation_epoch=str(uuid.uuid4()))
+            self.audit("installed", 0)
+
+    def activate_task(
+        self,
+        euid: int,
+        *,
+        task_id: str,
+        grant_sha256: str,
+        revocation_epoch: str,
+        deadline_seconds: int,
+        ready,
+        quiescent,
+        verification_seconds: int = 0,
+        profile: str = "python-v1",
+        expires_at: int | None = None,
+    ) -> dict[str, Any]:
+        """Issue one task lease; the fixed controller must still admit its worker."""
+        with self.lock():
+            self.integrity()
+            if euid != 0 or self.policy().get("bounded_tasks") is not True:
+                raise UnsafeState("Bounded tasks are not provisioned")
+            if (
+                type(verification_seconds) is not int
+                or not 0 <= verification_seconds <= 300
+                or (
+                    verification_seconds
+                    and (
+                        profile not in {"android-presentation-v1", "watch-presentation-v1"}
+                        or type(self.policy().get("mobile_verification_seconds")) is not int
+                        or not verification_seconds
+                        <= self.policy()["mobile_verification_seconds"]
+                        <= 300
+                    )
+                )
+            ):
+                raise UnsafeState("Mobile verification is not provisioned")
+            previous = self.state()
+            if (
+                previous.get("revocation_epoch") != revocation_epoch
+                or previous["state"] != "STOPPED"
+                or not quiescent()
+            ):
+                raise UnsafeState("Task activation is stale or busy")
+            if (
+                str(uuid.UUID(task_id)) != task_id
+                or not isinstance(grant_sha256, str)
+                or len(grant_sha256) != 64
+                or any(c not in "0123456789abcdef" for c in grant_sha256)
+                or type(deadline_seconds) is not int
+                or not 1 <= deadline_seconds <= 120
+                or not ready()
+            ):
+                raise UnsafeState("Task execution is not ready")
+            lease_expiry = int(time.time()) + deadline_seconds + verification_seconds
+            if expires_at is not None:
+                if type(expires_at) is not int or expires_at <= time.time():
+                    raise UnsafeState("Task approval has expired")
+                lease_expiry = min(lease_expiry, expires_at)
+            self.write_state(
+                "ACTIVE",
+                revocation_epoch=revocation_epoch,
+                task_lease={
+                    "task_id": task_id,
+                    "grant_sha256": grant_sha256,
+                    "expires_at": lease_expiry,
+                },
+            )
+            try:
+                self.audit("resumed", 0)
+            except BaseException:
+                self.write_state("STOPPED")
+                raise
+            return self.status()
+
+    def complete_task(
+        self, euid: int, *, generation: str, task_id: str, terminate=terminate_autonomy, quiescent
+    ) -> None:
+        """Retire exactly one stopped worker; unlike STOP this preserves the epoch."""
+        with self.lock():
+            self.integrity()
+            previous = self.state()
+            if (
+                euid != 0
+                or previous["generation"] != generation
+                or previous.get("task_lease", {}).get("task_id") != task_id
+            ):
+                raise UnsafeState("Task completion lease mismatch")
+            try:
+                terminate()
+                if not quiescent():
+                    raise UnsafeState("Task processes remain")
+                self.write_state("STOPPED", revocation_epoch=previous["revocation_epoch"])
+                self.audit("stopped", 0)
+            except BaseException:
+                self.write_state("STOPPED")
+                raise
 
     def audit(self, event: str, actor_uid: int) -> None:
         if event not in {"installed", "stopped", "resumed", "resume_rejected", "fence_triggered"}:

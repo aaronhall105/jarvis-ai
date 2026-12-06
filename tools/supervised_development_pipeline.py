@@ -23,6 +23,7 @@ from tools.supervised_development_controller import (
     VerificationRejected,
 )
 from tools.supervised_development_scope import editable_path
+from tools.supervised_development_profiles import execution_seconds
 
 
 class DevelopmentWorker(Protocol):
@@ -48,7 +49,21 @@ class ControllerCallLedger:
         expires = row["started_at"] + json.loads(row["parameters"])["deadline_seconds"]
         return time.monotonic() + max(0, expires - time.time())
 
+    @property
+    def verification_deadline_monotonic(self) -> float:
+        row = self.controller.db.execute(
+            "SELECT started_at,parameters,state FROM tasks WHERE id=?", (self.task_id,)
+        ).fetchone()
+        if row is None or row["started_at"] is None or row["state"] != "RUNNING":
+            raise LifecycleError("task_not_running")
+        params = json.loads(row["parameters"])
+        expires = (
+            row["started_at"] + params["deadline_seconds"] + params.get("verification_seconds", 0)
+        )
+        return time.monotonic() + max(0, expires - time.time())
+
     def reserve(self, call_id: str, worst_case_usd: float) -> None:
+        self.controller.check_execution_lease(self.task_id)
         if not self.controller.reserve_provider_call(
             self.task_id, call_id=call_id, reserved_cost_usd=worst_case_usd
         ):
@@ -85,6 +100,11 @@ class GovernorTask:
     guardian_generation: str = ""
     expires_at: int = 0
     approval_version: int = 1
+    profile: str = "python-v1"
+    grant_sha256: str = ""
+    max_input_tokens: int = 0
+    max_output_tokens: int = 0
+    verification_seconds: int = 0
 
 
 class GovernorAdapter:
@@ -217,6 +237,9 @@ class ExistingSelfDevelopmentWorker:
             raise LifecycleError("provider_token_policy_invalid") from exc
         if not 1 <= input_tokens <= 1_000_000 or not 1 <= output_tokens <= 65_536:
             raise LifecycleError("provider_token_policy_invalid")
+        if task.approval_version == 3:
+            input_tokens = min(input_tokens, task.max_input_tokens)
+            output_tokens = min(output_tokens, task.max_output_tokens)
         return BoundedDevelopmentWorker(
             Path(source),
             worktree_root=Path(worktrees),
@@ -254,6 +277,15 @@ class SupervisedDevelopmentPipeline:
         }
         if task.candidate_id is not None:
             payload["candidate_id"] = task.candidate_id
+        if task.approval_version == 3:
+            payload.update(
+                profile=task.profile,
+                grant_sha256=task.grant_sha256,
+                max_input_tokens=task.max_input_tokens,
+                max_output_tokens=task.max_output_tokens,
+            )
+        if task.verification_seconds:
+            payload["verification_seconds"] = task.verification_seconds
         encoded = json.dumps(payload, sort_keys=True, separators=(",", ":")).encode()
         return hashlib.sha256(encoded).hexdigest()
 
@@ -297,7 +329,7 @@ class SupervisedDevelopmentPipeline:
             except VerificationRejected as rejection:
                 self.controller.record_verification_rejection(task_id, rejection=rejection)
                 return self.controller.snapshot(task_id)
-            if time.monotonic() - started > task.deadline_seconds:
+            if time.monotonic() - started > execution_seconds(task):
                 raise LifecycleError("whole_cycle_deadline_expired")
             calls = self.controller.db.execute(
                 "SELECT outcome,actual_cost_usd FROM calls WHERE task_id=?", (task_id,)
@@ -306,12 +338,14 @@ class SupervisedDevelopmentPipeline:
                 c["outcome"] != "completed" or c["actual_cost_usd"] is None for c in calls
             ):
                 raise LifecycleError("provider_usage_unverified")
+            self.controller.check_execution_lease(task_id)
             self.controller.record_evidence(task_id, evidence=evidence)
-            if time.monotonic() - started > task.deadline_seconds:
+            if time.monotonic() - started > execution_seconds(task):
                 raise LifecycleError("whole_cycle_deadline_expired")
             review = self.reviewer.review(task, evidence)
-            if time.monotonic() - started > task.deadline_seconds:
+            if time.monotonic() - started > execution_seconds(task):
                 raise LifecycleError("whole_cycle_deadline_expired")
+            self.controller.check_execution_lease(task_id)
             self.controller.record_review(task_id, review=review)
         except BaseException:
             try:

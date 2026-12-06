@@ -29,7 +29,14 @@ final class AutonomyClient implements AutoCloseable {
     private final SecureStore store;
     AutonomyClient(SecureStore store) { this.store = store; }
 
+    void status(Callback callback) { request("", null, callback); }
+
     void observe(Callback callback) { request("/observe", new JSONObject(), callback); }
+
+    void improvements(int offset, Callback callback) {
+        if (offset < 0 || offset > 100000) { deliver(callback, null, "Invalid improvement page."); return; }
+        request("/improvements?limit=5&offset=" + offset, null, callback);
+    }
 
     void preparation(int candidateId, Callback callback) {
         if (candidateId < 1) { deliver(callback, null, "Invalid candidate identity."); return; }
@@ -47,6 +54,26 @@ final class AutonomyClient implements AutoCloseable {
     void prepare(JSONObject request, Callback callback) { signedProduct("/development/start", request, callback); }
     void activate(JSONObject request, Callback callback) { signedProduct("/development/activate", request, callback); }
     void publish(JSONObject request, Callback callback) { signedProduct("/development/publish", request, callback); }
+
+    void approveImprovement(JSONObject offer, ImprovementApprovalStore approvals, Callback callback) {
+        work.execute(() -> {
+            JSONObject signed;
+            boolean reserved = false;
+            try {
+                BoundedImprovementRequest.fields(offer, System.currentTimeMillis() / 1000);
+                approvals.reserve(offer);
+                reserved = true;
+                signed = AutonomyControl.signedImprovement(offer);
+                approvals.signed(offer, signed);
+            } catch (Exception invalid) {
+                if (reserved) { try { approvals.signingFailed(offer); } catch (Exception ignored) { /* Fail closed. */ } }
+                deliver(callback, null, "Approval was not sent. Check status before trying again.");
+                return;
+            }
+            // One transport attempt. Saved intent survives a lost response or app restart.
+            execute("/improvements/approve", signed, callback);
+        });
+    }
 
     private void signedProduct(String path, JSONObject request, Callback callback) {
         work.execute(() -> {
@@ -125,6 +152,10 @@ final class AutonomyClient implements AutoCloseable {
                     if (path.startsWith("/development/") && body != null
                         && !AutonomyPresentation.productAcknowledged(path, body, result)) {
                         deliver(callback, null, "Protected confirmation did not match this request. Refresh its recorded state before continuing."); return;
+                    }
+                    if ("/improvements/approve".equals(path) && body != null
+                        && !body.optString("request_id").equals(result.optString("grant_id"))) {
+                        deliver(callback, null, "Approval confirmation did not match. Check status before continuing."); return;
                     }
                     deliver(callback, result, null); return;
                 }

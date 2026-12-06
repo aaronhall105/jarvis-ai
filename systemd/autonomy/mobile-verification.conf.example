@@ -1,0 +1,8 @@
+# Proposed mobile qualification envelope. NOT installed or enabled by the bundle.
+# Requires separate owner approval alongside both protected mobile policies.
+# Apply only to the existing supervised development controller after review.
+[Service]
+MemoryMax=4G
+MemorySwapMax=0
+CPUQuota=400%
+TasksMax=512

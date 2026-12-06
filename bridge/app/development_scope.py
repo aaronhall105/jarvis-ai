@@ -73,3 +73,40 @@ def editable_path(value: object) -> bool:
     }:
         return False
     return path.suffix in {".py", ".pyi", ".toml", ".yaml", ".yml", ".json", ".md"}
+
+
+# Separate, explicitly selected bounded presentation profiles. Legacy editable_path
+# is intentionally unchanged; no old approval gains access to Android or Watch.
+_MOBILE_ROOT = "android/jarvis-voice-client/"
+MOBILE_PRESENTATION_PATHS = {
+    "android-presentation-v1": frozenset(
+        _MOBILE_ROOT + path
+        for path in (
+            "app/src/main/java/com/aaron/jarvisvoice/ChatTextFormatter.java",
+            "app/src/main/java/com/aaron/jarvisvoice/TaskPresentation.java",
+            "app/src/main/res/values/colors.xml",
+            "app/src/main/res/values/styles.xml",
+        )
+    ),
+    "watch-presentation-v1": frozenset(
+        _MOBILE_ROOT + path
+        for path in (
+            "wear/src/main/res/values/colors.xml",
+            "wear/src/main/res/values/styles.xml",
+            "wear/src/main/res/values/strings.xml",
+        )
+    ),
+}
+
+
+def bounded_presentation_paths(profile: str, paths: object) -> bool:
+    return (
+        isinstance(profile, str)
+        and profile in MOBILE_PRESENTATION_PATHS
+        and isinstance(paths, list)
+        and 1 <= len(paths) <= 8
+        and all(
+            isinstance(path, str) and path in MOBILE_PRESENTATION_PATHS[profile] for path in paths
+        )
+        and len(paths) == len(set(paths))
+    )

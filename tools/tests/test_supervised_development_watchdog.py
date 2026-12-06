@@ -246,3 +246,50 @@ def test_environment_integrity_failure_cannot_spawn_worker(monkeypatch):
     monkeypatch.setattr(runtime_module.subprocess, "Popen", lambda *a, **kw: pytest.fail("spawn"))
     with pytest.raises(LifecycleError, match="worker_environment_changed"):
         runtime._run_worker_subprocess("disposable-task", task_fixture())
+
+
+@pytest.mark.parametrize("stop", [False, True])
+def test_mobile_verification_is_stoppable_and_has_an_absolute_ceiling(monkeypatch, stop):
+    runtime = runtime_fixture()
+    state = {
+        "state": "ACTIVE",
+        "trusted": True,
+        "generation": GENERATION,
+        "task_lease": {"grant_sha256": "a" * 64},
+    }
+    runtime.guardian = lambda: dict(state)
+    task = SimpleNamespace(
+        deadline_seconds=120,
+        verification_seconds=300,
+        approval_version=3,
+        profile="watch-presentation-v1",
+        grant_sha256="a" * 64,
+    )
+    clock, waits, killed = [0.0], [], []
+    monkeypatch.setattr(runtime_module.time, "monotonic", lambda: clock[0])
+
+    class Process:
+        pid = 987654
+
+        def communicate(self, timeout=None):
+            waits.append(timeout)
+            if len(waits) == 1:
+                clock[0] = 121.0  # Already beyond the original model-call window.
+                if stop:
+                    state["state"] = "STOPPED"
+                raise subprocess.TimeoutExpired("fixture-mobile", timeout)
+            if len(waits) == 2 and not stop:
+                clock[0] = 420.0
+                raise subprocess.TimeoutExpired("fixture-mobile", timeout)
+            return "", ""
+
+    monkeypatch.setattr(runtime_module, "installed_policy", lambda: {"autonomy_uid": 12345})
+    monkeypatch.setattr(runtime_module.subprocess, "Popen", lambda *a, **kw: Process())
+    monkeypatch.setattr(runtime_module.os, "killpg", lambda *args: killed.append(args))
+    with pytest.raises(
+        LifecycleError,
+        match="development_worker_guardian_denied" if stop else "development_worker_timeout",
+    ):
+        runtime._run_worker_subprocess("fixture-mobile", task)
+    assert killed == [(987654, signal.SIGKILL)]
+    assert waits == [runtime_module.WORKER_FENCE_SECONDS] * (1 if stop else 2) + [5]

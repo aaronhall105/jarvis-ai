@@ -292,6 +292,13 @@ def _make_legacy_install(rehearsal, monkeypatch):
         or "development-controller" in str(path)
         or path.name
         in {
+            "supervised_development_grants.py",
+            "supervised_development_profiles.py",
+            "supervised_development_offers.py",
+            "supervised_development_grant_runtime.py",
+            "supervised_development_improvement_service.py",
+            "supervised_development_mobile.py",
+            "verify_product_baseline.py",
             "supervised_development_controller.py",
             "supervised_development_edits.py",
             "supervised_development_environment.py",
@@ -1143,7 +1150,9 @@ def test_worker_environment_is_reviewed_payload_not_root_interpreter_or_auto_pro
             assert b"ExecStart=/usr/bin/python3 -I " in contents
             assert b"ExecStart=/opt/" not in contents
     assert len(installer.current_payload_paths()) == 35
-    assert len(files) == 40  # Existing sealed worker plus three adapters/two disabled PR units.
+    assert (
+        len(files) == 48
+    )  # Seven protected modules and one disabled timer added; historical inventory remains frozen.
 
 
 def test_upgrade_rejects_missing_real_legacy_path(rehearsal, monkeypatch):
@@ -1634,7 +1643,8 @@ def _pr145_frozen_payload(commit=PR145_SOURCE_COMMIT):
             )
         result[path] = (data, 0o644)
     assert len(result) == 40
-    assert set(result) == set(installer.payload())
+    assert set(result) == set(installer.timed_review_payload_paths())
+    assert set(result) < set(installer.payload())
     return result
 
 
@@ -1863,6 +1873,7 @@ def test_manual_review_predecessor_exact_pin():
         ("f37fcd0c3f9ac785e9caa0d45fafc48160a62497", installer.NETLINK_VERIFIER_BUNDLE),
         ("6fee1929bf41f0741fa2445c0ca650247a535057", installer.ACCOUNTED_REJECTION_BUNDLE),
         ("b1769748dec0b86c4247b2d71287c76cdd2f02c7", installer.SYSTEMD_ACL_BUNDLE),
+        ("ab84c54f0eb1eebe20250c340124254bfa7515c2", installer.ALPHA51_BUNDLE),
     ],
 )
 def test_manual_review_bundle_upgrade_preserves_pending_task_bytes(

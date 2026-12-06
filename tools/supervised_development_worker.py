@@ -75,6 +75,7 @@ class BoundedDevelopmentWorker:
         max_input_tokens: int = 12_000,
         max_output_tokens: int = 4_000,
         max_patch_lines: int = 400,
+        mobile_verifier: Any | None = None,
     ) -> None:
         self.source_root = Path(source_root).resolve()
         self.worktree_root = Path(worktree_root).resolve()
@@ -83,6 +84,7 @@ class BoundedDevelopmentWorker:
         self.max_input_tokens, self.max_output_tokens = max_input_tokens, max_output_tokens
         self.max_patch_lines, self.actual_provider_calls = max_patch_lines, 0
         self._failure_feedback = ""
+        self.mobile_verifier = mobile_verifier
 
     def _pricing(self) -> tuple[float, float]:
         prices: list[float] = []
@@ -429,6 +431,10 @@ class BoundedDevelopmentWorker:
         return sorted(targets)
 
     def _verify(self, workspace: Path, task: Any, deadline: float) -> dict[str, Any]:
+        if getattr(task, "approval_version", 1) == 3 and task.profile != "python-v1":
+            from tools.supervised_development_mobile import SealedMobileVerifier
+
+            return (self.mobile_verifier or SealedMobileVerifier()).run(workspace, task, deadline)
         changed = self._run_git("diff", "--name-only", "HEAD", cwd=workspace).splitlines()
         targets = self._test_targets(workspace, task, changed)
         python_paths = [p for p in changed if p.endswith((".py", ".pyi"))]
@@ -579,12 +585,36 @@ class BoundedDevelopmentWorker:
             or self.max_output_tokens > 65_536
         ):
             raise LifecycleError("worker_patch_policy_invalid")
+        from tools.supervised_development_profiles import profile_paths, verification_allowance
+
+        bounded_grant = getattr(task, "approval_version", 1) == 3
         if (
             not task.allowed_paths
             or len(set(task.allowed_paths)) != len(task.allowed_paths)
-            or any(not editable_path(p) for p in task.allowed_paths)
+            or (
+                not profile_paths(task.profile, list(task.allowed_paths))
+                if bounded_grant
+                else any(not editable_path(p) for p in task.allowed_paths)
+            )
         ):
             raise LifecycleError("worker_source_path_invalid")
+        if bounded_grant and (
+            not 1 <= self.max_input_tokens <= task.max_input_tokens
+            or not 1 <= self.max_output_tokens <= task.max_output_tokens
+        ):
+            raise LifecycleError("worker_grant_token_bounds")
+        allowance = verification_allowance(task)
+        verification_deadline = min(
+            deadline + allowance,
+            getattr(call_ledger, "verification_deadline_monotonic", deadline + allowance),
+        )
+        mobile = bounded_grant and task.profile != "python-v1"
+        if mobile:
+            from tools.supervised_development_mobile import SealedMobileVerifier
+
+            (self.mobile_verifier or SealedMobileVerifier()).preflight(
+                task.source_sha, allowance or task.deadline_seconds
+            )
         prices = self._pricing()
         worst = (self.max_input_tokens * prices[0] + self.max_output_tokens * prices[1]) / 1_000_000
         if worst > task.max_cost_usd:
@@ -605,7 +635,8 @@ class BoundedDevelopmentWorker:
             cwd=self.worktree_root,
         )
         self._run_git("checkout", "--detach", task.source_sha, cwd=workspace)
-        self._sandbox_preflight(workspace, deadline)
+        if not mobile:
+            self._sandbox_preflight(workspace, deadline)
         total_cost, totals, attempts = 0.0, {"input_tokens": 0, "output_tokens": 0}, []
         for _ in range(task.max_calls):
             if total_cost + worst > task.max_cost_usd:
@@ -657,7 +688,11 @@ class BoundedDevelopmentWorker:
                 raise LifecycleError("deadline_expired")
             payload = self._payload(raw)
             patch, paths, patch_hash = self._apply(workspace, payload, task)
-            tests = self._verify(workspace, task, deadline)
+            tests = self._verify(
+                workspace,
+                task,
+                min(verification_deadline, time.monotonic() + allowance) if allowance else deadline,
+            )
             attempts.append(
                 {
                     "call_id": call_id,
@@ -667,8 +702,10 @@ class BoundedDevelopmentWorker:
                 }
             )
             if not tests["passed"]:
+                if time.monotonic() >= deadline:
+                    break  # Verification time never authorizes a later paid retry.
                 continue
-            if time.monotonic() >= deadline:
+            if time.monotonic() >= verification_deadline:
                 raise LifecycleError("deadline_expired")
             if self._run_git(
                 "rev-parse", "HEAD", cwd=workspace
@@ -677,14 +714,18 @@ class BoundedDevelopmentWorker:
             if self._run_git("ls-files", "--others", "--exclude-standard", cwd=workspace):
                 raise LifecycleError("worker_generated_untracked_files")
             receipt = {
-                "version": 2,
+                "version": 3 if mobile else 2,
                 "base_sha": task.source_sha,
                 "diff_sha256": patch_hash,
                 "changed_files": paths,
-                "sandbox": "bubblewrap-read-only-v1",
+                "sandbox": "bubblewrap-mobile-read-only-v1"
+                if mobile
+                else "bubblewrap-read-only-v1",
                 "checks": tests["checks"],
                 "attempts": attempts,
             }
+            if mobile:
+                receipt["profile"] = task.profile
             encoded = json.dumps(receipt, sort_keys=True, separators=(",", ":")).encode()
             fd = os.open(
                 verification_receipt(workspace),
@@ -702,15 +743,25 @@ class BoundedDevelopmentWorker:
                 "tests": tests,
                 "security": {
                     "passed": True,
-                    "checks": [
-                        "allow_list",
-                        "source_sha",
-                        "network_and_filesystem_isolation",
-                        "ruff",
-                        "ruff_format",
-                        "bandit",
-                        "compile",
-                    ],
+                    "checks": (
+                        [
+                            "allow_list",
+                            "source_sha",
+                            "network_and_filesystem_isolation",
+                            "unsigned_builds",
+                            "product_baseline",
+                        ]
+                        if mobile
+                        else [
+                            "allow_list",
+                            "source_sha",
+                            "network_and_filesystem_isolation",
+                            "ruff",
+                            "ruff_format",
+                            "bandit",
+                            "compile",
+                        ]
+                    ),
                 },
                 "changed_files": paths,
                 "provider_usage": {
@@ -726,7 +777,13 @@ class BoundedDevelopmentWorker:
         # receives this typed outcome. Interrupted checks still raise their
         # original exception; unmeasured provider effects cannot be closed.
         if attempts and attempts[-1]["checks"] and not attempts[-1]["passed"]:
-            last = attempts[-1]["checks"][-1]
-            if last.get("name") in CHECK_NAMES and type(last.get("returncode")) is int:
+            from tools.supervised_development_profiles import CHECKS
+
+            last = next(
+                (check for check in attempts[-1]["checks"] if check.get("returncode") != 0),
+                attempts[-1]["checks"][-1],
+            )
+            expected = CHECKS[task.profile][:-1] if mobile else CHECK_NAMES
+            if last.get("name") in expected and type(last.get("returncode")) is int:
                 raise VerificationRejected(last["name"], last["returncode"])
         raise LifecycleError("worker_validation_failed")

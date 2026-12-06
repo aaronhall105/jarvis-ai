@@ -25,6 +25,8 @@ public final class AutonomyActivity extends Activity {
     private final java.util.Set<String> expanded = new java.util.HashSet<>();
     private boolean primaryShown;
     private AutonomyClient client;
+    private AutonomyClient stopClient;
+    private boolean stopping;
     private JSONObject state;
     private boolean busy;
     private boolean observing;
@@ -43,6 +45,12 @@ public final class AutonomyActivity extends Activity {
     private String productKind = "";
     private String productIdentity = "";
     private String productError;
+    private JSONObject pendingBoundedApproval;
+    private static final int CONFIRM_BOUNDED_OWNER = 701;
+    private JSONObject discoveryPage;
+    private int discoveryOffset;
+    private boolean discoveryLoading;
+    private String discoveryError;
     private final Handler handler = new Handler(Looper.getMainLooper());
     private final Runnable refreshLoop = new Runnable() {
         @Override public void run() {
@@ -56,6 +64,7 @@ public final class AutonomyActivity extends Activity {
     @Override protected void onCreate(Bundle saved) {
         super.onCreate(saved);
         client = new AutonomyClient(new SecureStore(this));
+        stopClient = new AutonomyClient(new SecureStore(this));
         improvements = new ImprovementApiClient(this);
         requests = new DevelopmentRequestStore(this);
         scroll = new ScrollView(this);
@@ -77,7 +86,7 @@ public final class AutonomyActivity extends Activity {
         super.onResume(); handler.removeCallbacks(refreshLoop); refresh(); handler.postDelayed(refreshLoop, 5000);
     }
     @Override protected void onPause() { handler.removeCallbacks(refreshLoop); super.onPause(); }
-    @Override protected void onDestroy() { handler.removeCallbacksAndMessages(null); client.close(); super.onDestroy(); }
+    @Override protected void onDestroy() { handler.removeCallbacksAndMessages(null); client.close(); stopClient.close(); super.onDestroy(); }
 
     private void refresh() {
         if (busy || observing || isFinishing() || isDestroyed()) return;
@@ -117,7 +126,12 @@ public final class AutonomyActivity extends Activity {
         back.setLayoutParams(new LinearLayout.LayoutParams(-2, -2));
         TextView title = heading("Improve Jarvis");
         title.setTextSize(28);
-        text("Tell Jarvis what you would like to improve.");
+        text("See what Jarvis is reviewing, choose improvements and follow their progress.");
+        if (state != null && boundedImplementation() != null) {
+            renderBoundedImprovements(error);
+            return;
+        }
+        if (state != null) renderDiscovery();
         renderRequest();
         if ("prepare".equals(productKind)) renderProductPreview();
         if (state == null) {
@@ -126,6 +140,7 @@ public final class AutonomyActivity extends Activity {
             if (error != null) disclosure("Connection details", () -> text(error));
             if (!"prepare".equals(productKind)) renderProductPreview();
         } else {
+            heading("In progress");
             JSONObject lifecycle = state.optJSONObject("development_status");
             heading(ImprovementLabels.status(lifecycle));
             if (lifecycle != null && !lifecycle.isNull("task_id")) {
@@ -146,6 +161,13 @@ public final class AutonomyActivity extends Activity {
             button("Stop development", () -> confirm("stop"));
         }
         button("Check status", this::refresh);
+        heading("Results");
+        if (state != null) {
+            JSONObject lifecycle = state.optJSONObject("development_status");
+            if (lifecycle != null && "review_required".equals(lifecycle.optString("status")))
+                text("Changes are ready for protected release review. They are not installed yet.");
+            renderList(state.optJSONArray("recent_improvements"), "No released improvements with confirmed benefits yet.");
+        } else text("Results are unavailable until the connection is restored.");
         disclosure("Previous requests and recovery", () -> {
             text("Open an existing request using its saved recovery ID. This only checks its recorded status.");
             button("Open existing development request", this::openExistingRequest);
@@ -160,6 +182,223 @@ public final class AutonomyActivity extends Activity {
         disclosure("Advanced details", () -> {
             button("Set up operator controls", this::enrollment);
             if (state != null) renderObservations();
+        });
+    }
+
+    private JSONObject boundedImplementation() {
+        JSONObject source = discoveryPage != null ? discoveryPage : state;
+        JSONObject value = source == null ? null : source.optJSONObject("implementation");
+        return value != null && "bounded-improvement-v1".equals(value.optString("protocol")) ? value : null;
+    }
+
+    private void renderBoundedImprovements(String error) {
+        JSONObject implementation = boundedImplementation();
+        button(stopping ? "Stopping development…" : "Stop development", this::stopBoundedWork);
+        JSONObject page = discoveryPage == null ? state.optJSONObject("discovery") : discoveryPage;
+        heading("Researching");
+        text(ImprovementDashboard.coverage(page));
+        disclosure("Research details", () -> {
+            JSONArray findings = page == null ? null : page.optJSONArray("items");
+            if (findings == null || findings.length() == 0) text("No new findings on this page.");
+            else for (int i = 0; i < findings.length(); i++) {
+                JSONObject finding = findings.optJSONObject(i);
+                if (finding != null) { heading(ImprovementDashboard.title(finding)); text(ImprovementDashboard.findingStatus(finding)); }
+            }
+        });
+        heading("Available improvements");
+        JSONArray offers = implementation.optJSONArray("offers");
+        ImprovementApprovalStore approvals = new ImprovementApprovalStore(this);
+        int available = 0;
+        if (offers != null) for (int i = 0; i < offers.length(); i++) {
+            JSONObject offer = offers.optJSONObject(i);
+            if (offer == null || !"available".equals(offer.optString("state"))) continue;
+            available++;
+            JSONObject detail = offer.optJSONObject("detail");
+            if (detail == null) continue;
+            heading(ImprovementDashboard.bounded(detail.optString("title"), "Improvement"));
+            text(ImprovementDashboard.bounded(detail.optString("benefit"), "Review the expected benefit."));
+            try {
+                BoundedImprovementRequest.fields(offer, System.currentTimeMillis() / 1000);
+                JSONObject request = offer.getJSONObject("request");
+                int fileCount = request.getJSONArray("allowed_paths").length();
+                text("Changes are limited to " + fileCount + (fileCount == 1 ? " reviewed file." : " reviewed files."));
+                JSONArray criteria = detail.getJSONArray("acceptance");
+                for (int j = 0; j < criteria.length(); j++) text("• " + criteria.getString(j));
+                text(String.format(java.util.Locale.ROOT,
+                    "Up to %s. Includes preparation, coding, tests and independent checks. Release stays a separate decision.",
+                    BoundedImprovementRequest.costLabel(request.getLong("max_cost_microusd"))));
+                if (request.optInt("verification_seconds") > 0)
+                    text("App and Watch checks may take up to " + (request.getInt("verification_seconds") + 59) / 60 + " minutes. The AI time and spending limit stay the same.");
+                if (approvals.pending(offer)) text("Approval sent or awaiting confirmation. Check status; no new approval is needed.");
+                else button("Approve", () -> authenticateBoundedOwner(offer));
+                disclosure("scope:" + offer.optString("id"), "Technical details", () -> { text(detail.optString("goal")); exactDetails("Bounded scope", request); });
+            } catch (Exception invalid) { text("This improvement needs a fresh readiness check before approval."); }
+        }
+        if (available == 0) text("Jarvis is checking which improvements are ready for you to approve.");
+        heading("In progress");
+        renderBoundedWork(implementation, false);
+        text("Stopping revokes queued approvals and stops development. Normal Jarvis functions remain available.");
+        heading("Results");
+        renderBoundedWork(implementation, true);
+        renderProductPreview();
+        renderList(state.optJSONArray("recent_improvements"), "No newly released benefits confirmed yet.");
+        if (error != null) text(error);
+        button("Check status", this::refresh);
+        if (discoveryOffset > 0) button("Previous improvements", () -> loadDiscovery(Math.max(0, discoveryOffset - 5)));
+        if (offers != null && offers.length() == 5) button("More improvements", () -> loadDiscovery(discoveryOffset + 5));
+        disclosure("Advanced details", () -> {
+            button("Set up operator controls", this::enrollment);
+            renderObservations();
+        });
+    }
+
+    private void stopBoundedWork() {
+        if (stopping) return;
+        stopping = true;
+        pendingBoundedApproval = null;
+        render(null);
+        // Separate work queue: an in-flight read or approval cannot queue ahead of Stop.
+        stopClient.status((current, readError) -> {
+            if (isFinishing() || isDestroyed()) return;
+            if (readError != null || current == null) {
+                stopping = false;
+                render("Stop could not be confirmed. Check the connection and try Stop again.");
+                return;
+            }
+            stopClient.control("stop", current.optString("guardian_generation"), (result, stopError) -> {
+                stopping = false;
+                if (isFinishing() || isDestroyed()) return;
+                if (stopError != null) render("Stop could not be confirmed. " + stopError);
+                else { discoveryPage = null; discoveryOffset = 0; refresh(); }
+            });
+        });
+    }
+
+    private void authenticateBoundedOwner(JSONObject offer) {
+        if (pendingBoundedApproval != null || busy || stopping) return;
+        android.app.KeyguardManager keyguard = getSystemService(android.app.KeyguardManager.class);
+        if (keyguard == null || !keyguard.isDeviceSecure()) {
+            render("A secure phone lock is required to confirm an owner approval.");
+            return;
+        }
+        android.content.Intent confirmation = keyguard.createConfirmDeviceCredentialIntent(
+            "Approve improvement", "Confirm it is you. This authorizes only the displayed task and cost limit.");
+        if (confirmation == null) { render("Owner verification is unavailable. Nothing was approved."); return; }
+        try {
+            // Freeze the exact displayed scope across the system authentication screen.
+            pendingBoundedApproval = new JSONObject(offer.toString());
+            startActivityForResult(confirmation, CONFIRM_BOUNDED_OWNER);
+        } catch (Exception unavailable) {
+            pendingBoundedApproval = null;
+            render("Owner verification could not start. Nothing was approved.");
+        }
+    }
+
+    @Override protected void onActivityResult(int requestCode, int resultCode, android.content.Intent data) {
+        super.onActivityResult(requestCode, resultCode, data);
+        if (requestCode != CONFIRM_BOUNDED_OWNER) return;
+        JSONObject offer = pendingBoundedApproval;
+        pendingBoundedApproval = null;
+        if (resultCode != RESULT_OK || offer == null) {
+            render("Approval cancelled. Nothing was sent.");
+            return;
+        }
+        busy = true;
+        render(null);
+        client.approveImprovement(offer, new ImprovementApprovalStore(this), (result, failure) -> {
+            busy = false;
+            if (failure != null) render(failure);
+            else { discoveryPage = null; discoveryOffset = 0; refresh(); }
+        });
+    }
+
+    private void renderBoundedWork(JSONObject implementation, boolean results) {
+        JSONArray work = implementation.optJSONArray("work");
+        int count = 0;
+        if (work != null) for (int i = 0; i < work.length(); i++) {
+            JSONObject item = work.optJSONObject(i);
+            if (item == null) continue;
+            String phase = item.optString("state");
+            boolean completed = java.util.Set.of("ready_for_release", "failed", "blocked", "reconciliation_required", "revoked", "expired").contains(phase);
+            if (completed != results) continue;
+            count++;
+            heading(ImprovementDashboard.bounded(item.optString("title"), "Improvement"));
+            text(switch (phase) {
+                case "queued" -> "Approved · waiting for a safe start";
+                case "preparing" -> "Preparing your improvement";
+                case "running", "verifying" -> "Implementing and checking your improvement";
+                case "ready_for_release" -> "Verified changes ready for release review. Not installed yet.";
+                case "failed" -> "Checks found a problem. Other improvements can continue.";
+                case "blocked" -> "Waiting for a required tool or source check. Other improvements can continue.";
+                case "reconciliation_required" -> "Interrupted safely. The previous attempt will not be repeated automatically.";
+                case "revoked" -> "Approval withdrawn by Stop or a protection change.";
+                case "expired" -> "Approval expired before completion.";
+                default -> "Checking progress";
+            });
+            if ("ready_for_release".equals(phase))
+                button("Review changes", () -> loadProduct("proposal", item.optString("task_id")));
+            disclosure("work:" + item.optString("grant_id"), "Task details", () -> exactDetails("Recorded progress", item));
+        }
+        if (count == 0) text(results ? "Completed checks will appear here." : "No approved work on this page.");
+    }
+
+    private void renderDiscovery() {
+        JSONObject page = discoveryPage == null ? state.optJSONObject("discovery") : discoveryPage;
+        heading("Researching");
+        text(ImprovementDashboard.coverage(page));
+        if (page != null) {
+            JSONArray areas = page.optJSONArray("coverage");
+            disclosure("Review coverage", () -> {
+                if (areas != null) for (int i = 0; i < areas.length(); i++) {
+                    JSONObject area = areas.optJSONObject(i);
+                    if (area != null) text(ImprovementDashboard.bounded(area.optString("label"), "Area")
+                        + " · " + ImprovementDashboard.areaStatus(area));
+                }
+                text("Source review uses bounded local checks. A finding is a suggestion, not proof of a defect or a released improvement.");
+            });
+        }
+        heading("Available improvements");
+        if (discoveryError != null) text("Suggestions could not be refreshed. Showing the last received page.");
+        if (discoveryLoading) text("Loading suggestions…");
+        JSONArray items = page == null ? null : page.optJSONArray("items");
+        if (items == null || items.length() == 0) {
+            text(page == null ? "Continuous review is not available from the connected service yet."
+                : "No evidence-backed suggestions on this page yet. Reviews can continue independently of active work.");
+            if (discoveryOffset > 0)
+                button("Previous suggestions", () -> loadDiscovery(Math.max(0, discoveryOffset - ImprovementDashboard.PAGE_SIZE)));
+            button("Refresh suggestions", () -> loadDiscovery(discoveryOffset));
+            return;
+        }
+        int shown = Math.min(ImprovementDashboard.PAGE_SIZE, items.length());
+        for (int i = 0; i < shown; i++) {
+            JSONObject item = items.optJSONObject(i);
+            if (item == null) continue;
+            heading(ImprovementDashboard.title(item));
+            text(ImprovementDashboard.benefit(item));
+            text(ImprovementDashboard.findingStatus(item));
+            // Discovery data is unprivileged. Even approval_available=true cannot
+            // create an approval, Keystore operation, or execution request here.
+            disclosure("finding:" + item.optString("id"), "Details: " + ImprovementDashboard.title(item),
+                () -> exactDetails("Evidence and source", item));
+        }
+        int total = Math.max(shown, page.optInt("total", shown));
+        text((discoveryOffset + 1) + "–" + (discoveryOffset + shown) + " of " + total + " suggestions");
+        if (discoveryOffset > 0)
+            button("Previous suggestions", () -> loadDiscovery(Math.max(0, discoveryOffset - ImprovementDashboard.PAGE_SIZE)));
+        if (discoveryOffset + shown < total && discoveryOffset + shown <= 100000)
+            button("More suggestions", () -> loadDiscovery(discoveryOffset + shown));
+        button("Refresh suggestions", () -> loadDiscovery(discoveryOffset));
+    }
+
+    private void loadDiscovery(int offset) {
+        if (discoveryLoading || busy || isFinishing() || isDestroyed()) return;
+        discoveryLoading = true; discoveryError = null; render(null);
+        client.improvements(offset, (value, error) -> {
+            discoveryLoading = false;
+            if (isFinishing() || isDestroyed()) return;
+            discoveryError = error;
+            if (error == null && value != null) { discoveryPage = value; discoveryOffset = offset; }
+            if (!busy) render(null);
         });
     }
 
@@ -610,23 +849,27 @@ public final class AutonomyActivity extends Activity {
     }
 
     private void disclosure(String label, Runnable body) {
+        disclosure(label, label, body);
+    }
+
+    private void disclosure(String key, String label, Runnable body) {
         LinearLayout parent = content;
         LinearLayout panel = new LinearLayout(this);
         panel.setOrientation(LinearLayout.VERTICAL);
         int padding = JarvisUi.dp(this, 12);
         panel.setPadding(padding, padding, padding, padding);
         panel.setBackground(JarvisUi.rounded(this, JarvisUi.SOFT, JarvisUi.RADIUS_SMALL, 1, JarvisUi.LINE));
-        panel.setVisibility(expanded.contains(label) ? View.VISIBLE : View.GONE);
+        panel.setVisibility(expanded.contains(key) ? View.VISIBLE : View.GONE);
         Button toggle = button(label, () -> {
             boolean open = panel.getVisibility() != View.VISIBLE;
             panel.setVisibility(open ? View.VISIBLE : View.GONE);
-            if (open) expanded.add(label); else expanded.remove(label);
+            if (open) expanded.add(key); else expanded.remove(key);
         });
-        toggle.setStateDescription(expanded.contains(label) ? "Expanded" : "Collapsed");
+        toggle.setStateDescription(expanded.contains(key) ? "Expanded" : "Collapsed");
         toggle.setOnClickListener(v -> {
             boolean open = panel.getVisibility() != View.VISIBLE;
             panel.setVisibility(open ? View.VISIBLE : View.GONE);
-            if (open) expanded.add(label); else expanded.remove(label);
+            if (open) expanded.add(key); else expanded.remove(key);
             toggle.setStateDescription(open ? "Expanded" : "Collapsed");
         });
         parent.addView(panel, new LinearLayout.LayoutParams(-1, -2));
@@ -645,7 +888,7 @@ public final class AutonomyActivity extends Activity {
     }
     private Button button(String value, Runnable action) {
         Button view = new Button(this); view.setText(value);
-        boolean primary = !primaryShown && (value.equals("Review plan") || value.equals("Approve this work")
+        boolean primary = value.equals("Approve") || !primaryShown && (value.equals("Review plan") || value.equals("Approve this work")
             || value.equals("Start approved work") || value.equals("Send for review") || value.equals("Prepare this plan")
             || value.equals("Review changes") || value.equals("Review start") || value.equals("Ask Jarvis to check the source")
             || (value.equals("Request an improvement") && developmentRequest == null));

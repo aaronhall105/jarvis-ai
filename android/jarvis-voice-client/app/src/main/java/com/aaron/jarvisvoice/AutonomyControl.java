@@ -101,6 +101,15 @@ final class AutonomyControl {
         return sign(store, PREPARATION_DOMAIN, canonical(fields));
     }
 
+    static JSONObject signedImprovement(JSONObject offer) throws Exception {
+        TreeMap<String, Object> fields = BoundedImprovementRequest.fields(offer, System.currentTimeMillis() / 1000);
+        KeyStore store = KeyStore.getInstance("AndroidKeyStore");
+        store.load(null);
+        if (!store.containsAlias(ALIAS)) throw new IllegalStateException("Existing operator enrollment required");
+        fields.put("key_id", keyId(store));
+        return sign(store, BoundedImprovementRequest.domain(offer.getJSONObject("request")), canonical(fields));
+    }
+
     static JSONObject signedActivation(JSONObject request) throws Exception {
         TreeMap<String, Object> fields = activationFields(request);
         KeyStore store = operatorStore();
@@ -187,7 +196,7 @@ final class AutonomyControl {
         if (paths.length() == 0) throw new IllegalArgumentException("empty proposal scope");
         for (int i = 0; i < paths.length(); i++) {
             String path = paths.getString(i);
-            if (!isCanonicalEditablePath(path) || (previous != null && previous.compareTo(path) >= 0))
+            if ((!isCanonicalEditablePath(path) && !BoundedImprovementRequest.isMobilePresentationPath(path)) || (previous != null && previous.compareTo(path) >= 0))
                 throw new IllegalArgumentException("invalid proposal scope");
             previous = path;
         }

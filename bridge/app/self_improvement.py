@@ -18,7 +18,7 @@ from typing import Any, Iterator
 from app.code_awareness import CodeAwarenessEngine
 from app.command_text import normalized_command
 from app.feedback_attribution import attribute_feedback
-from app.development_scope import editable_path
+from app.development_scope import editable_path, bounded_presentation_paths
 from app.development_requests import DevelopmentRequestError, DevelopmentRequests
 from app.tool_outcomes import has_blocking_tool_failure
 from app.user_context import UserContext
@@ -1090,7 +1090,7 @@ class SelfImprovementEngine:
         return normalised
 
     def _validate_development_scope(
-        self, failure: dict[str, Any], affected_files: list[str]
+        self, failure: dict[str, Any], affected_files: list[str], profile: str = "python-v1"
     ) -> tuple[list[str], str, str] | tuple[None, str, str]:
         if not failure or str(failure.get("status") or "") in {"resolved", "ignored"}:
             return None, "Failure is not eligible for development preparation.", ""
@@ -1101,9 +1101,12 @@ class SelfImprovementEngine:
             or not source["source"]
         ):
             return None, "Failure lacks preserved source evidence.", ""
+        mobile = bounded_presentation_paths(profile, affected_files)
+        if profile != "python-v1" and not mobile:
+            return None, "Unsupported bounded presentation scope.", ""
         paths: list[str] = []
         for raw in affected_files:
-            normalised = self._normalise_development_path(raw)
+            normalised = raw if mobile else self._normalise_development_path(raw)
             if normalised is None or normalised in paths:
                 return (
                     None,
@@ -1161,6 +1164,7 @@ class SelfImprovementEngine:
         actor: str,
         review: dict[str, Any] | None = None,
         reevaluate_candidate_id: int | None = None,
+        profile: str = "python-v1",
     ) -> tuple[bool, int | None, str]:
         """Queue a candidate bound to an existing failure and source snapshot.
 
@@ -1171,7 +1175,9 @@ class SelfImprovementEngine:
         if not await self.enabled():
             return False, None, "Self-improvement is disabled."
         failure = await self.get_failure(failure_id)
-        paths, binding, source_sha = self._validate_development_scope(failure or {}, affected_files)
+        paths, binding, source_sha = self._validate_development_scope(
+            failure or {}, affected_files, profile
+        )
         if paths is None:
             return False, None, binding or "Development evidence is unavailable."
         clean_summary = self.redact_text(summary).strip()
@@ -1211,6 +1217,9 @@ class SelfImprovementEngine:
                 "file_findings": {path: self.redact_text(findings[path]) for path in paths},
             },
         }
+
+        if profile != "python-v1":
+            scope_record["profile"] = profile
 
         def _prepare() -> tuple[int | None, str | None]:
             now = self._utc_now()
