@@ -292,6 +292,7 @@ def _make_legacy_install(rehearsal, monkeypatch):
         or "development-controller" in str(path)
         or path.name
         in {
+            "supervised_development_reconciliation.py",
             "supervised_development_grants.py",
             "supervised_development_profiles.py",
             "supervised_development_offers.py",
@@ -1151,8 +1152,8 @@ def test_worker_environment_is_reviewed_payload_not_root_interpreter_or_auto_pro
             assert b"ExecStart=/opt/" not in contents
     assert len(installer.current_payload_paths()) == 35
     assert (
-        len(files) == 48
-    )  # Seven protected modules and one disabled timer added; historical inventory remains frozen.
+        len(files) == 49
+    )  # Eight protected modules and one disabled timer added; historical inventories remain frozen.
 
 
 def test_upgrade_rejects_missing_real_legacy_path(rehearsal, monkeypatch):
@@ -1796,7 +1797,12 @@ def _bind_pr145_fixture_to_production_identity(paths, guardian, expected=install
     installed = {}
     production = {}
 
-    for destination, fixed_source in installer.timed_review_payload_paths().items():
+    layout = (
+        installer.alpha52_payload_paths()
+        if expected == installer.ALPHA52_BUNDLE
+        else installer.timed_review_payload_paths()
+    )
+    for destination, fixed_source in layout.items():
         assert destination.is_file()
         assert not destination.is_symlink()
         value = (
@@ -1806,7 +1812,7 @@ def _bind_pr145_fixture_to_production_identity(paths, guardian, expected=install
         installed[destination] = value
         production[fixed_source] = value
 
-    assert len(installed) == 40
+    assert len(installed) == (48 if expected == installer.ALPHA52_BUNDLE else 40)
     assert installer.fingerprint(installed) == record["bundle"]
     assert installer.fingerprint(production) == expected
 
@@ -1874,13 +1880,18 @@ def test_manual_review_predecessor_exact_pin():
         ("6fee1929bf41f0741fa2445c0ca650247a535057", installer.ACCOUNTED_REJECTION_BUNDLE),
         ("b1769748dec0b86c4247b2d71287c76cdd2f02c7", installer.SYSTEMD_ACL_BUNDLE),
         ("ab84c54f0eb1eebe20250c340124254bfa7515c2", installer.ALPHA51_BUNDLE),
+        ("ff352ca4410fe43edcb66568d00f92af1dfe9d6d", installer.ALPHA52_BUNDLE),
     ],
 )
 def test_manual_review_bundle_upgrade_preserves_pending_task_bytes(
     rehearsal, monkeypatch, commit, expected
 ):
     files, policy, guardian, commands, _original, paths = rehearsal
-    old = _pr145_frozen_payload(commit=commit)
+    old = (
+        _alpha52_frozen_payload()
+        if expected == installer.ALPHA52_BUNDLE
+        else _pr145_frozen_payload(commit=commit)
+    )
     # Fixture paths differ from production paths. The binding helper
     # independently reconstructs and verifies the production fingerprint.
     installer.install(old, policy)
@@ -1910,3 +1921,46 @@ def test_manual_review_bundle_upgrade_preserves_pending_task_bytes(
     assert database.read_bytes() == before
     assert guardian.state() == old_state
     assert guardian.status()["trusted"] is True
+
+
+def _alpha52_frozen_payload():
+    commit = "ff352ca4410fe43edcb66568d00f92af1dfe9d6d"
+    result = _pr145_frozen_payload(commit)
+    for path in set(installer.alpha52_payload_paths()) - set(result):
+        source = ("systemd/autonomy/" if path.parent == installer.UNITS else "tools/") + path.name
+        result[path] = (
+            subprocess.check_output(
+                ["git", "-C", str(installer.ROOT), "show", f"{commit}:{source}"]
+            ),
+            0o644,
+        )
+    assert len(result) == 48
+    return result
+
+
+def test_alpha52_predecessor_pin_is_frozen_and_new_module_is_separate():
+    assert (
+        installer.ALPHA52_BUNDLE
+        == "59b5f3a6e07387a3335e4ae967f3c078dbb7330a48f8ddf7900e2b5c86347f88"
+    )
+    assert installer.fingerprint(_alpha52_frozen_payload()) == installer.ALPHA52_BUNDLE
+    assert installer.fingerprint(installer.payload()) == installer.UPGRADE_BUNDLE
+    assert installer.UPGRADE_BUNDLE != installer.ALPHA52_BUNDLE
+    assert (
+        installer.LIB / "tools/supervised_development_reconciliation.py"
+        not in installer.alpha52_payload_paths()
+    )
+
+
+def test_alpha52_self_consistent_modified_source_manifest_is_rejected(rehearsal):
+    files, policy, guardian, _, _, paths = rehearsal
+    installer.install(_alpha52_frozen_payload(), policy)
+    _bind_pr145_fixture_to_production_identity(paths, guardian, installer.ALPHA52_BUNDLE)
+    target = paths["LIB"] / "tools/supervised_development_improvement_service.py"
+    target.write_bytes(target.read_bytes() + b"# changed predecessor\n")
+    marker = paths["BASE"] / "installed.json"
+    record = json.loads(marker.read_bytes())
+    record["files"][str(target)] = hashlib.sha256(target.read_bytes()).hexdigest()
+    marker.write_bytes(canonical(record))
+    with pytest.raises(Denied, match="upgrade_source_bundle_not_reviewed"):
+        installer._verified_current_install(files)

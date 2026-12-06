@@ -37,6 +37,7 @@ MODULES = (
     "autonomy_broker_snapshot",
     "autonomy_broker_store",
     "autonomy_guardian",
+    "supervised_development_reconciliation",
     "supervised_development_grants",
     "supervised_development_profiles",
     "supervised_development_offers",
@@ -103,8 +104,9 @@ ACCOUNTED_REJECTION_BUNDLE = "208f23ef55f45a8e470bafbc68ea963fafa8e00123852ba8d8
 SYSTEMD_ACL_BUNDLE = "c86fac57eff7a5de08996633498134cf7330d73e57cee89cc3c92b9d99347f95"
 # Preserve the exact Alpha51 source identity; new payload pins never redefine it.
 ALPHA51_BUNDLE = "84b2bd7c00e5d1211eec9a00db5963adca0cb2c220e59ea260c0ec5567c71de2"
-# Reviewed 48-file bounded-adapter payload; capability and timer remain disabled.
-UPGRADE_BUNDLE = "59b5f3a6e07387a3335e4ae967f3c078dbb7330a48f8ddf7900e2b5c86347f88"
+# Frozen Alpha52 source identity, before historical reconciliation support.
+ALPHA52_BUNDLE = "59b5f3a6e07387a3335e4ae967f3c078dbb7330a48f8ddf7900e2b5c86347f88"
+UPGRADE_BUNDLE = "5045002d7da2d570040fef34acd38ce5df839d797d60b09f0cbb2c28754ba027"
 # Exact previously deployed timed-review product; preserve earlier source pins.
 TIMED_REVIEW_BUNDLE = "973dd051e3cc9aab4ac4ec9293b397e33a5180abaf535578454299d51299af41"
 
@@ -176,6 +178,25 @@ def timed_review_payload_paths() -> dict[Path, Path]:
         "jarvis-development-integration.socket",
     ):
         result[UNITS / name] = fixed_units / name
+    return result
+
+
+def alpha52_payload_paths() -> dict[Path, Path]:
+    """Frozen 48-file source inventory; never derive it from new payload additions."""
+    result = timed_review_payload_paths()
+    fixed_lib = Path("/usr/local/libexec/jarvis-autonomy-broker")
+    for name in (
+        "supervised_development_grants",
+        "supervised_development_profiles",
+        "supervised_development_offers",
+        "supervised_development_grant_runtime",
+        "supervised_development_improvement_service",
+        "supervised_development_mobile",
+        "verify_product_baseline",
+    ):
+        result[LIB / "tools" / (name + ".py")] = fixed_lib / "tools" / (name + ".py")
+    name = "jarvis-autonomy-broker-development-controller.timer"
+    result[UNITS / name] = Path("/etc/systemd/system") / name
     return result
 
 
@@ -462,11 +483,14 @@ def _verified_current_install(files: dict) -> dict:
         ACCOUNTED_REJECTION_BUNDLE,
         SYSTEMD_ACL_BUNDLE,
         ALPHA51_BUNDLE,
+        ALPHA52_BUNDLE,
     ):
         raise Denied("upgrade_source_bundle_not_reviewed")
     recorded = previous.get("files")
     source_paths = (
-        timed_review_payload_paths()
+        alpha52_payload_paths()
+        if source_bundle == ALPHA52_BUNDLE
+        else timed_review_payload_paths()
         if source_bundle
         in (
             TIMED_REVIEW_BUNDLE,
@@ -478,6 +502,7 @@ def _verified_current_install(files: dict) -> dict:
             ACCOUNTED_REJECTION_BUNDLE,
             SYSTEMD_ACL_BUNDLE,
             ALPHA51_BUNDLE,
+            ALPHA52_BUNDLE,
         )
         else current_payload_paths()
     )
@@ -657,6 +682,7 @@ def upgrade(files: dict, policy: dict) -> None:
         ACCOUNTED_REJECTION_BUNDLE,
         SYSTEMD_ACL_BUNDLE,
         ALPHA51_BUNDLE,
+        ALPHA52_BUNDLE,
     ):
         previous = _verified_current_install(files)
         if source_bundle in (
@@ -669,6 +695,7 @@ def upgrade(files: dict, policy: dict) -> None:
             ACCOUNTED_REJECTION_BUNDLE,
             SYSTEMD_ACL_BUNDLE,
             ALPHA51_BUNDLE,
+            ALPHA52_BUNDLE,
         ):
             _require_timed_integration_quiescent()
         managed_sockets = SOCKETS
