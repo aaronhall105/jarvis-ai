@@ -62,7 +62,22 @@ class VerificationRejected(LifecycleError):
 
     def __init__(self, check: str, returncode: int):
         if (
-            check not in {"pytest", "ruff", "ruff_format", "bandit", "compile"}
+            check
+            not in {
+                "pytest",
+                "ruff",
+                "ruff_format",
+                "bandit",
+                "compile",
+                "phone_tests",
+                "watch_tests",
+                "protocol_tests",
+                "phone_lint",
+                "watch_lint",
+                "unsigned_phone_build",
+                "unsigned_watch_build",
+                "product_baseline",
+            }
             or type(returncode) is not int
         ):
             raise LifecycleError("verification_rejection_invalid")
@@ -101,7 +116,12 @@ def approval_current(version: Any, expires_at: Any, *, now: int | None = None) -
     if manual_review_deadline(version, expires_at):
         return True
     cutoff = _now() if now is None else now
-    return type(version) is int and version == 1 and type(expires_at) is int and expires_at > cutoff
+    return (
+        type(version) is int
+        and version in {1, 3}
+        and type(expires_at) is int
+        and expires_at > cutoff
+    )
 
 
 class SupervisedDevelopmentController:
@@ -312,6 +332,64 @@ class SupervisedDevelopmentController:
                 self.db.execute("ROLLBACK")
             raise
 
+    def create_grant_task(self, body: dict[str, Any], goal: str) -> str:
+        """Project a real parent grant; this row is never execution authority.
+
+        Admission rederives every field from the broker's protected signed record.
+        No legacy owner signature or activation approval is manufactured here.
+        """
+        from tools.supervised_development_grants import digest, validate_parameters
+        from tools.supervised_development_profiles import profile_paths
+
+        if (
+            not _is_uuid(body.get("task_id"))
+            or not _is_uuid(body.get("request_id"))
+            or not profile_paths(body.get("profile"), body.get("allowed_paths"))
+        ):
+            raise LifecycleError("grant_task_invalid")
+        parameters = {
+            "base_sha": body["source_sha"],
+            "allowed_paths": sorted(body["allowed_paths"]),
+            "provider": body["provider"],
+            "model": body["model"],
+            "max_calls": body["max_calls"],
+            "max_cost_usd": body["max_cost_microusd"] / 1_000_000,
+            "deadline_seconds": body["deadline_seconds"],
+            "profile": body["profile"],
+            "grant_sha256": digest(body),
+            "max_input_tokens": body["max_input_tokens"],
+            "max_output_tokens": body["max_output_tokens"],
+            "goal": goal,
+        }
+        validate_parameters(body, parameters)
+        approval = {
+            "approval_version": 3,
+            "request_ref": body["request_id"],
+            "grant": body,
+            "parameters_sha256": digest(parameters),
+            "expires_at": body["expires_at"],
+        }
+        encoded, signed = _json(parameters), _json(approval)
+        self.db.execute("BEGIN IMMEDIATE")
+        try:
+            prior = self.db.execute(
+                "SELECT parameters,approval,state FROM tasks WHERE id=?", (body["task_id"],)
+            ).fetchone()
+            if prior is not None:
+                if tuple(prior) != (encoded, signed, APPROVAL_REQUESTED):
+                    raise LifecycleError("grant_task_replay_conflict")
+            else:
+                self.db.execute(
+                    "INSERT INTO tasks(id,state,parameters,approval,created_at,updated_at) VALUES(?,?,?,?,?,?)",
+                    (body["task_id"], APPROVAL_REQUESTED, encoded, signed, _now(), _now()),
+                )
+            self.db.execute("COMMIT")
+        except BaseException:
+            if self.db.in_transaction:
+                self.db.execute("ROLLBACK")
+            raise
+        return body["task_id"]
+
     def pending_owner_task(self) -> dict[str, Any] | None:
         """Return the one valid timed-v1 or manual-v2 owner approval envelope.
 
@@ -326,6 +404,8 @@ class SupervisedDevelopmentController:
             return None
         task = json.loads(row["parameters"])
         approval = json.loads(row["approval"] or "{}")
+        if approval.get("approval_version") == 3:
+            return None  # Already signed grant; never fabricate a legacy approval form.
         expires = approval.get("expires_at")
         if (
             approval.get("task_id") != row["id"]
@@ -435,6 +515,10 @@ class SupervisedDevelopmentController:
             "max_cost_usd": parameters["max_cost_usd"],
             "deadline_seconds": parameters["deadline_seconds"],
         }
+        if approval.get("approval_version") == 3:
+            from tools.supervised_development_grants import admission_request
+
+            request = admission_request(approval["grant"], parameters)
         if current_base_sha != request["source_sha"]:
             raise LifecycleError("source_drift_before_admission")
         try:
@@ -478,6 +562,18 @@ class SupervisedDevelopmentController:
         if _now() - int(row["started_at"]) >= int(params["deadline_seconds"]):
             self._transition(task_id, FAILED)
             raise LifecycleError("deadline_expired")
+
+    def check_execution_lease(self, task_id: str) -> None:
+        """Revalidate the fixed broker lease before every new charged effect."""
+        row = self._task(task_id)
+        approval = json.loads(row["approval"] or "{}")
+        if approval.get("approval_version") != 3:
+            return
+        from tools.supervised_development_grants import admission_request
+
+        request = admission_request(approval["grant"], json.loads(row["parameters"]))
+        response = _request_protected_admission(request)
+        _validate_admission_response(response, request, approval_version=3)
 
     def reserve_provider_call(
         self, task_id: str, *, call_id: str, reserved_cost_usd: float = 0
@@ -733,12 +829,17 @@ def _validate_admission_response(
         "expires_at",
         "guardian_generation",
     }
-    if type(approval_version) is not int or approval_version not in {1, 2}:
+    if type(approval_version) is not int or approval_version not in {1, 2, 3}:
         raise LifecycleError("invalid_admission_version")
-    if approval_version == 2:
+    if approval_version in {2, 3}:
         required.add("approval_version")
-        if type(response.get("approval_version")) is not int or response["approval_version"] != 2:
+        if (
+            type(response.get("approval_version")) is not int
+            or response["approval_version"] != approval_version
+        ):
             raise LifecycleError("admission_approval_version_mismatch")
+    if approval_version == 3:
+        required.update({"profile", "grant_sha256", "max_input_tokens", "max_output_tokens"})
     if set(response) != required or response.get("status") != "approved":
         raise LifecycleError("invalid_admission_attestation")
     if response.get("authority") != "jarvis-autonomy-broker":

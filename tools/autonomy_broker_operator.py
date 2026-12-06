@@ -89,6 +89,7 @@ class OperatorDispatcher:
         resume,
         development_approve=None,
         development_product=None,
+        improvement_product=None,
     ):
         self.ledger = ledger
         self.relay_uid, self.autonomy_uid = relay_uid, autonomy_uid
@@ -96,11 +97,16 @@ class OperatorDispatcher:
         self.guardian, self.stop, self.resume = guardian, stop, resume
         self.development_approve = development_approve
         self.development_product = development_product
+        self.improvement_product = improvement_product
 
     def dispatch(self, raw: bytes, actor: int) -> dict[str, Any]:
         if actor != self.relay_uid or actor == self.autonomy_uid:
             raise Denied("operator_peer_denied")
         body = decode_request(raw)
+        if body.get("action") in {"implement_improvement", "improvement_status"}:
+            if self.improvement_product is None:
+                raise Denied("improvement_product_unavailable")
+            return self.improvement_product(body, actor)
         if body.get("action") in {"prepare_development", "activate_development"}:
             if self.development_product is None:
                 raise Denied("development_product_unavailable")

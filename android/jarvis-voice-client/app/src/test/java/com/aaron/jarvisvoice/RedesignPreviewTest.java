@@ -74,7 +74,7 @@ public class RedesignPreviewTest {
                     }
                     if (activity instanceof AutonomyActivity) {
                         Field state = AutonomyActivity.class.getDeclaredField("state"); state.setAccessible(true);
-                        state.set(activity, ImprovementDashboardUiTest.fixture());
+                        state.set(activity, BoundedImprovementUiTest.fixture());
                         Field request = AutonomyActivity.class.getDeclaredField("developmentRequest"); request.setAccessible(true);
                         request.set(activity, new JSONObject().put("goal", "Make my conversations easier to follow.").put("status", "needs_review"));
                         Method render = AutonomyActivity.class.getDeclaredMethod("render", String.class); render.setAccessible(true);
@@ -90,6 +90,19 @@ public class RedesignPreviewTest {
                     File directory = new File("build/reports/ui-previews"); assertTrue(directory.isDirectory() || directory.mkdirs());
                     File file = new File(directory, type.getSimpleName() + (scale > 1 ? "-large-type" : "-small-phone") + ".png");
                     try (FileOutputStream out = new FileOutputStream(file)) { assertTrue(bitmap.compress(Bitmap.CompressFormat.PNG, 100, out)); }
+                    if (activity instanceof AutonomyActivity) {
+                        android.widget.ScrollView scroll = (android.widget.ScrollView) ((android.view.ViewGroup) root).getChildAt(0);
+                        for (String section : new String[]{"Available improvements", "In progress", "Results"}) {
+                            View anchor = ImprovementFlowUiTest.find(root, section);
+                            android.graphics.Rect bounds = new android.graphics.Rect(0, 0, anchor.getWidth(), anchor.getHeight());
+                            scroll.offsetDescendantRectToMyCoords(anchor, bounds);
+                            scroll.scrollTo(0, bounds.top - 8);
+                            canvas.drawColor(android.graphics.Color.WHITE); root.draw(canvas);
+                            File sectionFile = new File(directory, "AutonomyActivity-" + section.replace(' ', '-')
+                                + (scale > 1 ? "-large-type" : "-small-phone") + ".png");
+                            try (FileOutputStream out = new FileOutputStream(sectionFile)) { assertTrue(bitmap.compress(Bitmap.CompressFormat.PNG, 100, out)); }
+                        }
+                    }
                     if (activity instanceof SettingsActivity) {
                         Field field = SettingsActivity.class.getDeclaredField("voice"); field.setAccessible(true);
                         View voice = (View) field.get(activity);

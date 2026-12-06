@@ -37,6 +37,13 @@ MODULES = (
     "autonomy_broker_snapshot",
     "autonomy_broker_store",
     "autonomy_guardian",
+    "supervised_development_grants",
+    "supervised_development_profiles",
+    "supervised_development_offers",
+    "supervised_development_grant_runtime",
+    "supervised_development_improvement_service",
+    "supervised_development_mobile",
+    "verify_product_baseline",
     "supervised_development_broker",
     "supervised_development_controller",
     "supervised_development_edits",
@@ -57,7 +64,7 @@ UNIT_NAMES = tuple(
     for suffix in (".service", ".socket")
 )
 CONTROLLER_UNIT = "jarvis-autonomy-broker-development-controller.service"
-UNIT_NAMES = UNIT_NAMES + (CONTROLLER_UNIT,)
+UNIT_NAMES = UNIT_NAMES + (CONTROLLER_UNIT, "jarvis-autonomy-broker-development-controller.timer")
 # Installed disabled. A separately provisioned non-worker identity and owner
 # integration policy/credential are required before this socket can be enabled.
 INTEGRATION_UNITS = (
@@ -94,7 +101,10 @@ SEALED_SOURCE_BUNDLE = "13c14b27b12b958bf907f866ef4d2270917e723aa8b86799f6def362
 NETLINK_VERIFIER_BUNDLE = "2909b90fed49f103e406ebcb653796903d3a2d83cce9c015fbf1be6006a4ac78"
 ACCOUNTED_REJECTION_BUNDLE = "208f23ef55f45a8e470bafbc68ea963fafa8e00123852ba8d819d932f7cda8e2"
 SYSTEMD_ACL_BUNDLE = "c86fac57eff7a5de08996633498134cf7330d73e57cee89cc3c92b9d99347f95"
-UPGRADE_BUNDLE = "84b2bd7c00e5d1211eec9a00db5963adca0cb2c220e59ea260c0ec5567c71de2"
+# Preserve the exact Alpha51 source identity; new payload pins never redefine it.
+ALPHA51_BUNDLE = "84b2bd7c00e5d1211eec9a00db5963adca0cb2c220e59ea260c0ec5567c71de2"
+# Reviewed 48-file bounded-adapter payload; capability and timer remain disabled.
+UPGRADE_BUNDLE = "374059ee16354cd46c4e5f75baf94ba2398f2f721bd942eebfa1797091d8b02b"
 # Exact previously deployed timed-review product; preserve earlier source pins.
 TIMED_REVIEW_BUNDLE = "973dd051e3cc9aab4ac4ec9293b397e33a5180abaf535578454299d51299af41"
 
@@ -451,6 +461,7 @@ def _verified_current_install(files: dict) -> dict:
         NETLINK_VERIFIER_BUNDLE,
         ACCOUNTED_REJECTION_BUNDLE,
         SYSTEMD_ACL_BUNDLE,
+        ALPHA51_BUNDLE,
     ):
         raise Denied("upgrade_source_bundle_not_reviewed")
     recorded = previous.get("files")
@@ -466,6 +477,7 @@ def _verified_current_install(files: dict) -> dict:
             NETLINK_VERIFIER_BUNDLE,
             ACCOUNTED_REJECTION_BUNDLE,
             SYSTEMD_ACL_BUNDLE,
+            ALPHA51_BUNDLE,
         )
         else current_payload_paths()
     )
@@ -644,6 +656,7 @@ def upgrade(files: dict, policy: dict) -> None:
         NETLINK_VERIFIER_BUNDLE,
         ACCOUNTED_REJECTION_BUNDLE,
         SYSTEMD_ACL_BUNDLE,
+        ALPHA51_BUNDLE,
     ):
         previous = _verified_current_install(files)
         if source_bundle in (
@@ -655,6 +668,7 @@ def upgrade(files: dict, policy: dict) -> None:
             NETLINK_VERIFIER_BUNDLE,
             ACCOUNTED_REJECTION_BUNDLE,
             SYSTEMD_ACL_BUNDLE,
+            ALPHA51_BUNDLE,
         ):
             _require_timed_integration_quiescent()
         managed_sockets = SOCKETS

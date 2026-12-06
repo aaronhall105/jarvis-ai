@@ -444,6 +444,8 @@ def serve(role: str, policy: dict) -> None:
         from tools.supervised_development_product import admission_activation_fence
 
         ledger = Ledger(BASE / role / "operations.sqlite3")
+        from tools.supervised_development_improvement_service import admission
+
         admission_broker = DevelopmentAdmissionBroker(
             ledger,
             relay_uid=0,
@@ -454,6 +456,11 @@ def serve(role: str, policy: dict) -> None:
             },
             guardian=guardian_status,
             activation_guard=admission_activation_fence,
+            bounded_admission=(
+                lambda request, actor: admission(request, actor, policy, guardian_status)
+            )
+            if "bounded_improvements" in policy
+            else None,
         )
         try:
             while True:
@@ -510,6 +517,11 @@ def serve(role: str, policy: dict) -> None:
             },
             controller,
         )
+        improvements = None
+        if "bounded_improvements" in policy:
+            from tools.supervised_development_improvement_service import ProtectedImprovementService
+
+            improvements = ProtectedImprovementService(ledger, policy, controller)
         operator = OperatorDispatcher(
             ledger,
             relay_uid=policy["operator_uid"],
@@ -529,12 +541,17 @@ def serve(role: str, policy: dict) -> None:
             ),
             development_approve=forward_development_approval,
             development_product=product.dispatch,
+            improvement_product=improvements.product.dispatch if improvements else None,
         )
 
         def dispatch(raw, actor):
             if actor == 0 and raw == canonical({"emergency_stop": True}):
                 controller.stop(0)
                 return {"state": "STOPPED"}
+            if improvements is not None:
+                body = decode_request(raw)
+                if body.get("action") == "bounded_coordinator":
+                    return improvements.root_dispatch(body, actor)
             return operator.dispatch(raw, actor)
 
     try:

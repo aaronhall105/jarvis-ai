@@ -238,7 +238,7 @@ async def test_scheduler_reviews_source_even_when_health_is_unavailable(
     assert g.discovery.snapshot()["items"]
 
 
-def test_authenticated_backlog_read_is_paginated_and_has_no_execution_route(tmp_path, source):
+def test_authenticated_backlog_read_is_paginated_and_cannot_authorize_execution(tmp_path, source):
     active = []
 
     @asynccontextmanager
@@ -260,7 +260,14 @@ def test_authenticated_backlog_read_is_paginated_and_has_no_execution_route(tmp_
         assert (
             client.get("/api/autonomy/improvements?limit=101", headers=headers).status_code == 422
         )
-        assert client.post("/api/autonomy/improvements/approve", headers=headers).status_code == 404
+        assert client.post("/api/autonomy/improvements/approve", headers=headers).status_code == 400
+        assert (
+            client.post(
+                "/api/autonomy/improvements/approve", json={"approved": True}, headers=headers
+            ).status_code
+            == 403
+        )
+        assert client.post("/api/autonomy/improvements/approve", json={}).status_code == 401
 
 
 def test_all_component_paths_and_labels_are_explicit():

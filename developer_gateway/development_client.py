@@ -25,6 +25,27 @@ MAX_REQUEST = 65_536
 MAX_RESPONSE = 1_048_576
 COMMON = {"version", "action", "key_id", "request_id", "expires_at", "signature"}
 FIELDS = {
+    "implement_improvement": COMMON
+    | {
+        "task_id",
+        "improvement_id",
+        "revision",
+        "offer_sha256",
+        "source_sha",
+        "allowed_paths",
+        "profile",
+        "provider",
+        "model",
+        "max_calls",
+        "max_input_tokens",
+        "max_output_tokens",
+        "max_cost_microusd",
+        "deadline_seconds",
+        "policy_sha256",
+        "revocation_epoch",
+        "operations",
+        "destination",
+    },
     "prepare_development": COMMON
     | {
         "candidate_id",
@@ -301,6 +322,26 @@ def relay(action: str, body: dict[str, Any]) -> dict[str, Any]:
         if not isinstance(operator_result, dict):
             raise ValueError("operator_receipt_invalid")
         result = operator_result
+        if action == "implement_improvement":
+            if (
+                set(result) != {"grant_id", "state"}
+                or result["grant_id"] != body["request_id"]
+                or result["state"]
+                not in {
+                    "queued",
+                    "preparing",
+                    "running",
+                    "verifying",
+                    "ready_for_release",
+                    "failed",
+                    "blocked",
+                    "revoked",
+                    "expired",
+                    "reconciliation_required",
+                }
+            ):
+                raise ValueError("improvement_receipt_invalid")
+            return {"ok": True, "category": "accepted", **result}
         expected = "preparation_requested" if action == "prepare_development" else "active"
         if (
             result.get("status") != expected
@@ -322,3 +363,40 @@ def relay(action: str, body: dict[str, Any]) -> dict[str, Any]:
         # A timeout may follow a committed effect. Surface uncertainty; neither
         # the gateway nor Android may turn this into an automatic resend.
         return {"ok": False, "category": "outcome_unconfirmed"}
+
+
+def improvement_status(limit: int = 5, offset: int = 0) -> dict[str, Any]:
+    if (
+        type(limit) is not int
+        or not 1 <= limit <= 50
+        or type(offset) is not int
+        or not 0 <= offset <= 100000
+    ):
+        raise ValueError("improvement_page_invalid")
+    try:
+        response = _exchange(
+            OPERATOR_SOCKET,
+            {"version": 1, "action": "improvement_status", "limit": limit, "offset": offset},
+        )
+        result = response.get("result")
+        if (
+            response.get("ok") is not True
+            or not isinstance(result, dict)
+            or set(result) != {"version", "protocol", "offers", "work"}
+            or result["version"] != 1
+            or result["protocol"] != "bounded-improvement-v1"
+            or not isinstance(result["offers"], list)
+            or len(result["offers"]) > limit
+            or not isinstance(result["work"], list)
+            or len(result["work"]) > limit
+        ):
+            raise ValueError("improvement_status_schema")
+        return result
+    except (OSError, ValueError, KeyError, TypeError, RecursionError):
+        return {
+            "version": 1,
+            "protocol": None,
+            "offers": [],
+            "work": [],
+            "reason": "protected_improvements_unavailable",
+        }

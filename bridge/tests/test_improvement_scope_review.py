@@ -283,3 +283,55 @@ async def test_reevaluation_cannot_replace_nonqueued_candidate(case, state):
         assert [tuple(row) for row in db.execute("SELECT * FROM improvement_candidates")] == [
             before
         ]
+
+
+@pytest.mark.asyncio
+async def test_reviewed_mobile_profile_does_not_broaden_legacy_queue(case):
+    from tools.supervised_development_runtime import BoundedCandidateSource
+
+    engine, root = case
+    path = "android/jarvis-voice-client/wear/src/main/res/values/strings.xml"
+    target = root / path
+    target.parent.mkdir(parents=True)
+    target.write_text('<resources><string name="title">Example</string></resources>')
+    git(root, "add", ".")
+    git(
+        root,
+        "-c",
+        "user.name=Test",
+        "-c",
+        "user.email=test@example.invalid",
+        "commit",
+        "-qm",
+        "mobile fixture",
+    )
+    evidence = review(engine, root)
+    evidence["file_findings"] = {
+        path: "The fixture label reproduces the recorded presentation issue."
+    }
+    evidence["reproduction"] = "Disposable presentation fixture verifies the recorded label issue."
+    rejected = await engine.prepare_evidenced_improvement(
+        failure_id=1,
+        affected_files=[path],
+        summary="Correct reviewed presentation label",
+        actor="fixture-reviewer",
+        review=evidence,
+    )
+    assert rejected[0] is False
+    accepted = await engine.prepare_evidenced_improvement(
+        failure_id=1,
+        affected_files=[path],
+        summary="Correct reviewed presentation label",
+        actor="fixture-reviewer",
+        review=evidence,
+        profile="watch-presentation-v1",
+    )
+    assert accepted[0] is True
+    legacy = GovernorCandidateSource(engine.database_path, root)
+    bounded = BoundedCandidateSource(engine.database_path, root)
+    try:
+        assert legacy.next() is None
+        assert bounded.next()["evidence"]["profile"] == "watch-presentation-v1"
+    finally:
+        legacy.close()
+        bounded.close()

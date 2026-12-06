@@ -8,6 +8,15 @@ from developer_gateway.api_backend import OpenAIResponsesDeveloperBackend
 
 @pytest.fixture(autouse=True)
 def isolated_developer_runtime(tmp_path, monkeypatch):
+    from developer_gateway import development_client
+
+    # Tests exercising older status views must never contact the live operator
+    # socket for the newly added read model. Contract tests override this fixture.
+    monkeypatch.setattr(
+        development_client,
+        "improvement_status",
+        lambda *_args, **_kw: {"version": 1, "protocol": None, "offers": [], "work": []},
+    )
     monkeypatch.setenv("JARVIS_DEVELOPER_STATE_DIR", str(tmp_path / "runtime"))
     monkeypatch.setenv("JARVIS_DEVELOPER_API_KEY_FILE", str(tmp_path / "missing-key"))
 

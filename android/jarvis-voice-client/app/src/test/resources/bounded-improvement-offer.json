@@ -1,0 +1,46 @@
+{
+  "id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "revision": 1,
+  "state": "available",
+  "detail": {
+    "title": "Improve answers",
+    "benefit": "More accurate answers.",
+    "goal": "Correct the reviewed answer behavior.",
+    "acceptance": [
+      "The answer regression passes."
+    ]
+  },
+  "request": {
+    "version": 1,
+    "action": "implement_improvement",
+    "request_id": "95088647-53c3-45de-9590-f38754834469",
+    "task_id": "c5631630-4fc1-4d83-9c28-51c1a0a58f65",
+    "improvement_id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "revision": 1,
+    "offer_sha256": "032fc505ca91c785154a1432bd21adad1f38a57e8f1387ad0ac7943a7b5436f2",
+    "source_sha": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+    "allowed_paths": [
+      "bridge/app/research_engine.py"
+    ],
+    "profile": "python-v1",
+    "provider": "openai",
+    "model": "fixture-model",
+    "max_calls": 1,
+    "max_input_tokens": 1000,
+    "max_output_tokens": 1000,
+    "max_cost_microusd": 200000,
+    "deadline_seconds": 120,
+    "policy_sha256": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+    "revocation_epoch": "3c06b02b-ed01-4b26-8a0e-b7bbeb4473fa",
+    "expires_at": 2000,
+    "operations": [
+      "prepare",
+      "code",
+      "test",
+      "independent_verify",
+      "prepare_result"
+    ],
+    "destination": "protected_local_result"
+  },
+  "expected_canonical": "{\"action\":\"implement_improvement\",\"allowed_paths\":[\"bridge/app/research_engine.py\"],\"deadline_seconds\":120,\"destination\":\"protected_local_result\",\"expires_at\":2000,\"improvement_id\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"max_calls\":1,\"max_cost_microusd\":200000,\"max_input_tokens\":1000,\"max_output_tokens\":1000,\"model\":\"fixture-model\",\"offer_sha256\":\"032fc505ca91c785154a1432bd21adad1f38a57e8f1387ad0ac7943a7b5436f2\",\"operations\":[\"prepare\",\"code\",\"test\",\"independent_verify\",\"prepare_result\"],\"policy_sha256\":\"cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc\",\"profile\":\"python-v1\",\"provider\":\"openai\",\"request_id\":\"95088647-53c3-45de-9590-f38754834469\",\"revision\":1,\"revocation_epoch\":\"3c06b02b-ed01-4b26-8a0e-b7bbeb4473fa\",\"source_sha\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"task_id\":\"c5631630-4fc1-4d83-9c28-51c1a0a58f65\",\"version\":1}"
+}

@@ -28,6 +28,7 @@ from typing import Any, Callable
 from tools.autonomy_broker_host import CANONICAL, SAFE_ENV
 from tools.autonomy_broker_runtime import emergency_stop, guardian_status, installed_policy
 from tools.autonomy_guardian import identity as worker_identity
+from tools.supervised_development_profiles import profile_paths
 from tools.supervised_development_controller import (
     APPROVAL_REQUESTED,
     CONTROLLER_DATABASE,
@@ -168,7 +169,11 @@ def _execution_readiness(
     for path in task.allowed_paths:
         source = execution_source / path
         if (
-            not editable_path(path)
+            not (
+                profile_paths(task.profile, list(task.allowed_paths))
+                if getattr(task, "approval_version", 1) == 3
+                else editable_path(path)
+            )
             or source.is_symlink()
             or not source.resolve().is_relative_to(execution_source.resolve())
         ):
@@ -182,7 +187,13 @@ def _execution_readiness(
         )
     worker._prompt(task, files)
     worker_python = verify_worker_environment()
+    mobile_digest = ""
+    if getattr(task, "approval_version", 1) == 3 and task.profile != "python-v1":
+        from tools.supervised_development_mobile import SealedMobileVerifier
+
+        mobile_digest = SealedMobileVerifier().preflight(task.source_sha, task.deadline_seconds)
     return {
+        **({"mobile_environment_sha256": mobile_digest} if mobile_digest else {}),
         "configuration_sha256": hashlib.sha256(
             json.dumps(configuration, sort_keys=True, separators=(",", ":")).encode()
         ).hexdigest(),
@@ -553,13 +564,33 @@ class GovernorCandidateSource:
         return None
 
 
+class BoundedCandidateSource(GovernorCandidateSource):
+    """Explicit new profiles; legacy candidate selection remains unchanged."""
+
+    @staticmethod
+    def _is_scope_eligible(summary: str, evidence: object) -> bool:
+        if not isinstance(evidence, dict):
+            return False
+        profile = evidence.get("profile", "python-v1")
+        if profile == "python-v1":
+            return GovernorCandidateSource._is_scope_eligible(summary, evidence)
+        return (
+            evidence.get("scope") == "application"
+            and len(summary.strip()) >= 3
+            and profile_paths(profile, evidence.get("affected_files"))
+        )
+
+
 class RuntimeReview:
     def review(self, task: GovernorTask, evidence: dict[str, Any]) -> dict[str, Any]:
         workspace = evidence.get("worktree")
         if not isinstance(workspace, str):
             raise LifecycleError("review_workspace_missing")
         return TrustedReviewRunner(
-            Path(workspace), base_sha=task.source_sha, allowed_paths=task.allowed_paths
+            Path(workspace),
+            base_sha=task.source_sha,
+            allowed_paths=task.allowed_paths,
+            profile=task.profile if getattr(task, "approval_version", 1) == 3 else "python-v1",
         ).review(task, evidence)
 
 
@@ -580,7 +611,7 @@ class SupervisedDevelopmentRuntime:
 
     def __init__(
         self,
-        source: GovernorCandidateSource,
+        source: GovernorCandidateSource | None,
         controller: SupervisedDevelopmentController,
         *,
         source_root: Path = CANONICAL,
@@ -615,12 +646,16 @@ class SupervisedDevelopmentRuntime:
                 claimed.add(candidate_id)
         return claimed
 
-    def _existing_task(self) -> tuple[str, GovernorTask] | None:
+    def _existing_task(self, task_id: str | None = None) -> tuple[str, GovernorTask] | None:
         row = self.controller.db.execute(
             "SELECT id,state,parameters,approval FROM tasks "
             "WHERE state IN (?,?,?,?) ORDER BY created_at,id LIMIT 1",
             (APPROVAL_REQUESTED, RUNNING, REVIEW_PENDING, RECONCILIATION_REQUIRED),
         ).fetchone()
+        if task_id is not None:
+            row = self.controller.db.execute(
+                "SELECT id,state,parameters,approval FROM tasks WHERE id=?", (task_id,)
+            ).fetchone()
         if row is None:
             return None
         params = json.loads(row["parameters"])
@@ -640,6 +675,10 @@ class SupervisedDevelopmentRuntime:
             guardian_generation=approval.get("guardian_generation", ""),
             expires_at=approval.get("expires_at", 0),
             approval_version=approval.get("approval_version", 1),
+            profile=params.get("profile", "python-v1"),
+            grant_sha256=params.get("grant_sha256", ""),
+            max_input_tokens=params.get("max_input_tokens", 0),
+            max_output_tokens=params.get("max_output_tokens", 0),
         )
 
     def _run_worker_subprocess(self, task_id: str, task: GovernorTask) -> dict[str, Any]:
@@ -794,6 +833,11 @@ class SupervisedDevelopmentRuntime:
     def _verify_execution_readiness(self, task_id: str, task: GovernorTask) -> None:
         from tools.supervised_development_product import require_readiness
 
+        if getattr(task, "approval_version", 1) == 3:
+            # Original signature and exact terms are rechecked by admission; this
+            # independent local preflight may deny but cannot create authority.
+            _execution_readiness(task, self.source_root, self.worktree_root)
+            return
         proof = require_readiness(self.controller, task_id)
         if any(
             proof.get(key) != value
@@ -813,7 +857,15 @@ class SupervisedDevelopmentRuntime:
                 or status.get("trusted") is not True
                 or not isinstance(generation, str)
                 or str(uuid.UUID(generation)) != generation
-                or task.guardian_generation not in (generation, status.get("previous_generation"))
+                or (
+                    getattr(task, "approval_version", 1) != 3
+                    and task.guardian_generation
+                    not in (generation, status.get("previous_generation"))
+                )
+                or (
+                    getattr(task, "approval_version", 1) == 3
+                    and status.get("task_lease", {}).get("grant_sha256") != task.grant_sha256
+                )
             ):
                 raise ValueError("inactive or unrelated Guardian cycle")
             return generation
@@ -839,6 +891,8 @@ class SupervisedDevelopmentRuntime:
             existing = self._existing_task()
             if existing is None:
                 candidate: dict[str, Any] | None
+                if self.source is None:
+                    raise LifecycleError("governor_source_unavailable")
                 if require_preparation and preparation is None:
                     return {"status": "owner_preparation_required"}
                 if preparation is not None:
@@ -1026,7 +1080,12 @@ def worker_main(task_id: str) -> int:
     print("JARVIS_DEV_WORKER_STAGE=startup_verified", file=sys.stderr, flush=True)
     controller = SupervisedDevelopmentController(CONTROLLER_DATABASE, database_mode=0o660)
     print("JARVIS_DEV_WORKER_STAGE=controller_open", file=sys.stderr, flush=True)
-    source = GovernorCandidateSource(GOVERNOR_DATABASE)
+    stored = controller.snapshot(task_id)
+    source = (
+        None
+        if (stored.get("approval") or {}).get("approval_version") == 3
+        else GovernorCandidateSource(GOVERNOR_DATABASE)
+    )
     print("JARVIS_DEV_WORKER_STAGE=source_open", file=sys.stderr, flush=True)
     try:
         runtime = SupervisedDevelopmentRuntime(
@@ -1035,7 +1094,7 @@ def worker_main(task_id: str) -> int:
             source_root=CANONICAL,
             worktree_root=WORKTREE_ROOT,
         )
-        existing = runtime._existing_task()
+        existing = runtime._existing_task(task_id)
         if existing is None or existing[0] != task_id:
             raise LifecycleError("development_task_missing")
         task = existing[1]
@@ -1070,7 +1129,8 @@ def worker_main(task_id: str) -> int:
         return 1
     finally:
         controller.close()
-        source.close()
+        if source is not None:
+            source.close()
 
 
 def initialize_controller_database(policy: dict[str, Any]) -> None:
@@ -1102,7 +1162,10 @@ def initialize_controller_database(policy: dict[str, Any]) -> None:
 
 
 def _main() -> int:
-    source = GovernorCandidateSource(source_root=CANONICAL)
+    policy = installed_policy()
+    source = (
+        None if "bounded_improvements" in policy else GovernorCandidateSource(source_root=CANONICAL)
+    )
     controller = SupervisedDevelopmentController(CONTROLLER_DATABASE, database_mode=0o660)
 
     def _shutdown(_signum: int, _frame: Any) -> None:
@@ -1111,6 +1174,13 @@ def _main() -> int:
     signal.signal(signal.SIGTERM, _shutdown)
     signal.signal(signal.SIGINT, _shutdown)
     try:
+        policy = installed_policy()
+        if "bounded_improvements" in policy:
+            from tools.supervised_development_improvement_service import run_bounded
+
+            result = run_bounded(SupervisedDevelopmentRuntime(source, controller), policy)
+            print(json.dumps({"status": result.get("state", "unknown")}))
+            return 0
         from tools.supervised_development_product import (
             OPERATOR_DATABASE,
             queued_preparation,
@@ -1149,7 +1219,8 @@ def _main() -> int:
         return 0
     finally:
         controller.close()
-        source.close()
+        if source is not None:
+            source.close()
 
 
 def main() -> int:

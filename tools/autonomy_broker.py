@@ -488,7 +488,10 @@ class Broker:
 
         def fence():
             try:
-                active_generation(self.guardian(), request.body["guardian_generation"])
+                current = self.guardian()
+                if isinstance(current, dict) and current.get("task_lease") is not None:
+                    raise Denied("bounded_lease_excludes_generic_work")
+                active_generation(current, request.body["guardian_generation"])
             except Denied:
                 raise
             except Exception:

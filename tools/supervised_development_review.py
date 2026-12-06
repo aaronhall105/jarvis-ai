@@ -35,10 +35,14 @@ class TrustedReviewRunner:
         base_sha: str,
         allowed_paths: tuple[str, ...],
         expected_receipt_uid: int | None = None,
+        profile: str = "python-v1",
     ):
         self.workspace = Path(workspace).resolve()
         self.base_sha = base_sha
         self.allowed_paths = frozenset(allowed_paths)
+        self.profile = profile
+        from tools.supervised_development_profiles import profile_paths
+
         # The integration service supplies its fixed protected worker UID from
         # trusted policy, never an owner/task/model-supplied receipt identity.
         self.expected_receipt_uid = (
@@ -50,7 +54,11 @@ class TrustedReviewRunner:
             not self.workspace.is_dir()
             or not self.allowed_paths
             or not re.fullmatch(r"[0-9a-f]{40,64}", base_sha)
-            or any(not editable_path(path) for path in self.allowed_paths)
+            or (
+                not profile_paths(profile, list(allowed_paths))
+                if profile != "python-v1"
+                else any(not editable_path(path) for path in self.allowed_paths)
+            )
         ):
             raise LifecycleError("review_workspace_invalid")
 
@@ -157,19 +165,27 @@ class TrustedReviewRunner:
             and recorded.get("diff_sha256") == digest
             and recorded.get("changed_files") == names
         )
+        mobile = self.profile != "python-v1"
         if (
-            not (legacy or (type(version) is int and version == 2))
+            not (legacy or (type(version) is int and version == (3 if mobile else 2)))
             or receipt.get("base_sha") != self.base_sha
             or receipt.get("diff_sha256") != digest
             or receipt.get("changed_files") != names
-            or receipt.get("sandbox") != "bubblewrap-read-only-v1"
+            or receipt.get("sandbox")
+            != ("bubblewrap-mobile-read-only-v1" if mobile else "bubblewrap-read-only-v1")
+            or (mobile and receipt.get("profile") != self.profile)
         ):
             raise LifecycleError("review_execution_record_mismatch")
         checks = receipt.get("checks")
+        from tools.supervised_development_profiles import CHECKS
+
+        expected_checks = (
+            CHECKS[self.profile][:-1] if mobile else (LEGACY_CHECK_NAMES if legacy else CHECK_NAMES)
+        )
         if (
             not isinstance(checks, list)
             or [check.get("name") for check in checks if isinstance(check, dict)]
-            != list(LEGACY_CHECK_NAMES if legacy else CHECK_NAMES)
+            != list(expected_checks)
             or evidence["tests"].get("checks") != checks
         ):
             raise LifecycleError("review_execution_checks_missing")
@@ -183,16 +199,23 @@ class TrustedReviewRunner:
                 or not re.fullmatch(r"[0-9a-f]{64}", str(check.get("output_sha256", "")))
             ):
                 raise LifecycleError("review_execution_checks_invalid")
-        counts = checks[0].get("test_counts")
-        if (
-            not isinstance(counts, dict)
-            or type(counts.get("executed")) is not int
-            or counts["executed"] <= 0
-            or counts.get("failed") != 0
-            or type(counts.get("collected")) is not int
-            or counts["collected"] < counts["executed"]
-        ):
-            raise LifecycleError("review_executed_tests_unverified")
+        for test_check in checks[:3] if mobile else checks[:1]:
+            counts = test_check.get("test_counts")
+            if (
+                not isinstance(counts, dict)
+                or type(counts.get("executed")) is not int
+                or counts["executed"] <= 0
+                or counts.get("failed") != 0
+                or type(counts.get("collected")) is not int
+                or counts["collected"] < counts["executed"]
+            ):
+                raise LifecycleError("review_executed_tests_unverified")
+        if mobile:
+            environments = {check.get("environment_sha256") for check in checks}
+            if len(environments) != 1 or not re.fullmatch(
+                r"[0-9a-f]{64}", str(next(iter(environments)))
+            ):
+                raise LifecycleError("review_mobile_environment_unverified")
 
     def review(self, task: Any, evidence: dict[str, Any]) -> dict[str, Any]:
         required = {"proposal", "diff_sha256", "tests", "security", "changed_files"}

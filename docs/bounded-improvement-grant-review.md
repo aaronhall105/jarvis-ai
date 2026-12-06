@@ -1,78 +1,151 @@
-# Bounded improvement grant: protected boundary review
+# Bounded improvement implementation and boundary review
 
-This is executable protocol and journal code with adversarial tests, **not an
-enabled execution path**. No production dispatcher, Guardian, installer, worker,
-Android signing code or existing admission signature accepts this protocol yet.
-No live grant was created. The current installation and its keys are unchanged.
+The owner approved source development of PR159's protected adapters. This branch
+implements those adapters and the Android journey. It does not enable them on the
+machine, create a live grant, change production permissions, spend money, merge,
+deploy, sign, publish or install an application. The existing installation and
+keys are unchanged.
 
-## Implemented in this source change
+## One bounded implementation decision
 
-`tools/supervised_development_grants.py` verifies a new domain-separated P-256
-owner signature and atomically records a bounded authorization in the existing
-protected broker Ledger. The grant binds the improvement/revision, exact prepared
-offer digest, task identity, immutable source, paths, verification profile,
-provider/model, calls/tokens/cost/time ceilings, policy digest, expiry, revocation
-epoch and destination. The exact prepared offer must match after trusted readiness
-checks; a client or worker cannot supply the readiness adapter.
+The original `jarvis-bounded-improvement-grant-v1` P-256 domain and signed fields
+are unchanged. One real enrolled-owner signature binds the improvement revision,
+exact displayed offer, task UUID, source SHA, paths, verification profile, model,
+call/token/cost/time limits, policy hash, revocation epoch, expiry and destination.
+It authorizes preparation, coding, tests, independent verification and preparation
+of a local result. The broker rechecks the original signature at admission; it
+never manufactures a legacy preparation, activation or approval signature.
 
-The signed operations are preparation, coding, tests, independent verification
-and preparation of a protected local result. Merge, production signing, publication,
-deployment, installation, general Guardian resume and arbitrary commands are absent
-and rejected. Draft-PR delegation is also deliberately absent until its existing
-separate integration identity can validate a result-bound derived receipt.
+Android displays the benefit, acceptance criteria, file count and maximum cost.
+Technical scope remains available in details. Approve starts system phone-owner
+authentication, then uses the existing enrolled Keystore key. A missing key fails
+closed instead of generating a replacement. Per-improvement durable submission
+identities prevent a duplicate tap, lost response or restart from silently issuing
+another grant. Researching, Available improvements, In progress and Results remain
+separate, scrollable sections. Stop has a separate client queue and reads a fresh
+Guardian generation before signing the existing STOP command.
 
-The journal retains multiple grants, supports pagination, reserves integer costs
-transactionally, rejects duplicate task/revision approvals under fresh nonces, and
-returns an existing receipt on an exact retry. Revoked/expired approvals display
-their actual status. No timeout releases uncertain spend or replays an external
-effect. The initial total reservation ceiling is at most $1, never an increase in
-the protected trial budget. This source has no spend/replenishment/execution method.
+The prepared result remains subject to the existing separate result review and
+publication controls. The grant does not delegate PR publication, merge, production
+signing, deployment, OTA publication, installation or general-purpose RESUME.
 
-Legacy admission/preparation/activation signatures retain their existing meaning.
-The new verifier rejects those domains and the existing broker rejects new grants.
-No epoch is inferred from a legacy generation. A legacy Guardian therefore fails
-closed, rather than making all existing grants executable.
+## Existing systems are connected
 
-`tools/supervised_development_profiles.py` adds explicit new-protocol profiles for
-two phone presentation helpers, phone colors/styles, and Watch colors/styles/strings.
-Legacy `editable_path` remains unchanged. There is no blanket Java/XML allowance.
-Manifests, build logic, baseline pins, approval/update/key code, storage, Watch
-transport and protected screen sources are excluded. Mobile profiles require
-phone/Watch/protocol tests, both lints, unsigned builds, the product baseline and
-independent review. Merely passing the schema cannot claim a verifier is available.
+- The existing Governor discovery tables, six-hour rotating code reviews, blob
+  cache and persistent multi-finding backlog remain the research system.
+- The protected coordinator reads existing reviewed Core candidates and research
+  findings. Only a narrowly supported structural finding can become an automatic
+  offer: the exact bare exception handler is reproduced from the committed blob,
+  the source is clean, paths pass the existing Python profile, and the objective
+  and proposed new regression-test path are fixed by the trusted adapter. Source
+  prose is never copied into instructions. Unsupported findings remain hypotheses.
+- Explicitly reviewed Core presentation scopes can select the narrow phone/Watch
+  profiles; the legacy candidate queue and `editable_path` are unchanged.
+- Readiness uses the actual protected worker configuration, source snapshot,
+  token/cost bounds and sealed verification tools. GET/status cannot prepare a
+  task, reserve money, sign an approval or call a model.
+- Offers, preparation cooldowns and grants live in the existing root broker
+  journal. At most four expensive preparation attempts occur per controller
+  slice. A failed attempt has its own six-hour cooldown so later items continue.
+- Genuine approval wakes the existing controller service. A new five-minute
+  retry timer targets that same service and is packaged **disabled**. Research
+  remains on its independent observer schedule; there is no second coding engine.
 
-## Concrete owner decision before changing execution authority
+## Guardian, STOP, spending and recovery
 
-Approve implementing the protected adapters that allow **one real owner-signed
-grant to authorize one bounded task**, including task-specific Guardian activation
-and automatic preparation/testing/independent verification. Routine task completion
-would preserve unrelated queued grants; emergency STOP would revoke all outstanding
-execution rights. All existing production release gates remain separate.
+Guardian v2 carries a revocation epoch and at most one task lease. Migration
+requires explicit protected policy, trusted STOPPED state, root identity and
+confirmed process quiescence. No automatic migration or live policy edit occurs.
+Normal completion terminates/reaps the worker and preserves the epoch for unrelated
+queued grants. STOP, legacy RESUME and uncertain shutdown rotate the epoch. A
+bounded lease cannot activate generic broker work or a legacy development task.
 
-This decision is required by the owner's instruction to keep execution-authority
-changes subject to owner approval. It does not approve deployment, a live task,
-spending, merge, production signing, publication or installation. The concrete
-contract above is the proposed boundary; any material enlargement requires a new
-decision. The current draft is not safe to present as a working one-button journey.
+The existing operator socket owns journal writes. Coordinator mutations require
+kernel-verified root identity; relay and worker peers cannot claim, activate,
+complete or recover tasks. Worker admission remains on its existing separate
+socket, checks its fixed UID, reads the protected original grant and checks the
+exact current task lease. Slow readiness/source checks run outside the STOP-serving
+operator broker. The worker watchdog and per-call/result checks enforce expiry,
+STOP and revocation through the entire workflow.
 
-## Remaining work after that decision
+Reservations remain integer micro-dollars with PR159's total ceiling of $1.
+There is no silent budget reset. A task blocked while still queued has provably
+made no call: its unused reservation is released and it may retry readiness after
+five minutes under the same unexpired signature, re-reserving within the budget.
+Once a task was claimed, uncertain spend stays reserved. Interrupted work is
+marked for reconciliation and never automatically replayed. Failed or reconciled
+items do not occupy the execution slot after quiescence is proven.
 
-1. Add a reviewed Guardian epoch/task-lease migration with quiescence checks and
-   independent STOP fencing. Wire protected broker/controller admission to the
-   original grant; never fabricate legacy owner signatures.
-2. Connect discovery evidence to the existing Core candidate/scope review and
-   trusted readiness projection. Only feasible, costed offers may show Approve.
-3. Provision and verify an offline mobile verifier under a separately authorized
-   installation. Do not borrow the owner's mutable SDK, signing keys or credentials.
-   The installed sealed environment currently supports Python only.
-4. Connect Android Keystore signing, durable progress and exact result admission;
-   retain uncertain-effect reconciliation and independent verification.
-5. Implement the separately scoped draft-PR handoff through the existing integration
-   identity. Keep merge/sign/release/deploy/install protected.
-6. Complete end-to-end sandbox scenarios, protected migration rehearsal, CI/CodeQL,
-   security review and owner-approved rollout. No end-to-end execution claim is made
-   by the protocol tests in this PR.
+Independent review uses the existing protected review runner outside candidate
+code, checks the actual diff and verifier receipts, and requires successful
+profile checks. Candidate code cannot edit broker/Guardian code, credentials,
+signing material, verification policy, manifests, build logic or baseline pins.
 
-Local read-only inspection on 2026-12-05 found Guardian state format 1, STOPPED,
-with no revocation epoch, and the existing sealed Python worker environment.
-Those observations are not a complete live integrity attestation.
+## Restricted mobile verification: implemented, not qualified for activation
+
+The exact PR159 paths remain unchanged: two phone presentation helpers, phone
+colors/styles, and Watch colors/styles/strings. There is no blanket Java/XML
+permission. Watch transport, voice, storage, approval/update code and protected
+screens remain excluded.
+
+`SealedMobileVerifier` uses a separately root-owned, read-only, hash-inventoried
+JDK/Gradle/SDK/dependency/assets bundle. It rejects private key/configuration files,
+unsealed objects, external links and drift. Candidate source is mounted read-only
+inside the existing network/PID/user namespace sandbox. Gradle has ephemeral
+writable build directories and cache copies, no host home, no `/proc` inspection,
+no credentials and no dependency downloads. Build signing is explicitly disabled;
+APK structure and absence of signing blocks/certificates are checked. Mandatory
+phone/Watch/protocol tests, both lints, unsigned builds and the unchanged product
+baseline must all pass. Independent review checks all three test result counts
+and the common sealed environment digest.
+
+Readiness additionally requires a root-protected qualification bound to the exact
+base source and all mandatory checks, leaving 30 seconds within the signed task
+window for preparation/coding. The reviewed task limit remains **120 seconds**.
+The isolated cached-tool rehearsal ran all 415 original Android/Watch/protocol
+tests successfully, but the complete fresh sandbox verification exceeded that
+limit before lint and packaging finished. No passing qualification was created.
+Mobile tasks therefore fail readiness **before any model reservation or call**.
+The final app source separately passes the normal unsigned build/test/lint checks.
+A faster qualified bundle or a separately reviewed change to the mobile time
+budget is still required; the current result is not a claim of usable live mobile
+autonomous development.
+
+## Protected payload and historical baselines
+
+The Alpha51 40-file source bundle is independently reconstructed from
+`ab84c54f0eb1eebe20250c340124254bfa7515c2` and retains its exact identity:
+`84b2bd7c00e5d1211eec9a00db5963adca0cb2c220e59ea260c0ec5567c71de2`.
+All older source bundle pins and inventories remain frozen.
+
+The separately reviewed 48-file destination adds six protected improvement modules,
+the unchanged product verifier, and the disabled controller timer. Its pin is
+`374059ee16354cd46c4e5f75baf94ba2398f2f721bd942eebfa1797091d8b02b`.
+The changes to existing payload modules are limited to Guardian leases, journal
+admission, bounded controller/pipeline execution, restricted scope/readiness and
+profile verification. Installer tests reconstruct historical bytes, test exact
+inventories, preserve policy/database/private configuration and exercise rollback.
+The product baseline manifest, protected screen hashes, signing identities,
+release workflows and sealed Python dependency lock are unchanged.
+
+Installing this source does not set `bounded_improvements`, grant Guardian
+`bounded_tasks`, migrate the state or enable the timer. Those are separately
+reviewed production authority changes and have not been performed.
+
+## Verification and remaining gates
+
+Disposable-key tests exercise original-signature admission, multiple queued items,
+duplicate approvals, tampered terms, independent real Python edits/tests/review,
+failed tests followed by successful unrelated work, readiness retries without new
+consent, interrupted work, key/epoch revocation, emergency STOP and mobile refusal
+before spending. HTTP tests use a disposable broker journal and reopen it on the
+transport thread rather than sharing SQLite handles across threads. Android tests
+cover cross-language canonicalization, altered visible terms, restricted paths,
+limits, expiry, duplicate/restart behavior, owner-authentication refusal, large
+text, navigation and previews.
+
+Remaining owner-controlled actions are source review/merge and a concrete,
+separately reviewed installation/authority rollout. Mobile qualification is an
+additional technical blocker. Live provider spending, physical-device testing,
+production signing, backend deployment and OTA publication are not part of this
+source-development authorization.

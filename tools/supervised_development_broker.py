@@ -134,6 +134,7 @@ class DevelopmentAdmissionBroker:
         public_keys: dict[str, bytes],
         guardian,
         activation_guard=None,
+        bounded_admission=None,
     ) -> None:
         self.ledger = ledger
         self.relay_uid = relay_uid
@@ -141,6 +142,7 @@ class DevelopmentAdmissionBroker:
         self.public_keys = dict(public_keys)
         self.guardian = guardian
         self.activation_guard = activation_guard
+        self.bounded_admission = bounded_admission
         self.ledger.db.execute(
             """CREATE TABLE IF NOT EXISTS development_admissions (
                 approval_id TEXT PRIMARY KEY,
@@ -183,6 +185,10 @@ class DevelopmentAdmissionBroker:
     def admit(self, request: dict[str, Any], actor_uid: int) -> dict[str, Any]:
         if actor_uid != self.worker_uid or actor_uid == 0:
             raise Denied("development_admission_peer")
+        if "grant_sha256" in request:
+            if self.bounded_admission is None:
+                raise Denied("improvement_capability_not_provisioned")
+            return self.bounded_admission(request, actor_uid)
         # Serialize the read/verify/receipt write across socket handlers.
         # A retry may retrieve the same receipt, never create a second admission.
         with self.ledger.db:
@@ -259,6 +265,8 @@ class DevelopmentAdmissionBroker:
             status = self.guardian()
             if not isinstance(status, dict):
                 return None
+            if status.get("task_lease") is not None:
+                return None  # A bounded grant cannot activate any legacy task.
             active = status.get("generation")
             if not isinstance(active, str) or str(uuid.UUID(active)) != active:
                 return None

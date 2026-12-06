@@ -101,6 +101,15 @@ final class AutonomyControl {
         return sign(store, PREPARATION_DOMAIN, canonical(fields));
     }
 
+    static JSONObject signedImprovement(JSONObject offer) throws Exception {
+        TreeMap<String, Object> fields = BoundedImprovementRequest.fields(offer, System.currentTimeMillis() / 1000);
+        KeyStore store = KeyStore.getInstance("AndroidKeyStore");
+        store.load(null);
+        if (!store.containsAlias(ALIAS)) throw new IllegalStateException("Existing operator enrollment required");
+        fields.put("key_id", keyId(store));
+        return sign(store, BoundedImprovementRequest.DOMAIN, canonical(fields));
+    }
+
     static JSONObject signedActivation(JSONObject request) throws Exception {
         TreeMap<String, Object> fields = activationFields(request);
         KeyStore store = operatorStore();
