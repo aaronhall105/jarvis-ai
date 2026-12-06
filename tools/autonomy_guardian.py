@@ -289,6 +289,7 @@ class Guardian:
         quiescent,
         verification_seconds: int = 0,
         profile: str = "python-v1",
+        expires_at: int | None = None,
     ) -> dict[str, Any]:
         """Issue one task lease; the fixed controller must still admit its worker."""
         with self.lock():
@@ -327,13 +328,18 @@ class Guardian:
                 or not ready()
             ):
                 raise UnsafeState("Task execution is not ready")
+            lease_expiry = int(time.time()) + deadline_seconds + verification_seconds
+            if expires_at is not None:
+                if type(expires_at) is not int or expires_at <= time.time():
+                    raise UnsafeState("Task approval has expired")
+                lease_expiry = min(lease_expiry, expires_at)
             self.write_state(
                 "ACTIVE",
                 revocation_epoch=revocation_epoch,
                 task_lease={
                     "task_id": task_id,
                     "grant_sha256": grant_sha256,
-                    "expires_at": int(time.time()) + deadline_seconds + verification_seconds,
+                    "expires_at": lease_expiry,
                 },
             )
             try:

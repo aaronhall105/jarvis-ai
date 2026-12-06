@@ -8,7 +8,7 @@ process, permission, key, backend or installed application was changed.
 
 The final pull request records exact-source results for the complete Python,
 Android, product baseline, typing, formatting, security and GitHub CI/CodeQL gates.
-Local regression runs passed 3,260 Python tests (14 skips and 170 subtests) and
+Local regression runs passed 3,262 Python tests (14 skips and 170 subtests) and
 426 Android tests (395 phone, one Watch and 30 protocol). Both lints match
 Alpha51 exactly: 194 phone warnings and 22 Watch warnings, with no additions.
 Local application builds are unsigned. Small-screen and 200% text previews cover
@@ -22,7 +22,8 @@ The complete initial offline sandbox measurement ran all 424 phone/Watch/protoco
 tests, both lints, unsigned builds and the product baseline in 129.4 seconds.
 The five-minute verification-only allowance is separately signed and policy-gated;
 provider calls still expire at 120 seconds, with unchanged call/token/cost limits.
-The absolute task lease is bounded by their sum (at most seven minutes).
+The absolute task lease is bounded by their sum (at most seven minutes) and
+also ends no later than the original owner approval expiry.
 
 The verifier no longer copies immutable dependency JARs into writable tmpfs.
 A 2 GiB resource experiment failed under memory pressure; the tested envelope is

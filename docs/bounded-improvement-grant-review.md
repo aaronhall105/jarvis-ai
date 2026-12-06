@@ -111,7 +111,8 @@ of headroom within the separately signed verification allowance.
 
 The original complete isolated run took 129.4 seconds, demonstrating that the old
 shared 120-second window was insufficient. The new mobile-only allowance is five
-minutes, with a maximum seven-minute total task lease. Provider admission still
+minutes, with a maximum seven-minute total task lease, additionally capped by
+the original owner approval expiry. Provider admission still
 expires after the original 120 seconds; verification cannot reserve a later paid
 call. Failed checks are still failures, and no check is skipped to fit the limit.
 
@@ -146,7 +147,7 @@ All older source bundle pins and inventories remain frozen.
 
 The separately reviewed 48-file destination adds six protected improvement modules,
 the unchanged product verifier, and the disabled controller timer. Its pin is
-`c0c2206cb193c1bf1028157cf0c17d69415b28a0379be988474bfe18a06ba2d1`.
+`59b5f3a6e07387a3335e4ae967f3c078dbb7330a48f8ddf7900e2b5c86347f88`.
 The changes to existing payload modules are limited to Guardian leases, journal
 admission, bounded controller/pipeline execution, restricted scope/readiness and
 profile verification. Installer tests reconstruct historical bytes, test exact

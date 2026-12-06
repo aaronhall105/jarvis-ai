@@ -60,6 +60,7 @@ class TaskGuardian(Protocol):
         deadline_seconds: int,
         ready: Callable[[], bool],
         quiescent: Callable[[], bool],
+        expires_at: int | None = None,
     ) -> dict[str, Any]: ...
     def complete_task(
         self,
@@ -130,6 +131,7 @@ class GrantCoordinator:
                 grant_sha256=digest(body),
                 revocation_epoch=body["revocation_epoch"],
                 deadline_seconds=body["deadline_seconds"],
+                expires_at=body["expires_at"],
                 **(
                     {"verification_seconds": task.verification_seconds, "profile": task.profile}
                     if task.verification_seconds

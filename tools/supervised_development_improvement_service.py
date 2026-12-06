@@ -353,6 +353,7 @@ class ProtectedImprovementService:
                 grant_sha256=digest(original),
                 revocation_epoch=original["revocation_epoch"],
                 deadline_seconds=original["deadline_seconds"],
+                expires_at=original["expires_at"],
                 verification_seconds=original.get("verification_seconds", 0),
                 profile=original["profile"],
                 ready=lambda: (

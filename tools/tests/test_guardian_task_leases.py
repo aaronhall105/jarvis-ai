@@ -141,3 +141,21 @@ def test_expired_lease_fails_status_and_can_only_be_retired(bounded, monkeypatch
         quiescent=lambda: True,
     )
     assert bounded.status()["trusted"] is True
+
+
+def test_lease_never_outlives_the_original_owner_approval(bounded, monkeypatch):
+    import tools.autonomy_guardian as guardian_module
+
+    clock = [1000]
+    monkeypatch.setattr(guardian_module.time, "time", lambda: clock[0])
+    lease = activate(bounded, expires_at=1020)
+    assert lease["task_lease"]["expires_at"] == 1020
+    clock[0] = 1021
+    assert bounded.status()["trusted"] is False
+    assert bounded.status()["state"] == "STOPPED"
+
+
+def test_expired_approval_cannot_acquire_a_task_lease(bounded):
+    with pytest.raises(UnsafeState, match="expired"):
+        activate(bounded, expires_at=1)
+    assert bounded.state()["state"] == "STOPPED"
