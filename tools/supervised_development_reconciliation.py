@@ -120,6 +120,30 @@ def verify_signature(body, keys):
         raise Denied("historical_reconciliation_signature") from error
 
 
+def verify_admission_audit(admission, approval_id, task_id):
+    """Bind the single accepted event to the fixed root admission relay."""
+    accepted_admission = [
+        json.loads(r["entry"])
+        for r in rows(admission, "SELECT entry FROM audit")
+        if json.loads(r["entry"]).get("request_id") == approval_id
+    ]
+    require(
+        len(accepted_admission) == 1
+        and accepted_admission[0]["category"] == "accepted"
+        and accepted_admission[0]["operation"] == "approve_development"
+        and accepted_admission[0]["goal_id"] == task_id
+        and accepted_admission[0]["source_sha"] == SOURCE
+        # The admission socket authenticates the root broker relay, not
+        # the owner-facing operator peer. Both the historical and current
+        # runtime fix DevelopmentAdmissionBroker.relay_uid at 0. The
+        # separate signed operator request must still bind the owner UID.
+        and type(accepted_admission[0]["actor_uid"]) is int
+        and accepted_admission[0]["actor_uid"] == 0
+        and accepted_admission[0]["result_hash"] is None,
+        "admission_audit",
+    )
+
+
 def evaluate(operator, admission, controller, request_id, state, keys, owner_uid, now):
     """Independent evidence evaluation; output is NOT an execution capability."""
     require(state.get("trusted") is True and state.get("state") == "STOPPED", "guardian")
@@ -272,20 +296,7 @@ def evaluate(operator, admission, controller, request_id, state, keys, owner_uid
             "deadline_seconds",
         ):
             require(payload.get(name) == params.get(name), "admission_limits")
-        accepted_admission = [
-            json.loads(r["entry"])
-            for r in rows(admission, "SELECT entry FROM audit")
-            if json.loads(r["entry"]).get("request_id") == body["approval_id"]
-        ]
-        require(
-            len(accepted_admission) == 1
-            and accepted_admission[0]["category"] == "accepted"
-            and accepted_admission[0]["operation"] == "approve_development"
-            and accepted_admission[0]["goal_id"] == task["id"]
-            and accepted_admission[0]["source_sha"] == SOURCE
-            and accepted_admission[0]["actor_uid"] == owner_uid,
-            "admission_audit",
-        )
+        verify_admission_audit(admission, body["approval_id"], task["id"])
     return {
         "version": 1,
         "request_id": request_id,

@@ -1798,7 +1798,9 @@ def _bind_pr145_fixture_to_production_identity(paths, guardian, expected=install
     production = {}
 
     layout = (
-        installer.alpha52_payload_paths()
+        installer.historical_reconciliation_payload_paths()
+        if expected == installer.HISTORICAL_RECONCILIATION_BUNDLE
+        else installer.alpha52_payload_paths()
         if expected == installer.ALPHA52_BUNDLE
         else installer.timed_review_payload_paths()
     )
@@ -1812,7 +1814,13 @@ def _bind_pr145_fixture_to_production_identity(paths, guardian, expected=install
         installed[destination] = value
         production[fixed_source] = value
 
-    assert len(installed) == (48 if expected == installer.ALPHA52_BUNDLE else 40)
+    assert len(installed) == (
+        49
+        if expected == installer.HISTORICAL_RECONCILIATION_BUNDLE
+        else 48
+        if expected == installer.ALPHA52_BUNDLE
+        else 40
+    )
     assert installer.fingerprint(installed) == record["bundle"]
     assert installer.fingerprint(production) == expected
 
@@ -1881,6 +1889,7 @@ def test_manual_review_predecessor_exact_pin():
         ("b1769748dec0b86c4247b2d71287c76cdd2f02c7", installer.SYSTEMD_ACL_BUNDLE),
         ("ab84c54f0eb1eebe20250c340124254bfa7515c2", installer.ALPHA51_BUNDLE),
         ("ff352ca4410fe43edcb66568d00f92af1dfe9d6d", installer.ALPHA52_BUNDLE),
+        ("9e7c1701bcce5ea9157f3f47e2f07b12c3d4e84c", installer.HISTORICAL_RECONCILIATION_BUNDLE),
     ],
 )
 def test_manual_review_bundle_upgrade_preserves_pending_task_bytes(
@@ -1888,7 +1897,9 @@ def test_manual_review_bundle_upgrade_preserves_pending_task_bytes(
 ):
     files, policy, guardian, commands, _original, paths = rehearsal
     old = (
-        _alpha52_frozen_payload()
+        _historical_reconciliation_frozen_payload()
+        if expected == installer.HISTORICAL_RECONCILIATION_BUNDLE
+        else _alpha52_frozen_payload()
         if expected == installer.ALPHA52_BUNDLE
         else _pr145_frozen_payload(commit=commit)
     )
@@ -1958,6 +1969,50 @@ def test_alpha52_self_consistent_modified_source_manifest_is_rejected(rehearsal)
     _bind_pr145_fixture_to_production_identity(paths, guardian, installer.ALPHA52_BUNDLE)
     target = paths["LIB"] / "tools/supervised_development_improvement_service.py"
     target.write_bytes(target.read_bytes() + b"# changed predecessor\n")
+    marker = paths["BASE"] / "installed.json"
+    record = json.loads(marker.read_bytes())
+    record["files"][str(target)] = hashlib.sha256(target.read_bytes()).hexdigest()
+    marker.write_bytes(canonical(record))
+    with pytest.raises(Denied, match="upgrade_source_bundle_not_reviewed"):
+        installer._verified_current_install(files)
+
+
+def _historical_reconciliation_frozen_payload():
+    commit = "9e7c1701bcce5ea9157f3f47e2f07b12c3d4e84c"
+    result = _pr145_frozen_payload(commit)
+    for path in set(installer.historical_reconciliation_payload_paths()) - set(result):
+        source = ("systemd/autonomy/" if path.parent == installer.UNITS else "tools/") + path.name
+        result[path] = (
+            subprocess.check_output(
+                ["git", "-C", str(installer.ROOT), "show", f"{commit}:{source}"]
+            ),
+            0o644,
+        )
+    assert len(result) == 49
+    return result
+
+
+def test_reconciliation_predecessor_pin_and_inventory_remain_frozen():
+    old = _historical_reconciliation_frozen_payload()
+    assert (
+        installer.HISTORICAL_RECONCILIATION_BUNDLE
+        == "5045002d7da2d570040fef34acd38ce5df839d797d60b09f0cbb2c28754ba027"
+    )
+    assert installer.fingerprint(old) == installer.HISTORICAL_RECONCILIATION_BUNDLE
+    assert installer.fingerprint(installer.payload()) == installer.UPGRADE_BUNDLE
+    assert installer.UPGRADE_BUNDLE != installer.HISTORICAL_RECONCILIATION_BUNDLE
+    changed = {p for p in old if old[p] != installer.payload()[p]}
+    assert changed == {installer.LIB / "tools/supervised_development_reconciliation.py"}
+
+
+def test_reconciliation_modified_source_cannot_repin_itself(rehearsal):
+    files, policy, guardian, _, _, paths = rehearsal
+    installer.install(_historical_reconciliation_frozen_payload(), policy)
+    _bind_pr145_fixture_to_production_identity(
+        paths, guardian, installer.HISTORICAL_RECONCILIATION_BUNDLE
+    )
+    target = paths["LIB"] / "tools/supervised_development_reconciliation.py"
+    target.write_bytes(target.read_bytes() + b"# modified source\n")
     marker = paths["BASE"] / "installed.json"
     record = json.loads(marker.read_bytes())
     record["files"][str(target)] = hashlib.sha256(target.read_bytes()).hexdigest()

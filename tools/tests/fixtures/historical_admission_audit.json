@@ -1,0 +1,21 @@
+{
+  "description": "Exact non-secret first admission audit entry from the owner-authenticated read-only inspection. Contains no signature, credential, private key or execution capability.",
+  "inspection_sha256": "eb4ada1123ae21c9a46fd8526ddd8649aab6f651dc66db41bacc56c83264be0d",
+  "historical_source": "3022a3be65af7c508410a08e580cb39d234a09f9",
+  "row": {
+    "seq": 1,
+    "entry_sha256": "1e04201e03cc77ef129bc539f72036d7eddd4ee008c1effde5387b792fecb211",
+    "entry": {
+      "actor_uid": 0,
+      "at": 1794611997,
+      "category": "accepted",
+      "goal_id": "7e0cf962-fb25-4ce2-8351-01d015173d7e",
+      "operation": "approve_development",
+      "previous": "0000000000000000000000000000000000000000000000000000000000000000",
+      "request_id": "b2b6f03c-a208-4c10-b4b4-6f3ca25c92f7",
+      "result_hash": null,
+      "source_sha": "3022a3be65af7c508410a08e580cb39d234a09f9"
+    },
+    "hash": "1e04201e03cc77ef129bc539f72036d7eddd4ee008c1effde5387b792fecb211"
+  }
+}
