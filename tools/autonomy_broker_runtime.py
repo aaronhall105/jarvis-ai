@@ -590,6 +590,11 @@ def main(arguments: list[str]) -> int:
             from tools.supervised_development_runtime import main as serve_controller
 
             return serve_controller()
+        elif arguments in (["development-reconcile-history"], ["development-history-check"]):
+            from tools.supervised_development_reconciliation import local
+
+            print(json.dumps(local(policy, append=arguments[0] == "development-reconcile-history")))
+            return 0
         elif len(arguments) == 2 and arguments[0] == "development-retire-stale":
             from tools.supervised_development_product import retire_stale_locally
 
