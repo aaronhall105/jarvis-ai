@@ -16,7 +16,7 @@ from dataclasses import asdict
 from datetime import datetime, timedelta, timezone
 from email.utils import getaddresses, parseaddr
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 from urllib.parse import urlencode
 
 from fastapi import FastAPI, Header, HTTPException, Query, Request, WebSocket
@@ -728,6 +728,7 @@ class EvidencedImprovementRequest(BaseModel):
     failure_id: int = Field(gt=0)
     summary: str = Field(min_length=3, max_length=2000)
     affected_files: list[str] = Field(min_length=1, max_length=32)
+    profile: Literal["python-v1", "android-presentation-v1", "watch-presentation-v1"] = "python-v1"
     review: dict[str, Any] | None = None
     reevaluate_candidate_id: int | None = Field(default=None, gt=0)
 
@@ -7220,6 +7221,7 @@ async def improvement_request_evidenced(
     ok, candidate_id, status = await improvement.prepare_evidenced_improvement(
         failure_id=request.failure_id,
         affected_files=request.affected_files,
+        profile=request.profile,
         review=request.review,
         reevaluate_candidate_id=request.reevaluate_candidate_id,
         summary=request.summary,

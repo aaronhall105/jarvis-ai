@@ -335,3 +335,130 @@ async def test_reviewed_mobile_profile_does_not_broaden_legacy_queue(case):
     finally:
         legacy.close()
         bounded.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "profile,path",
+    [
+        (
+            "android-presentation-v1",
+            "android/jarvis-voice-client/app/src/main/java/com/aaron/jarvisvoice/ChatTextFormatter.java",
+        ),
+        (
+            "watch-presentation-v1",
+            "android/jarvis-voice-client/wear/src/main/res/values/strings.xml",
+        ),
+    ],
+)
+async def test_admin_http_preserves_mobile_profile_without_execution(
+    case, monkeypatch, profile, path
+):
+    import httpx
+    from app import main
+    from tools.supervised_development_runtime import BoundedCandidateSource
+
+    engine, root = case
+    target = root / path
+    target.parent.mkdir(parents=True)
+    target.write_text(
+        "// Disposable presentation fixture.\n" if path.endswith(".java") else "<resources/>\n"
+    )
+    git(root, "add", ".")
+    git(
+        root,
+        "-c",
+        "user.name=Test",
+        "-c",
+        "user.email=test@example.invalid",
+        "commit",
+        "-qm",
+        "mobile fixture",
+    )
+    evidence = review(engine, root)
+    evidence["file_findings"] = {path: "The fixture reproduces the recorded presentation issue."}
+    evidence["reproduction"] = "Disposable presentation fixture reproduces the recorded issue."
+    original_failure = engine._get_failure_sync(1)["evidence"]
+    monkeypatch.setattr(main, "improvement", engine)
+    monkeypatch.setattr(main.settings, "jarvis_self_improvement_admin_token", "fixture-admin")
+    body = {
+        "failure_id": 1,
+        "summary": "Correct the reviewed presentation issue",
+        "affected_files": [path],
+        "review": evidence,
+        "profile": profile,
+    }
+    # ASGI transport does not start application services or connect to providers.
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=main.app), base_url="http://fixture"
+    ) as client:
+        endpoint = "/api/improvement/request/evidenced"
+        assert (await client.post(endpoint, json=body)).status_code == 403
+        assert (
+            await client.post(endpoint, json=body, headers={"x-jarvis-admin-token": "wrong"})
+        ).status_code == 403
+        headers = {"x-jarvis-admin-token": "fixture-admin"}
+        for invalid in ("unrestricted", "android", True, None):
+            assert (
+                await client.post(endpoint, json={**body, "profile": invalid}, headers=headers)
+            ).status_code == 422
+        legacy = {k: v for k, v in body.items() if k != "profile"}
+        assert (await client.post(endpoint, json=legacy, headers=headers)).status_code == 400
+        for forbidden in (
+            "tools/autonomy_guardian.py",
+            "android/jarvis-voice-client/app/build.gradle.kts",
+        ):
+            assert (
+                await client.post(
+                    endpoint, json={**body, "affected_files": [forbidden]}, headers=headers
+                )
+            ).status_code == 400
+        other = (
+            "watch-presentation-v1" if profile.startswith("android") else "android-presentation-v1"
+        )
+        assert (
+            await client.post(endpoint, json={**body, "profile": other}, headers=headers)
+        ).status_code == 400
+        assert not await engine.list_candidates(limit=100)
+        response = await client.post(endpoint, json=body, headers=headers)
+        assert response.status_code == 200, response.text
+        assert response.json()["success"] is True
+    candidates = await engine.list_candidates(limit=100)
+    assert len(candidates) == 1 and candidates[0]["status"] == "queued"
+    assert engine._get_failure_sync(1)["evidence"] == original_failure
+    legacy_reader = GovernorCandidateSource(engine.database_path, root)
+    bounded = BoundedCandidateSource(engine.database_path, root)
+    try:
+        assert legacy_reader.next() is None
+        candidate = bounded.next()
+        assert candidate["evidence"]["profile"] == profile
+        assert candidate["allowed_paths"] == (path,)
+    finally:
+        legacy_reader.close()
+        bounded.close()
+
+
+@pytest.mark.asyncio
+async def test_admin_http_default_keeps_legacy_python_profile(case, monkeypatch):
+    import httpx
+    from app import main
+
+    engine, root = case
+    monkeypatch.setattr(main, "improvement", engine)
+    monkeypatch.setattr(main.settings, "jarvis_self_improvement_admin_token", "fixture-admin")
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=main.app), base_url="http://fixture"
+    ) as client:
+        response = await client.post(
+            "/api/improvement/request/evidenced",
+            headers={"x-jarvis-admin-token": "fixture-admin"},
+            json={
+                "failure_id": 1,
+                "summary": "Repair measured latency",
+                "affected_files": ["app/latency.py"],
+                "review": review(engine, root),
+            },
+        )
+    assert response.status_code == 200, response.text
+    rows, selected = report(engine, root)
+    assert len(rows) == 1 and selected["allowed_paths"] == ("app/latency.py",)
