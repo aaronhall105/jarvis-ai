@@ -100,14 +100,14 @@ def verify_grant(body: dict[str, Any], keys: dict[str, bytes], *, now: int) -> d
         raise Denied("improvement_grant_key")
     signed = {k: v for k, v in body.items() if k != "signature"}
     try:
-        key = serialization.load_der_public_key(encoded)
-        if not isinstance(key, ec.EllipticCurvePublicKey) or not isinstance(
-            key.curve, ec.SECP256R1
+        verifier = serialization.load_der_public_key(encoded)
+        if not isinstance(verifier, ec.EllipticCurvePublicKey) or not isinstance(
+            verifier.curve, ec.SECP256R1
         ):
             raise ValueError
         if not isinstance(body["signature"], str) or len(body["signature"]) > 128:
             raise ValueError
-        key.verify(
+        verifier.verify(
             base64.b64decode(body["signature"], validate=True),
             DOMAIN + canonical(signed),
             ec.ECDSA(hashes.SHA256()),
