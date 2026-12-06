@@ -4,6 +4,7 @@ import base64
 import hashlib
 import json
 import os
+from pathlib import Path
 import sqlite3
 from types import SimpleNamespace
 import uuid
@@ -15,6 +16,7 @@ from cryptography.hazmat.primitives.asymmetric import ec
 from tools import supervised_development_reconciliation as recovery
 from tools.autonomy_broker import Denied, Ledger, Request, canonical
 from tools.supervised_development_product import DOMAINS
+from tools.supervised_development_broker import DevelopmentAdmissionBroker, DOMAIN
 
 NOW = 1800000000
 
@@ -131,14 +133,23 @@ def evidence(tmp_path, monkeypatch):
         (task_id, "FAILED", raw, canonical(approval).decode(), '{"failure":"expired"}'),
     )
     ctrl.commit()
-    adm.db.execute(
-        "INSERT INTO development_admissions VALUES(?,?,?,?,NULL)",
-        (approval_id, recovery.digest(payload), canonical(payload).decode(), "approved"),
+    # Use the real admission writer with a disposable owner signature. This
+    # preserves the production distinction: operator peer 1000, root relay 0.
+    signed_approval = {
+        **payload,
+        "signature": base64.b64encode(
+            private.sign(DOMAIN + canonical(payload), ec.ECDSA(hashes.SHA256()))
+        ).decode(),
+    }
+    broker = DevelopmentAdmissionBroker(
+        adm, relay_uid=0, worker_uid=995, public_keys={key_id: public}, guardian=lambda: state
     )
     with monkeypatch.context() as clock:
         clock.setattr("time.time", lambda: NOW - 600)
-        adm.event("accepted", approval_id, 1000, task_id, "approve_development", recovery.SOURCE)
-    adm.db.commit()
+        assert broker.approve(canonical(signed_approval), 0) == {
+            "status": "approved",
+            "approval_id": approval_id,
+        }
     add(
         {
             "version": 1,
@@ -172,6 +183,84 @@ def evidence(tmp_path, monkeypatch):
 
 def check(e):
     return recovery.proofs(e.op.db, e.adm.db, e.ctrl, e.state, e.keys, 1000, NOW)
+
+
+def test_actual_historical_admission_entry_matches_broker_writer(tmp_path, monkeypatch):
+    captured = json.loads(
+        (Path(__file__).parent / "fixtures/historical_admission_audit.json").read_text()
+    )
+    row = captured["row"]
+    event = row["entry"]
+    assert row["hash"] == row["entry_sha256"] == hashlib.sha256(canonical(event)).hexdigest()
+    root = tmp_path / "admission"
+    root.mkdir(mode=0o700)
+    ledger = Ledger(root / "operations.sqlite3", owner_uid=os.getuid())
+    try:
+        monkeypatch.setattr("time.time", lambda: event["at"])
+        ledger.event(
+            "accepted",
+            event["request_id"],
+            0,
+            event["goal_id"],
+            "approve_development",
+            captured["historical_source"],
+        )
+        ledger.db.commit()
+        raw, digest = ledger.db.execute("SELECT entry,hash FROM audit").fetchone()
+        assert raw == canonical(event).decode() and digest == row["hash"]
+        recovery.audit(ledger.db)
+        recovery.verify_admission_audit(ledger.db, event["request_id"], event["goal_id"])
+        # The original rejection was specifically the mistaken owner-peer check.
+        assert event["actor_uid"] == 0 and event["actor_uid"] != 1000
+    finally:
+        ledger.close()
+
+
+@pytest.mark.parametrize(
+    "field,value",
+    [
+        ("actor_uid", 1000),
+        ("actor_uid", 995),
+        ("actor_uid", 1001),
+        ("actor_uid", False),
+        ("actor_uid", "0"),
+        ("category", "completed"),
+        ("category", "uncertain"),
+        ("operation", "operator_control"),
+        ("request_id", "unrelated"),
+        ("goal_id", "unrelated-task"),
+        ("source_sha", "0" * 40),
+        ("result_hash", "a" * 64),
+    ],
+)
+def test_admission_identity_rejects_even_rehashed_wrong_event(evidence, field, value):
+    e = evidence
+    event = json.loads(e.adm.db.execute("SELECT entry FROM audit").fetchone()[0])
+    event[field] = value
+    raw = canonical(event)
+    e.adm.db.execute(
+        "UPDATE audit SET entry=?,hash=?", (raw.decode(), hashlib.sha256(raw).hexdigest())
+    )
+    e.adm.db.commit()
+    recovery.audit(e.adm.db)  # A valid hash chain is necessary, not sufficient.
+    with pytest.raises(Denied, match="admission_audit"):
+        check(e)
+
+
+def test_duplicate_valid_admission_audit_is_not_ignored(evidence):
+    e = evidence
+    e.adm.event("accepted", e.approval_id, 0, e.task_id, "approve_development", recovery.SOURCE)
+    e.adm.db.commit()
+    recovery.audit(e.adm.db)
+    with pytest.raises(Denied, match="admission_audit"):
+        check(e)
+
+
+@pytest.mark.parametrize("owner_uid", [0, 995, 1001])
+def test_root_relay_does_not_replace_genuine_owner_identity(evidence, owner_uid):
+    e = evidence
+    with pytest.raises(Denied, match="call_binding"):
+        recovery.proofs(e.op.db, e.adm.db, e.ctrl, e.state, e.keys, owner_uid, NOW)
 
 
 def original(e):

@@ -106,7 +106,11 @@ SYSTEMD_ACL_BUNDLE = "c86fac57eff7a5de08996633498134cf7330d73e57cee89cc3c92b9d99
 ALPHA51_BUNDLE = "84b2bd7c00e5d1211eec9a00db5963adca0cb2c220e59ea260c0ec5567c71de2"
 # Frozen Alpha52 source identity, before historical reconciliation support.
 ALPHA52_BUNDLE = "59b5f3a6e07387a3335e4ae967f3c078dbb7330a48f8ddf7900e2b5c86347f88"
-UPGRADE_BUNDLE = "5045002d7da2d570040fef34acd38ce5df839d797d60b09f0cbb2c28754ba027"
+# Frozen PR163 payload; the failed reconciliation did not alter this installation.
+HISTORICAL_RECONCILIATION_BUNDLE = (
+    "5045002d7da2d570040fef34acd38ce5df839d797d60b09f0cbb2c28754ba027"
+)
+UPGRADE_BUNDLE = "a5f40a67940811e2d624205a22665fb7683ff5dd2ec8087cf735d92df9c91484"
 # Exact previously deployed timed-review product; preserve earlier source pins.
 TIMED_REVIEW_BUNDLE = "973dd051e3cc9aab4ac4ec9293b397e33a5180abaf535578454299d51299af41"
 
@@ -197,6 +201,14 @@ def alpha52_payload_paths() -> dict[Path, Path]:
         result[LIB / "tools" / (name + ".py")] = fixed_lib / "tools" / (name + ".py")
     name = "jarvis-autonomy-broker-development-controller.timer"
     result[UNITS / name] = Path("/etc/systemd/system") / name
+    return result
+
+
+def historical_reconciliation_payload_paths() -> dict[Path, Path]:
+    """Frozen PR163 49-file inventory, independent of new destination modules."""
+    result = alpha52_payload_paths()
+    name = "tools/supervised_development_reconciliation.py"
+    result[LIB / name] = Path("/usr/local/libexec/jarvis-autonomy-broker") / name
     return result
 
 
@@ -484,11 +496,14 @@ def _verified_current_install(files: dict) -> dict:
         SYSTEMD_ACL_BUNDLE,
         ALPHA51_BUNDLE,
         ALPHA52_BUNDLE,
+        HISTORICAL_RECONCILIATION_BUNDLE,
     ):
         raise Denied("upgrade_source_bundle_not_reviewed")
     recorded = previous.get("files")
     source_paths = (
-        alpha52_payload_paths()
+        historical_reconciliation_payload_paths()
+        if source_bundle == HISTORICAL_RECONCILIATION_BUNDLE
+        else alpha52_payload_paths()
         if source_bundle == ALPHA52_BUNDLE
         else timed_review_payload_paths()
         if source_bundle
@@ -503,6 +518,7 @@ def _verified_current_install(files: dict) -> dict:
             SYSTEMD_ACL_BUNDLE,
             ALPHA51_BUNDLE,
             ALPHA52_BUNDLE,
+            HISTORICAL_RECONCILIATION_BUNDLE,
         )
         else current_payload_paths()
     )
@@ -683,6 +699,7 @@ def upgrade(files: dict, policy: dict) -> None:
         SYSTEMD_ACL_BUNDLE,
         ALPHA51_BUNDLE,
         ALPHA52_BUNDLE,
+        HISTORICAL_RECONCILIATION_BUNDLE,
     ):
         previous = _verified_current_install(files)
         if source_bundle in (
@@ -696,6 +713,7 @@ def upgrade(files: dict, policy: dict) -> None:
             SYSTEMD_ACL_BUNDLE,
             ALPHA51_BUNDLE,
             ALPHA52_BUNDLE,
+            HISTORICAL_RECONCILIATION_BUNDLE,
         ):
             _require_timed_integration_quiescent()
         managed_sockets = SOCKETS

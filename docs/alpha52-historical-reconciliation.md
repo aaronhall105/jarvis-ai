@@ -47,6 +47,39 @@ request. A fresh evaluation checks:
   agree. Unknown costs, over-reservation costs, running work, orphan spending and
   unrelated uncertain worker/admission effects block continuation.
 
+### Admission actor compatibility correction
+
+The first installation completed, but reconciliation stopped before creating its
+receipt table. The retained transaction is `blocked_reconciling`. The subsequent
+owner-authenticated read-only inspection confirmed zero committed receipts,
+unchanged original tables, correct administrator identity propagation, available
+protected locks, inactive broker services and trusted Guardian STOPPED state.
+
+The rejected condition incorrectly compared the admission audit's `actor_uid`
+with the owner's UID 1000. The original admission event instead contains UID 0:
+the fixed root broker relay is the admission socket's authenticated peer. The
+separate operator audit records UID 1000. Historical source
+`3022a3be65af7c508410a08e580cb39d234a09f9` and current runtime both configure
+`DevelopmentAdmissionBroker(relay_uid=0)`; its writer records that peer UID.
+This is a reader/writer identity mismatch, not missing admission evidence or a
+change to the original records.
+
+The correction requires exactly integer UID 0 for the admission event and retains
+the owner UID/signature checks on the operator side. It still requires one event,
+the correct approval, task, operation, category and source, and now explicitly
+requires the accepted event's null result hash. Both complete audit chains remain
+mandatory. There is no fallback accepting arbitrary actors or incomplete evidence.
+
+The non-secret captured admission entry is a regression fixture; the test
+reproduces its exact canonical bytes and hash using the existing audit writer.
+The complete isolated recovery fixture now uses the real admission broker with
+disposable test signatures rather than inventing an owner-UID admission event.
+Negative tests include wrong actors (including owner and worker UIDs), booleans,
+wrong identities, duplicate events, non-null results and broken audit chains.
+The inspection exports redact signatures, so they are not claimed as an offline
+reproduction of the complete live signature proof. Fresh protected validation
+remains mandatory after a separately approved correction installation.
+
 The local owner-only `development-reconcile-history` command adds a new
 `development_reconciliations` table to the existing protected operator database.
 It appends four evidence receipts in one FULL-synchronous SQLite transaction.
@@ -80,8 +113,13 @@ changed or incomplete receipts. A receipt checksum alone never establishes truth
 3. Obtain approval of the exact protected installation and recovery operation.
    Use the existing installer upgrade transaction. The frozen Alpha52 predecessor
    is `59b5f3a6e07387a3335e4ae967f3c078dbb7330a48f8ddf7900e2b5c86347f88`,
-   with 48 source files. The successor adds only the recovery module and fixed
-   local dispatch. Policy, permission and spending limits are not changed.
+   with 48 source files. The first recovery installation has frozen bundle
+   `5045002d7da2d570040fef34acd38ce5df839d797d60b09f0cbb2c28754ba027`
+   with 49 source files. Its corrected successor is
+   `a5f40a67940811e2d624205a22665fb7683ff5dd2ec8087cf735d92df9c91484`;
+   only the reconciliation module differs within that payload. The installer
+   verifies the frozen predecessor bytes and inventory independently of its
+   destination. Policy, permission and spending limits are not changed.
 4. Preserve service states and consistent ledger backups. Keep research/Core/
    gateway running. Stop only the protected controller/timer and broker roles as
    required by the reviewed installation/maintenance sequence. Keep Guardian
@@ -111,3 +149,10 @@ No Android/Watch code or OTA artifact changes are needed for this recovery.
 Final live reconciliation and source-bound activation qualification remain
 pending exact-source installation approval; tests are not represented as live
 recovery or owner approval.
+
+Do not rerun the original installer, recovery launcher or activation helper after
+the blocked attempt. Preserve the original transaction and backups. A later
+approved maintenance sequence must start from the installed 49-file predecessor,
+independently check its current state, satisfy the existing installer service
+preconditions, and retain all original transaction evidence. No service-state,
+lock, spending or journal requirement is relaxed by this source correction.
