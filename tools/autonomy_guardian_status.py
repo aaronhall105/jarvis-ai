@@ -72,6 +72,40 @@ def load_guardian():
     return module.Guardian()
 
 
+def valid_status_shape(value: dict) -> bool:
+    """Accept only known Guardian output; keep the public wire schema unchanged."""
+    base = {"state", "trusted", "generation"}
+    optional = {"previous_generation", "revocation_epoch", "task_lease"}
+    if not base.issubset(value) or set(value) - base - optional:
+        return False
+    if value["state"] not in {"ACTIVE", "STOPPED"} or value["trusted"] is not True:
+        return False
+    for field in ("generation", "previous_generation", "revocation_epoch"):
+        if field in value and (
+            not isinstance(value[field], str) or str(uuid.UUID(value[field])) != value[field]
+        ):
+            return False
+    if "previous_generation" in value and value["state"] != "ACTIVE":
+        return False
+    if "task_lease" in value:
+        lease = value["task_lease"]
+        if (
+            value["state"] != "ACTIVE"
+            or "revocation_epoch" not in value
+            or not isinstance(lease, dict)
+            or set(lease) != {"task_id", "grant_sha256", "expires_at"}
+            or not isinstance(lease["task_id"], str)
+            or str(uuid.UUID(lease["task_id"])) != lease["task_id"]
+            or not isinstance(lease["grant_sha256"], str)
+            or len(lease["grant_sha256"]) != 64
+            or any(c not in "0123456789abcdef" for c in lease["grant_sha256"])
+            or type(lease["expires_at"]) is not int
+            or lease["expires_at"] <= time.time()
+        ):
+            return False
+    return True
+
+
 def status(controller, actor: int) -> dict:
     """Each request revalidates full Guardian trust, never caches a generation."""
     try:
@@ -80,11 +114,7 @@ def status(controller, actor: int) -> dict:
             return dict(UNKNOWN)
         # Detect a concurrent transition or installation tampering during validation.
         second = controller.status()
-        if first != second or set(second) != {"state", "trusted", "generation"}:
-            return dict(UNKNOWN)
-        if second["state"] not in {"ACTIVE", "STOPPED"} or second["trusted"] is not True:
-            return dict(UNKNOWN)
-        if str(uuid.UUID(second["generation"])) != second["generation"]:
+        if first != second or not valid_status_shape(second):
             return dict(UNKNOWN)
         return {key: second[key] for key in ("state", "trusted", "generation")}
     except Exception:

@@ -164,3 +164,153 @@ def test_new_units_keep_status_read_only_and_separate():
     assert "FileDescriptorName=guardian-status" in socket_unit
     assert service.SOCKET in socket_unit
     assert "operator.sock" not in unit + socket_unit
+
+
+def provision_task_leases(guardian):
+    import hashlib
+
+    policy = json.loads(guardian.policy_path.read_text())
+    policy["bounded_tasks"] = True
+    guardian.policy_path.write_text(json.dumps(policy))
+    (guardian.base / "installed.json").write_text(
+        json.dumps(
+            {
+                "files": {
+                    str(guardian.policy_path): hashlib.sha256(
+                        guardian.policy_path.read_bytes()
+                    ).hexdigest()
+                }
+            }
+        )
+    )
+    guardian.initialize_task_leases(0, lambda: True)
+
+
+def test_real_v2_stop_restart_and_task_lease_keep_public_contract(guardian, monkeypatch):
+    import uuid
+
+    provision_task_leases(guardian)
+    epoch = guardian.state()["revocation_epoch"]
+    guardian.stop(0, lambda: None)  # Same state transition as watch startup.
+    assert guardian.state()["version"] == 2
+    assert guardian.state()["revocation_epoch"] != epoch
+    stopped = service.status(guardian, 1000)
+    assert stopped == {
+        "state": "STOPPED",
+        "trusted": True,
+        "generation": guardian.state()["generation"],
+    }
+    guardian.activate_task(
+        0,
+        task_id=str(uuid.uuid4()),
+        grant_sha256="a" * 64,
+        revocation_epoch=guardian.state()["revocation_epoch"],
+        deadline_seconds=120,
+        ready=lambda: True,
+        quiescent=lambda: True,
+    )
+    assert service.status(guardian, 1000)["state"] == "ACTIVE"
+    monkeypatch.setattr(guardian, "policy", lambda: {"operator_uid": os.getuid()})
+    wire = exchange(guardian, service.MAGIC + b"v" * 32)
+    assert json.loads(wire[36:]) == {
+        "state": "ACTIVE",
+        "trusted": True,
+        "generation": guardian.state()["generation"],
+    }
+    assert len(wire) <= 292
+    assert b"revocation_epoch" not in wire and b"task_lease" not in wire
+    guardian.stop(0, lambda: None)
+    assert guardian.state()["version"] == 2
+    assert service.status(guardian, os.getuid())["state"] == "STOPPED"
+
+
+@pytest.mark.parametrize(
+    "corruption",
+    [
+        "unknown",
+        "epoch_type",
+        "epoch_uuid",
+        "previous_stopped",
+        "lease_stopped",
+        "lease_without_epoch",
+        "lease_extra",
+        "lease_task",
+        "lease_hash",
+        "lease_expired",
+        "lease_bool_expiry",
+        "lease_array",
+        "untrusted",
+        "changing_epoch",
+        "changing_lease",
+    ],
+)
+def test_v2_public_status_rejects_invalid_or_changing_private_state(corruption):
+    import copy
+    import time
+    import uuid
+
+    value = {
+        "state": "ACTIVE",
+        "trusted": True,
+        "generation": str(uuid.uuid4()),
+        "revocation_epoch": str(uuid.uuid4()),
+        "task_lease": {
+            "task_id": str(uuid.uuid4()),
+            "grant_sha256": "a" * 64,
+            "expires_at": int(time.time()) + 120,
+        },
+    }
+    if corruption == "unknown":
+        value["unexpected"] = True
+    elif corruption == "epoch_type":
+        value["revocation_epoch"] = None
+    elif corruption == "epoch_uuid":
+        value["revocation_epoch"] = "not-a-uuid"
+    elif corruption == "previous_stopped":
+        value.pop("task_lease")
+        value["state"] = "STOPPED"
+        value["previous_generation"] = str(uuid.uuid4())
+    elif corruption == "lease_stopped":
+        value["state"] = "STOPPED"
+    elif corruption == "lease_without_epoch":
+        value.pop("revocation_epoch")
+    elif corruption == "lease_extra":
+        value["task_lease"]["authority"] = "extra"
+    elif corruption == "lease_task":
+        value["task_lease"]["task_id"] = "invalid"
+    elif corruption == "lease_hash":
+        value["task_lease"]["grant_sha256"] = "A" * 64
+    elif corruption == "lease_expired":
+        value["task_lease"]["expires_at"] = int(time.time()) - 1
+    elif corruption == "lease_bool_expiry":
+        value["task_lease"]["expires_at"] = True
+    elif corruption == "lease_array":
+        value["task_lease"] = []
+    elif corruption == "untrusted":
+        value["trusted"] = False
+    first = copy.deepcopy(value)
+    if corruption == "changing_epoch":
+        first["revocation_epoch"] = str(uuid.uuid4())
+    elif corruption == "changing_lease":
+        first["task_lease"]["grant_sha256"] = "b" * 64
+    states = iter([first, value])
+    controller = SimpleNamespace(status=lambda: next(states), policy=lambda: {"operator_uid": 1000})
+    assert service.status(controller, 1000) == service.UNKNOWN
+
+
+def test_legacy_active_status_with_previous_generation_is_supported(guardian):
+    guardian.write_state("ACTIVE")
+    assert "previous_generation" in guardian.status()
+    result = service.status(guardian, 1000)
+    assert result == {
+        "state": "ACTIVE",
+        "trusted": True,
+        "generation": guardian.state()["generation"],
+    }
+
+
+def test_v2_does_not_weaken_integrity_or_owner_identity(guardian):
+    provision_task_leases(guardian)
+    assert service.status(guardian, 1001) == service.UNKNOWN
+    guardian.policy_path.write_text(guardian.policy_path.read_text() + " ")
+    assert service.status(guardian, 1000) == service.UNKNOWN
