@@ -31,7 +31,7 @@ def service(fixture):
     }
     policy = {
         "operator_uid": 1000,
-        "autonomy_uid": 1001,
+        "autonomy_uid": 995,
         "operator_public_keys": {k: base64.b64encode(v).decode() for k, v in keys.items()},
         "bounded_improvements": {"version": 1, "budget_microusd": 1_000_000, **limits},
     }
@@ -49,7 +49,7 @@ def test_capability_requires_explicit_protected_policy():
             configuration(policy)
 
 
-@pytest.mark.parametrize("actor", [1000, 1001, 2000])
+@pytest.mark.parametrize("actor", [995, 1000, 1001, 2000])
 def test_relay_and_worker_cannot_mutate_coordinator_state(fixture, actor):
     adapter, *_ = service(fixture)
     with pytest.raises(Denied, match="coordinator_peer"):
@@ -119,7 +119,7 @@ def test_readonly_admission_view_never_initializes_or_mutates_schema(fixture):
         grants.ledger,
         keys=keys,
         relay_uid=1000,
-        worker_uid=1001,
+        worker_uid=995,
         guardian=lambda: state,
         offer=lambda *_: None,
         policy_sha256=grants.policy,
@@ -129,7 +129,7 @@ def test_readonly_admission_view_never_initializes_or_mutates_schema(fixture):
     )
     before = grants.ledger.db.total_changes
     with pytest.raises(Denied):
-        view.admit({"approval_id": proposal()["request_id"]}, actor=1001)
+        view.admit({"approval_id": proposal()["request_id"]}, actor=995)
     assert grants.ledger.db.total_changes == before
 
 

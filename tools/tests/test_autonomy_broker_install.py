@@ -1799,7 +1799,8 @@ def _bind_pr145_fixture_to_production_identity(paths, guardian, expected=install
 
     layout = (
         installer.historical_reconciliation_payload_paths()
-        if expected == installer.HISTORICAL_RECONCILIATION_BUNDLE
+        if expected
+        in (installer.HISTORICAL_RECONCILIATION_BUNDLE, installer.CORRECTED_RECONCILIATION_BUNDLE)
         else installer.alpha52_payload_paths()
         if expected == installer.ALPHA52_BUNDLE
         else installer.timed_review_payload_paths()
@@ -1816,7 +1817,8 @@ def _bind_pr145_fixture_to_production_identity(paths, guardian, expected=install
 
     assert len(installed) == (
         49
-        if expected == installer.HISTORICAL_RECONCILIATION_BUNDLE
+        if expected
+        in (installer.HISTORICAL_RECONCILIATION_BUNDLE, installer.CORRECTED_RECONCILIATION_BUNDLE)
         else 48
         if expected == installer.ALPHA52_BUNDLE
         else 40
@@ -1890,6 +1892,7 @@ def test_manual_review_predecessor_exact_pin():
         ("ab84c54f0eb1eebe20250c340124254bfa7515c2", installer.ALPHA51_BUNDLE),
         ("ff352ca4410fe43edcb66568d00f92af1dfe9d6d", installer.ALPHA52_BUNDLE),
         ("9e7c1701bcce5ea9157f3f47e2f07b12c3d4e84c", installer.HISTORICAL_RECONCILIATION_BUNDLE),
+        ("559fdf8483b549bc343623fc0935f885c34d9fa2", installer.CORRECTED_RECONCILIATION_BUNDLE),
     ],
 )
 def test_manual_review_bundle_upgrade_preserves_pending_task_bytes(
@@ -1897,8 +1900,9 @@ def test_manual_review_bundle_upgrade_preserves_pending_task_bytes(
 ):
     files, policy, guardian, commands, _original, paths = rehearsal
     old = (
-        _historical_reconciliation_frozen_payload()
-        if expected == installer.HISTORICAL_RECONCILIATION_BUNDLE
+        _historical_reconciliation_frozen_payload(commit)
+        if expected
+        in (installer.HISTORICAL_RECONCILIATION_BUNDLE, installer.CORRECTED_RECONCILIATION_BUNDLE)
         else _alpha52_frozen_payload()
         if expected == installer.ALPHA52_BUNDLE
         else _pr145_frozen_payload(commit=commit)
@@ -1913,6 +1917,24 @@ def test_manual_review_bundle_upgrade_preserves_pending_task_bytes(
     database.write_bytes(b"preserve original approved task fixture")
     database.chmod(0o660)
     before = database.read_bytes()
+    retained = {}
+    if expected == installer.CORRECTED_RECONCILIATION_BUNDLE:
+        journal = paths["BASE"] / "operator/operations.sqlite3"
+        with sqlite3.connect(journal) as db:
+            db.execute("CREATE TABLE original_calls (id TEXT, status TEXT, result TEXT)")
+            db.execute("CREATE TABLE development_reconciliations (id TEXT, evidence TEXT)")
+            for i in range(4):
+                db.execute("INSERT INTO original_calls VALUES (?, 'uncertain', NULL)", (str(i),))
+                db.execute(
+                    "INSERT INTO development_reconciliations VALUES (?, ?)",
+                    (str(i), '{"successful":false,"replay_permitted":false}'),
+                )
+        retained[journal] = journal.read_bytes()
+        for name in ("recovery-pr163", "recovery-pr164"):
+            record = paths["BASE"] / name / "state.json"
+            record.parent.mkdir()
+            record.write_bytes(b'{"retained_historical_evidence":true}\n')
+            retained[record] = record.read_bytes()
     old_state = guardian.state()
     original_run = subprocess.run
 
@@ -1930,6 +1952,7 @@ def test_manual_review_bundle_upgrade_preserves_pending_task_bytes(
     commands.reset_mock()
     installer.upgrade(files, policy)
     assert database.read_bytes() == before
+    assert all(path.read_bytes() == raw for path, raw in retained.items())
     assert guardian.state() == old_state
     assert guardian.status()["trusted"] is True
 
@@ -1977,8 +2000,7 @@ def test_alpha52_self_consistent_modified_source_manifest_is_rejected(rehearsal)
         installer._verified_current_install(files)
 
 
-def _historical_reconciliation_frozen_payload():
-    commit = "9e7c1701bcce5ea9157f3f47e2f07b12c3d4e84c"
+def _historical_reconciliation_frozen_payload(commit="9e7c1701bcce5ea9157f3f47e2f07b12c3d4e84c"):
     result = _pr145_frozen_payload(commit)
     for path in set(installer.historical_reconciliation_payload_paths()) - set(result):
         source = ("systemd/autonomy/" if path.parent == installer.UNITS else "tools/") + path.name
@@ -2002,7 +2024,10 @@ def test_reconciliation_predecessor_pin_and_inventory_remain_frozen():
     assert installer.fingerprint(installer.payload()) == installer.UPGRADE_BUNDLE
     assert installer.UPGRADE_BUNDLE != installer.HISTORICAL_RECONCILIATION_BUNDLE
     changed = {p for p in old if old[p] != installer.payload()[p]}
-    assert changed == {installer.LIB / "tools/supervised_development_reconciliation.py"}
+    assert changed == {
+        installer.LIB / "tools/supervised_development_reconciliation.py",
+        installer.LIB / "tools/supervised_development_grants.py",
+    }
 
 
 def test_reconciliation_modified_source_cannot_repin_itself(rehearsal):
@@ -2013,6 +2038,38 @@ def test_reconciliation_modified_source_cannot_repin_itself(rehearsal):
     )
     target = paths["LIB"] / "tools/supervised_development_reconciliation.py"
     target.write_bytes(target.read_bytes() + b"# modified source\n")
+    marker = paths["BASE"] / "installed.json"
+    record = json.loads(marker.read_bytes())
+    record["files"][str(target)] = hashlib.sha256(target.read_bytes()).hexdigest()
+    marker.write_bytes(canonical(record))
+    with pytest.raises(Denied, match="upgrade_source_bundle_not_reviewed"):
+        installer._verified_current_install(files)
+
+
+def test_corrected_recovery_predecessor_is_frozen_and_only_grants_change():
+    old = _historical_reconciliation_frozen_payload("559fdf8483b549bc343623fc0935f885c34d9fa2")
+    assert (
+        installer.CORRECTED_RECONCILIATION_BUNDLE
+        == "a5f40a67940811e2d624205a22665fb7683ff5dd2ec8087cf735d92df9c91484"
+    )
+    assert installer.fingerprint(old) == installer.CORRECTED_RECONCILIATION_BUNDLE
+    assert installer.fingerprint(installer.payload()) == installer.UPGRADE_BUNDLE
+    assert {p for p in old if old[p] != installer.payload()[p]} == {
+        installer.LIB / "tools/supervised_development_grants.py"
+    }
+
+
+def test_corrected_recovery_predecessor_cannot_repin_modified_payload(rehearsal):
+    files, policy, guardian, _, _, paths = rehearsal
+    installer.install(
+        _historical_reconciliation_frozen_payload("559fdf8483b549bc343623fc0935f885c34d9fa2"),
+        policy,
+    )
+    _bind_pr145_fixture_to_production_identity(
+        paths, guardian, installer.CORRECTED_RECONCILIATION_BUNDLE
+    )
+    target = paths["LIB"] / "tools/supervised_development_grants.py"
+    target.write_bytes(target.read_bytes() + b"# modified identity boundary\n")
     marker = paths["BASE"] / "installed.json"
     record = json.loads(marker.read_bytes())
     record["files"][str(target)] = hashlib.sha256(target.read_bytes()).hexdigest()

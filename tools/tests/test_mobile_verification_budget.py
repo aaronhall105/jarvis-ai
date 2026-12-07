@@ -82,7 +82,7 @@ def test_verification_time_never_extends_paid_call_window(
     grants.bind_lease(body["request_id"], dict(state), actor=0)
     monkeypatch.setattr(
         "tools.supervised_development_controller._request_protected_admission",
-        lambda request: grants.admit(request, actor=1001),
+        lambda request: grants.admit(request, actor=995),
     )
     controller.start(body["task_id"], current_base_sha=body["source_sha"])
     started = controller.db.execute("SELECT started_at FROM tasks").fetchone()[0]

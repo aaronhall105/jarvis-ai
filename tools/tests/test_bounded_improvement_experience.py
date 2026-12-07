@@ -57,7 +57,7 @@ def experience(tmp_path, fixture, bounded, monkeypatch):
     controller = SupervisedDevelopmentController(tmp_path / "controller.sqlite3")
     monkeypatch.setattr(
         "tools.supervised_development_controller._request_protected_admission",
-        lambda request: grants.admit(request, actor=1001),
+        lambda request: grants.admit(request, actor=995),
     )
     calls = []
     behavior = {"answer": 42}

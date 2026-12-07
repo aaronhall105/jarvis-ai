@@ -55,7 +55,7 @@ def test_real_test_key_approval_crosses_gateway_once_and_status_is_readonly(
             ledger,
             keys=fixture[5],
             relay_uid=1000,
-            worker_uid=1001,
+            worker_uid=995,
             guardian=lambda: state,
             offer=local_offers.request,
             proposal=local_offers.proposal,
