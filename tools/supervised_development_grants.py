@@ -171,7 +171,9 @@ class ImprovementGrants:
             type(relay_uid) is not int
             or relay_uid < 1000
             or type(worker_uid) is not int
-            or worker_uid < 1000
+            # Guardian provisions a non-login system account, not an owner UID.
+            # The installed adapter binds this value to that validated identity.
+            or not 0 < worker_uid < 1000
             or relay_uid == worker_uid
         ):
             raise Denied("improvement_identity_policy")

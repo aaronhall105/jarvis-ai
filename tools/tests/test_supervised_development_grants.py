@@ -36,7 +36,7 @@ def fixture(tmp_path):
         ledger,
         keys=keys,
         relay_uid=1000,
-        worker_uid=1001,
+        worker_uid=995,
         guardian=lambda: state,
         offer=lambda i, r: offers.get((i, r)),
         policy_sha256="e" * 64,
@@ -103,7 +103,7 @@ def test_real_signature_multiple_grants_and_retry_survive_reopen(fixture, tmp_pa
         grants.ledger,
         keys=keys,
         relay_uid=1000,
-        worker_uid=1001,
+        worker_uid=995,
         guardian=lambda: state,
         offer=lambda i, r: offers.get((i, r)),
         policy_sha256="e" * 64,
@@ -135,7 +135,7 @@ def test_no_legacy_signature_upgrade_or_new_grant_in_legacy_broker(fixture):
         _verify_signature(body, keys)
 
 
-@pytest.mark.parametrize("actor", [0, 1001, 1002, -1])
+@pytest.mark.parametrize("actor", [0, 995, 1001, 1002, -1])
 def test_worker_and_unenrolled_peer_cannot_authorize(fixture, actor):
     grants, _, _, proposal, _, _ = fixture
     with pytest.raises(Denied, match="peer"):
@@ -318,3 +318,82 @@ def test_unsigned_mutation_and_wrong_owner_cannot_queue(fixture):
     with pytest.raises(Denied, match="key"):
         grants.approve(sign({**body, "key_id": "f" * 64}), 1000)
     assert not grants.pending()
+
+
+@pytest.mark.parametrize("worker_uid", [1, 995, 999])
+def test_worker_identity_matches_guardian_system_account_contract(fixture, worker_uid):
+    from types import SimpleNamespace
+
+    from tools.autonomy_guardian import validate_identity
+
+    grants, state, offers, _, _, keys = fixture
+    validate_identity(
+        SimpleNamespace(
+            pw_name="jarvis-autonomy",
+            pw_uid=worker_uid,
+            pw_dir="/var/lib/jarvis-autonomy",
+            pw_shell="/usr/sbin/nologin",
+        ),
+        {"jarvis-autonomy"},
+    )
+    view = ImprovementGrants(
+        grants.ledger,
+        keys=keys,
+        relay_uid=1000,
+        worker_uid=worker_uid,
+        guardian=lambda: state,
+        offer=lambda i, r: offers.get((i, r)),
+        policy_sha256=grants.policy,
+        budget_microusd=1_000_000,
+        initialize=False,
+        clock=grants.clock,
+    )
+    assert view.worker_uid == worker_uid
+    # Matching the worker peer does not authorize a missing/synthetic approval.
+    with pytest.raises(Denied, match="improvement_admission_identity"):
+        view.admit({}, actor=worker_uid)
+
+
+@pytest.mark.parametrize(
+    "field,value",
+    [
+        ("worker_uid", 0),
+        ("worker_uid", -1),
+        ("worker_uid", True),
+        ("worker_uid", 995.0),
+        ("worker_uid", "995"),
+        ("worker_uid", None),
+        ("worker_uid", 1000),
+        ("worker_uid", 1001),
+        ("worker_uid", 4294967295),
+        ("relay_uid", 0),
+        ("relay_uid", 995),
+        ("relay_uid", True),
+        ("relay_uid", 1000.0),
+        ("relay_uid", "1000"),
+    ],
+)
+def test_invalid_identity_rejected_before_schema_or_journal_changes(fixture, field, value):
+    grants, state, _, _, _, keys = fixture
+    before = list(grants.ledger.db.iterdump())
+    parameters = {"relay_uid": 1000, "worker_uid": 995, field: value}
+    with pytest.raises(Denied, match="improvement_identity_policy"):
+        ImprovementGrants(
+            grants.ledger,
+            keys=keys,
+            **parameters,
+            guardian=lambda: state,
+            offer=lambda *_: None,
+            policy_sha256=grants.policy,
+            budget_microusd=1_000_000,
+        )
+    assert list(grants.ledger.db.iterdump()) == before
+
+
+@pytest.mark.parametrize("actor", [0, 994, 996, 1000, 1001, -1])
+def test_only_exact_configured_system_worker_can_request_admission(fixture, actor):
+    grants, *_ = fixture
+    before = list(grants.ledger.db.iterdump())
+    with pytest.raises(Denied, match="improvement_worker_peer"):
+        grants.admit({}, actor=actor)
+    assert list(grants.ledger.db.iterdump()) == before

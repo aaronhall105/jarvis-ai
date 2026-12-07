@@ -110,7 +110,9 @@ ALPHA52_BUNDLE = "59b5f3a6e07387a3335e4ae967f3c078dbb7330a48f8ddf7900e2b5c86347f
 HISTORICAL_RECONCILIATION_BUNDLE = (
     "5045002d7da2d570040fef34acd38ce5df839d797d60b09f0cbb2c28754ba027"
 )
-UPGRADE_BUNDLE = "a5f40a67940811e2d624205a22665fb7683ff5dd2ec8087cf735d92df9c91484"
+# Frozen PR164 payload, with completed append-only historical reconciliation.
+CORRECTED_RECONCILIATION_BUNDLE = "a5f40a67940811e2d624205a22665fb7683ff5dd2ec8087cf735d92df9c91484"
+UPGRADE_BUNDLE = "f35fa383a3a031f339cd5046e24baaaa6c3aea109b949c073baf608448df7cee"
 # Exact previously deployed timed-review product; preserve earlier source pins.
 TIMED_REVIEW_BUNDLE = "973dd051e3cc9aab4ac4ec9293b397e33a5180abaf535578454299d51299af41"
 
@@ -497,12 +499,13 @@ def _verified_current_install(files: dict) -> dict:
         ALPHA51_BUNDLE,
         ALPHA52_BUNDLE,
         HISTORICAL_RECONCILIATION_BUNDLE,
+        CORRECTED_RECONCILIATION_BUNDLE,
     ):
         raise Denied("upgrade_source_bundle_not_reviewed")
     recorded = previous.get("files")
     source_paths = (
         historical_reconciliation_payload_paths()
-        if source_bundle == HISTORICAL_RECONCILIATION_BUNDLE
+        if source_bundle in (HISTORICAL_RECONCILIATION_BUNDLE, CORRECTED_RECONCILIATION_BUNDLE)
         else alpha52_payload_paths()
         if source_bundle == ALPHA52_BUNDLE
         else timed_review_payload_paths()
@@ -519,6 +522,7 @@ def _verified_current_install(files: dict) -> dict:
             ALPHA51_BUNDLE,
             ALPHA52_BUNDLE,
             HISTORICAL_RECONCILIATION_BUNDLE,
+            CORRECTED_RECONCILIATION_BUNDLE,
         )
         else current_payload_paths()
     )
@@ -700,6 +704,7 @@ def upgrade(files: dict, policy: dict) -> None:
         ALPHA51_BUNDLE,
         ALPHA52_BUNDLE,
         HISTORICAL_RECONCILIATION_BUNDLE,
+        CORRECTED_RECONCILIATION_BUNDLE,
     ):
         previous = _verified_current_install(files)
         if source_bundle in (
@@ -714,6 +719,7 @@ def upgrade(files: dict, policy: dict) -> None:
             ALPHA51_BUNDLE,
             ALPHA52_BUNDLE,
             HISTORICAL_RECONCILIATION_BUNDLE,
+            CORRECTED_RECONCILIATION_BUNDLE,
         ):
             _require_timed_integration_quiescent()
         managed_sockets = SOCKETS
