@@ -13,13 +13,17 @@ were supplied to those containers. The failed production attempt did not persist
 its two inspect documents, so this reproduction alone does not prove that its
 specific mismatch was exclusively ordering.
 
-`tools.activation_container_verification` provides a pure verifier for the next
+`tools.verify_activation_container` provides a pure verifier for the next
 reviewed continuation. It accepts environment reordering only after rejecting
 duplicate names, malformed entries and missing environment inventories. Names
 and values must match exactly, including empty values and embedded equals signs.
 Errors do not expose values. Image, process configuration, health, persistent
 mounts and isolation checks remain enforced. Mount propagation and duplicate
 destinations are checked as well.
+
+The verifier, its security tests and this review document are outside all ordinary
+improvement-worker edit profiles under the existing policy. No policy expansion
+or production permission change is needed. Regression tests enforce this boundary.
 
 This change does not install a helper, restart a service, enable execution or
 provide a resume command. The canonical production source remains unchanged.

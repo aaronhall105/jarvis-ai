@@ -2,7 +2,7 @@ import copy
 
 import pytest
 
-from tools.activation_container_verification import (
+from tools.verify_activation_container import (
     VerificationError,
     environment,
     verify_environment,
@@ -144,3 +144,17 @@ def test_mount_identity_integrity_and_health(containers, change):
         del after["Config"]["Env"]
     with pytest.raises(VerificationError):
         check(containers)
+
+
+def test_worker_cannot_edit_rollout_verifier_or_security_review_material():
+    from tools.supervised_development_scope import editable_path
+    from tools.supervised_development_profiles import profile_paths
+
+    for path in (
+        "tools/verify_activation_container.py",
+        "tools/tests/test_activation_container_security.py",
+        "docs/alpha52-activation-security.md",
+    ):
+        assert not editable_path(path)
+        for profile in ("python-v1", "android-presentation-v1", "watch-presentation-v1"):
+            assert not profile_paths(profile, [path])
