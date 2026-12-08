@@ -15,7 +15,7 @@ def containers():
     before = {
         "Image": "sha256:fixture",
         "Config": {
-            "Env": ["TOKEN=secret=with=equals", "EMPTY=", "MODE=production"],
+            "Env": ["SETTING=fixture-value=with=equals", "EMPTY=", "MODE=production"],
             "User": "1000",
             "Entrypoint": ["python"],
             "Cmd": ["main.py"],
@@ -73,12 +73,19 @@ def test_ambiguous_environment_fails_closed(value):
 
 @pytest.mark.parametrize(
     "value",
-    [["TOKEN=changed"], [], ["TOKEN=secret=with=equals", "EMPTY=", "MODE=production", "EXTRA=x"]],
+    [
+        ["SETTING=changed"],
+        [],
+        ["SETTING=fixture-value=with=equals", "EMPTY=", "MODE=production", "EXTRA=x"],
+    ],
 )
 def test_actual_changes_fail_without_exposing_values(containers, value):
     with pytest.raises(VerificationError) as error:
         verify_environment(containers[0]["Config"]["Env"], value)
-    assert "secret" not in str(error.value) and "changed" not in str(error.value).split("values")[0]
+    assert (
+        "fixture-value" not in str(error.value)
+        and "changed" not in str(error.value).split("values")[0]
+    )
 
 
 @pytest.mark.parametrize("field", ["User", "Entrypoint", "Cmd", "WorkingDir", "Healthcheck"])
