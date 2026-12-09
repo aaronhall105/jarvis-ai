@@ -2103,3 +2103,21 @@ def test_verifier_correction_preserves_activated_predecessor_and_changes_only_re
     assert len(previous) == 49
     assert installer.fingerprint(previous) == installer.QUALIFICATION_PREDECESSOR_BUNDLE
     assert installer.fingerprint(installer.payload()) == installer.UPGRADE_BUNDLE
+
+
+def test_activated_verifier_predecessor_uses_existing_verified_upgrade_path(rehearsal):
+    files, policy, guardian, _, _, paths = rehearsal
+    old = _historical_reconciliation_frozen_payload("bfba07aaf56cc1fb9674269c53a0e3298e04db96")
+    assert installer.fingerprint(old) == installer.QUALIFICATION_PREDECESSOR_BUNDLE
+    installer.install(old, policy)
+    _bind_pr145_fixture_to_production_identity(
+        paths, guardian, installer.QUALIFICATION_PREDECESSOR_BUNDLE
+    )
+    assert (
+        installer._verified_current_install(files)["bundle"]
+        == installer.QUALIFICATION_PREDECESSOR_BUNDLE
+    )
+    target = paths["LIB"] / "tools/supervised_development_worker.py"
+    target.write_bytes(target.read_bytes() + b"\n# tampered predecessor\n")
+    with pytest.raises(Denied, match="modified"):
+        installer._verified_current_install(files)

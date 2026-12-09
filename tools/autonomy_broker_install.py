@@ -504,12 +504,18 @@ def _verified_current_install(files: dict) -> dict:
         ALPHA52_BUNDLE,
         HISTORICAL_RECONCILIATION_BUNDLE,
         CORRECTED_RECONCILIATION_BUNDLE,
+        QUALIFICATION_PREDECESSOR_BUNDLE,
     ):
         raise Denied("upgrade_source_bundle_not_reviewed")
     recorded = previous.get("files")
     source_paths = (
         historical_reconciliation_payload_paths()
-        if source_bundle in (HISTORICAL_RECONCILIATION_BUNDLE, CORRECTED_RECONCILIATION_BUNDLE)
+        if source_bundle
+        in (
+            HISTORICAL_RECONCILIATION_BUNDLE,
+            CORRECTED_RECONCILIATION_BUNDLE,
+            QUALIFICATION_PREDECESSOR_BUNDLE,
+        )
         else alpha52_payload_paths()
         if source_bundle == ALPHA52_BUNDLE
         else timed_review_payload_paths()
@@ -527,6 +533,7 @@ def _verified_current_install(files: dict) -> dict:
             ALPHA52_BUNDLE,
             HISTORICAL_RECONCILIATION_BUNDLE,
             CORRECTED_RECONCILIATION_BUNDLE,
+            QUALIFICATION_PREDECESSOR_BUNDLE,
         )
         else current_payload_paths()
     )
@@ -709,6 +716,7 @@ def upgrade(files: dict, policy: dict) -> None:
         ALPHA52_BUNDLE,
         HISTORICAL_RECONCILIATION_BUNDLE,
         CORRECTED_RECONCILIATION_BUNDLE,
+        QUALIFICATION_PREDECESSOR_BUNDLE,
     ):
         previous = _verified_current_install(files)
         if source_bundle in (
@@ -724,6 +732,7 @@ def upgrade(files: dict, policy: dict) -> None:
             ALPHA52_BUNDLE,
             HISTORICAL_RECONCILIATION_BUNDLE,
             CORRECTED_RECONCILIATION_BUNDLE,
+            QUALIFICATION_PREDECESSOR_BUNDLE,
         ):
             _require_timed_integration_quiescent()
         managed_sockets = SOCKETS
