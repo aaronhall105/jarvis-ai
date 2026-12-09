@@ -65,3 +65,44 @@ Both offers were displayed unsigned; original rows were preserved and no grants
 were created. Privileged readiness was represented by a checked test boundary;
 this does not substitute for a fresh authenticated inspection of live journals,
 service state, credentials or kernel resource enforcement.
+
+## Confirmed PR167 production result
+
+The next attempt retained its actual before, after and rollback inspect documents.
+The authenticated 20-check investigation confirms that the only HostConfig
+difference after the permitted source substitution was `Binds` list order:
+`config, data, logs, source` became `data, logs, source, config`. All four
+declarations were otherwise identical and unique. All 91 environment values,
+effective mount properties, image and health matched. The earlier environment
+correction worked; the remaining ordered declaration comparison was incomplete.
+
+Bind and structured-mount declarations are now compared by unique destination,
+while preserving each entire declaration. Missing, null and empty inventories
+remain distinct. Malformed declarations, duplicate destinations within or across
+the two formats, ambiguous access modes, actual source/options/propagation
+changes, and a writable source-view declaration are rejected. No mount options
+are normalized and no integrity check is disabled. Structured declarations receive
+the same treatment so an equivalent ordering issue cannot recur in the other
+Docker representation.
+
+The production attempt completed source materialization, quiescence, policy
+configuration, Guardian restart, listener restoration and offline profile
+readiness before the rejection. It never refreshed candidates, prepared offers,
+enabled the timer or ran implementation. The protected investigation verified all
+six configuration rollbacks, six journals, four receipts, unchanged spending and
+approval history, permanent replay denial, prior transactions and Guardian v2
+STOPPED. Only root STOP events were appended to the Guardian audit chain.
+
+The retained transaction and its completed source snapshot must not be overwritten
+or rerun. A later owner-approved continuation must recheck the actual retained
+state and reuse the sealed snapshot if it matches its approved source. A different
+reviewed canonical commit requires its own source-bound proof and distinct
+snapshot; that does not replace or recreate any earlier snapshot. Only rolled-back
+configuration and unfinished activation work may be applied. Existing Guardian
+code, migration, broker installation, receipts and journals are preserved.
+
+Regression coverage includes the recorded production order, all 24 permutations,
+both declaration formats, duplicates on either side, cross-format collisions,
+malformed paths/modes, and changes that would be hidden by looking only at effective
+mounts. These tests supplement the retained real-production evidence; they do not
+claim that the still-unexecuted live offer-preparation stages have passed.
