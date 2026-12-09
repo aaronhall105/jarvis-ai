@@ -112,3 +112,44 @@ optional. This change does not redesign or publish the Android app.
 
 These source regression results do not supersede the pending production-identity
 qualification above. GitHub CI/CodeQL results must bind to the final PR commit.
+
+## Authenticated preflight failure and correction
+
+The attempt recorded in `/var/tmp/jarvis-pr169-evidence-29app0bh/report.json`
+failed before staging inputs or starting a transient qualification unit. Its
+launcher successfully authenticated and captured exit status 1; launcher stderr
+was empty. Both launcher observations reported trusted STOPPED with the same
+Guardian generation, the same failed task and one recorded provider call.
+
+The cause is a qualification-client identity error. The installed status server
+is byte-identical to `tools/autonomy_guardian_status.py`; its `status()` deliberately
+returns UNKNOWN unless the kernel peer UID equals the configured operator UID.
+The privileged helper called it as root (UID 0), although the configured owner is
+UID 1000. No request field or sudo environment variable changes socket peer UID.
+
+The corrected client uses a short-lived, credential-free child with the real
+owner UID and primary GID, clearing supplementary groups when dropping from root.
+It retains the system-manager peer check, fresh challenge, bounded response,
+strict unique JSON and trusted STOPPED check. Neither the server nor Guardian
+policy is changed. Worker identities cannot invoke the owner proxy.
+
+Control flow in the exact failed helper establishes that the pinned package and
+original report, installed 49-file code bundle / 52-entry manifest, original
+failed-task/approval/spending rows, four-receipt count and protected-file reads
+passed before the status error. Those intermediate results were not saved in the
+old report. Full broker/Guardian audit checks and actual worker verification were
+not reached; they must not be described as completed by that attempt.
+
+The procedure now checkpoints each read-only check, records its phase and whether
+launch was attempted, and collects independent failures before enforcing the
+qualification gate. Successful journal evidence survives a later status error.
+Before/after history and audit validation remain mandatory. Tests cover concurrent
+preflight failures and prove that none can start the qualification service.
+
+Additional live read-only review confirmed the current production hardening and
+resource settings, installed sealed Python inventory, timezone/sandbox inputs,
+owner socket permissions (root:aaron 0660), owner UID/GID 1000:1000, worker UID/GID
+995:980, Guardian trusted STOPPED and active research/controller services. The
+actual worker run still requires authenticated execution; simulations and local
+rehearsals are not production qualification. The original reports, failed task,
+expenditure and all live installation state remain unchanged.

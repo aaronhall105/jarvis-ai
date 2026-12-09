@@ -16,16 +16,14 @@ import os
 from pathlib import Path, PurePosixPath
 import pwd
 import re
-import secrets
 import shutil
-import socket
 import stat
-import struct
 import subprocess
 import sys
 import tarfile
 import tempfile
 import types
+import time
 
 CANONICAL = "bfba07aaf56cc1fb9674269c53a0e3298e04db96"
 PREDECESSOR = "f35fa383a3a031f339cd5046e24baaaa6c3aea109b949c073baf608448df7cee"
@@ -67,6 +65,7 @@ WORKER_CODE = """import json,os,pathlib,sys
 root=pathlib.Path(sys.argv[1]); uid=int(sys.argv[2]); gid=int(sys.argv[3])
 assert os.getuid()==uid and os.getgid()==gid and os.getgroups()==[]
 assert not any('KEY' in k or 'TOKEN' in k for k in os.environ)
+print('QUALIFICATION_WORKER_IDENTITY='+json.dumps({'uid':os.getuid(),'gid':os.getgid(),'groups':os.getgroups()}),flush=True)
 sys.path.insert(0,str(root/'input/reviewed'))
 from tools.supervised_development_worker import BoundedDevelopmentWorker
 from tools.supervised_development_qualification import run,forbidden_provider
@@ -174,23 +173,70 @@ def properties(unit, names):
     )
 
 
+GUARDIAN_PROBE = r"""import json,os,secrets,socket,struct,time,uuid
+challenge=b'JGS1'+secrets.token_bytes(32)
+deadline=time.monotonic()+3
+with socket.socket(socket.AF_UNIX,socket.SOCK_STREAM) as connection:
+    connection.settimeout(3)
+    connection.connect('/run/jarvis-autonomy-status/status.sock')
+    pid,uid,gid=struct.unpack('3i',connection.getsockopt(socket.SOL_SOCKET,socket.SO_PEERCRED,12))
+    if pid!=1 or uid not in (0,65534) or gid not in (0,65534):
+        raise RuntimeError('Unauthenticated Guardian status endpoint')
+    connection.sendall(challenge);connection.shutdown(socket.SHUT_WR)
+    raw=bytearray()
+    while True:
+        remaining=deadline-time.monotonic()
+        if remaining<=0: raise TimeoutError('Guardian status deadline')
+        connection.settimeout(remaining)
+        chunk=connection.recv(293-len(raw))
+        if not chunk: break
+        raw.extend(chunk)
+        if len(raw)>292: raise RuntimeError('Oversized Guardian status')
+if time.monotonic()>=deadline or raw[:36]!=challenge:
+    raise RuntimeError('Guardian challenge mismatch')
+def unique(pairs):
+    result={}
+    for key,value in pairs:
+        if key in result: raise RuntimeError('Duplicate Guardian status field')
+        result[key]=value
+    return result
+value=json.loads(raw[36:],object_pairs_hook=unique)
+if not isinstance(value,dict) or set(value)!={'state','trusted','generation'}:
+    raise RuntimeError('Invalid Guardian status shape')
+if value['state'] not in ('STOPPED','ACTIVE') or value['trusted'] is not True:
+    raise RuntimeError('Guardian status unavailable to requester UID '+str(os.getuid()))
+if str(uuid.UUID(value['generation']))!=value['generation']:
+    raise RuntimeError('Invalid Guardian generation')
+print(json.dumps({'requester_uid':os.getuid(),'guardian':value}))
+"""
+
+
 def guardian():
-    challenge = b"JGS1" + secrets.token_bytes(32)
-    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as connection:
-        connection.settimeout(3)
-        connection.connect("/run/jarvis-autonomy-status/status.sock")
-        pid, uid, gid = struct.unpack(
-            "3i", connection.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, 12)
-        )
-        require(pid == 1 and uid in {0, 65534} and gid in {0, 65534}, "Untrusted Guardian endpoint")
-        connection.sendall(challenge)
-        connection.shutdown(socket.SHUT_WR)
-        raw = bytearray()
-        while chunk := connection.recv(293 - len(raw)):
-            raw.extend(chunk)
-            require(len(raw) <= 292, "Oversized Guardian status")
-    require(raw[:36] == challenge, "Guardian challenge mismatch")
-    value = json.loads(raw[36:])
+    # This endpoint deliberately returns UNKNOWN to root and worker identities.
+    # Read it as the configured owner; never relax the server's peer-UID gate.
+    account = pwd.getpwnam("aaron")
+    require(account.pw_uid == 1000, "Unexpected operator identity")
+    require(os.geteuid() in (0, account.pw_uid), "Guardian probe requires owner or coordinator")
+    identity = (
+        {"user": account.pw_uid, "group": account.pw_gid, "extra_groups": []}
+        if os.geteuid() == 0
+        else {}
+    )
+    process = subprocess.run(
+        ["/usr/bin/python3", "-I", "-B", "-c", GUARDIAN_PROBE],
+        stdin=subprocess.DEVNULL,
+        capture_output=True,
+        text=True,
+        timeout=5,
+        env={"PATH": "/usr/bin:/bin", "HOME": "/nonexistent", "LANG": "C.UTF-8"},
+        **identity,
+    )
+    require(
+        process.returncode == 0, "Owner Guardian status probe failed: " + process.stderr[-1000:]
+    )
+    result = json.loads(process.stdout)
+    require(result.get("requester_uid") == account.pw_uid, "Guardian probe identity mismatch")
+    value = result["guardian"]
     require(
         value.get("state") == "STOPPED" and value.get("trusted") is True,
         "Guardian not trusted STOPPED",
@@ -234,39 +280,83 @@ def installed_reader():
     return helper
 
 
-def snapshot(helper, original):
-    records = {str(path): helper.journal_records(path) for path in helper.DATABASES}
-    # Compare all retained failed-task / grant rows against the actual live copies.
-    for index, path in enumerate(helper.DATABASES):
+def collect_check(evidence, name, operation, checkpoint):
+    """Retain each completed read-only check even if a later check fails."""
+    started = time.monotonic()
+    check = evidence.setdefault("checks", {})[name] = {"ok": False}
+    try:
+        result = operation()
+        check["ok"] = True
+        return result
+    except Exception as error:
+        check["error"] = {"type": type(error).__name__, "message": str(error)[:2000]}
+        return None
+    finally:
+        check["duration_ms"] = int((time.monotonic() - started) * 1000)
+        checkpoint()
+
+
+def snapshot(helper, original, evidence, checkpoint):
+    records = {}
+    evidence["journals"] = {}
+
+    def journal(index, path):
+        current = records[str(path)] = helper.journal_records(path)
+        evidence["journals"][str(path)] = helper.record_fingerprints(current)
         old = original["sections"].get("journal_" + str(index), {})
-        current = records[str(path)]
         if not old.get("ok"):
             require(index in (3, 4) and current is None, "Unexpected absent historical journal")
-            continue
+            return
         for table, data in old["evidence"].items():
-            require(current is not None and table in current, "Historical table missing")
+            require(current is not None and table in current, "Historical table missing: " + table)
             columns = ["rowid", *current[table]["columns"]]
             rows = {row[0]: dict(zip(columns, row)) for row in current[table]["records"]}
-            require(
-                all(rows.get(row["rowid"]) == row for row in data["matching_rows"]),
-                "Historical task or spending row changed",
+            for row in data["matching_rows"]:
+                require(
+                    rows.get(row["rowid"]) == row,
+                    "Historical task/spending row changed: " + table + "#" + str(row["rowid"]),
+                )
+
+    def receipts():
+        value = records[str(helper.DATABASES[0])]["development_reconciliations"]
+        require(len(value["records"]) == 4, "Expected four reconciliation receipts")
+        evidence["reconciliation_receipts"] = helper.record_fingerprints({"receipts": value})
+
+    def record(name, operation):
+        evidence[name] = operation()
+
+    try:
+        for index, path in enumerate(helper.DATABASES):
+            collect_check(
+                evidence, "journal_" + str(index), lambda i=index, p=path: journal(i, p), checkpoint
             )
-    receipts = records[str(helper.DATABASES[0])]["development_reconciliations"]
-    require(len(receipts["records"]) == 4, "Expected four reconciliation receipts")
-    protected = {name: digest(read_regular(Path(name))) for name in helper.PROTECTED_PINS}
-    result = {
-        "guardian": guardian(),
-        "journals": {name: helper.record_fingerprints(value) for name, value in records.items()},
-        "reconciliation_receipts": helper.record_fingerprints({"receipts": receipts}),
-        "protected_files": protected,
-        "broker_audits": helper.broker_audit_chains(),
-        "guardian_audit": helper.guardian_audit(),
-        "original_task_and_spending_rows_preserved": True,
-    }
-    for temporary in helper._COPY_ROOTS:
-        temporary.cleanup()
-    helper._COPY_ROOTS.clear()
-    return result, records
+        collect_check(evidence, "reconciliation_receipts", receipts, checkpoint)
+        evidence["protected_files"] = {}
+        for name in helper.PROTECTED_PINS:
+
+            def protected(name=name):
+                evidence["protected_files"][name] = digest(read_regular(Path(name)))
+
+            collect_check(evidence, "protected:" + name, protected, checkpoint)
+        # These checks are independent. A status-client failure must not discard
+        # already collected history or prevent read-only audit validation.
+        for name, operation in (
+            ("guardian", guardian),
+            ("broker_audits", helper.broker_audit_chains),
+            ("guardian_audit", helper.guardian_audit),
+        ):
+            collect_check(evidence, name, lambda n=name, op=operation: record(n, op), checkpoint)
+        evidence["original_task_and_spending_rows_preserved"] = all(
+            evidence["checks"]["journal_" + str(i)]["ok"] for i in range(len(helper.DATABASES))
+        )
+        failures = [name for name, check in evidence["checks"].items() if not check["ok"]]
+        require(not failures, "Read-only evidence checks failed: " + ", ".join(failures))
+        return records
+    finally:
+        for temporary in helper._COPY_ROOTS:
+            temporary.cleanup()
+        helper._COPY_ROOTS.clear()
+        checkpoint()
 
 
 def preserved(before, after, original_records, current_records):
@@ -390,8 +480,15 @@ def main():
     operator_gid = pwd.getpwnam("aaron").pw_gid
     os.chown(retained, 0, operator_gid)
     retained.chmod(0o750)
-    report = {"status": "BLOCKED", "production_mutations": 0, "paid_calls": 0, "steps": {}}
-    helper = stage = None
+    report = {
+        "status": "BLOCKED",
+        "production_mutations": 0,
+        "paid_calls": 0,
+        "steps": {},
+        "qualification_launch_attempted": False,
+        "phase": "input_validation",
+    }
+    helper = stage = original = before_records = None
 
     def save():
         path = retained / "report.json"
@@ -420,28 +517,63 @@ def main():
         original_raw = read_regular(Path(manifest["original_report"]))
         require(digest(original_raw) == EVIDENCE_SHA, "Original retained evidence changed")
         original = json.loads(original_raw)
+        report["steps"]["pinned_inputs_and_original_report"] = "PASS"
+        report["phase"] = "installed_payload_validation"
+        save()
         helper = installed_reader()
-        report["before"], before_records = snapshot(helper, original)
-        actual = properties(CONTROLLER, EXPECTED)
-        report["production_resources_and_hardening"] = actual
-        require(actual == EXPECTED, "Production execution envelope changed")
-        policy = json.loads(read_regular(Path("/etc/jarvis-autonomy/broker.json")))
-        require(
-            policy["bounded_improvements"]
-            == original["sections"]["owner_approval"]["evidence"]["current_limits"],
-            "Approved spending or deadline limits changed",
+        report["steps"]["installed_payload"] = "PASS"
+        report["phase"] = "read_only_preflight"
+        report["before"] = {}
+        before_records = collect_check(
+            report,
+            "snapshot_before",
+            lambda: snapshot(helper, original, report["before"], save),
+            save,
         )
-        report["approved_limits"] = policy["bounded_improvements"]
-        account = pwd.getpwnam("jarvis-autonomy")
-        require(
-            (policy["autonomy_uid"], policy["autonomy_gid"]) == (account.pw_uid, account.pw_gid)
-            and account.pw_uid > 0,
-            "Worker identity mismatch",
-        )
-        from tools.supervised_development_environment import verify_worker_environment
 
-        interpreter = verify_worker_environment()
-        report["sealed_interpreter"] = str(interpreter)
+        def resource_check():
+            actual = report["production_resources_and_hardening"] = properties(CONTROLLER, EXPECTED)
+            require(actual == EXPECTED, "Production execution envelope changed")
+
+        collect_check(report, "production_resources", resource_check, save)
+
+        def identity_check():
+            policy = json.loads(read_regular(Path("/etc/jarvis-autonomy/broker.json")))
+            require(
+                policy["bounded_improvements"]
+                == original["sections"]["owner_approval"]["evidence"]["current_limits"],
+                "Approved spending or deadline limits changed",
+            )
+            require(policy["operator_uid"] == 1000, "Unexpected configured operator identity")
+            account = pwd.getpwnam("jarvis-autonomy")
+            require(
+                (policy["autonomy_uid"], policy["autonomy_gid"]) == (account.pw_uid, account.pw_gid)
+                and account.pw_uid > 0,
+                "Worker identity mismatch",
+            )
+            report["approved_limits"] = policy["bounded_improvements"]
+            report["identities"] = {
+                "coordinator_uid": os.geteuid(),
+                "status_requester_uid": 1000,
+                "worker_uid": account.pw_uid,
+                "worker_gid": account.pw_gid,
+            }
+            return account
+
+        account = collect_check(report, "identity_and_limits", identity_check, save)
+
+        def environment_check():
+            from tools.supervised_development_environment import verify_worker_environment
+
+            interpreter = verify_worker_environment()
+            report["sealed_interpreter"] = str(interpreter)
+            return interpreter
+
+        interpreter = collect_check(report, "sealed_environment", environment_check, save)
+        failures = [name for name, check in report["checks"].items() if not check["ok"]]
+        require(not failures, "Qualification preflight failed: " + ", ".join(failures))
+        report["phase"] = "immutable_input_staging"
+        save()
         stage = Path(tempfile.mkdtemp(prefix="jarvis-pr169-qualification-", dir="/run"))
         stage.chmod(0o755)
         (stage / "input").mkdir(mode=0o755)
@@ -463,6 +595,9 @@ def main():
             "Offline replay differs from original retained evidence",
         )
         report["steps"]["immutable_inputs"] = "PASS"
+        save()
+        report["phase"] = "isolated_qualification"
+        report["qualification_launch_attempted"] = True
         save()
         # No EnvironmentFile, credential, production socket, approval or dispatch.
         with (
@@ -490,17 +625,21 @@ def main():
     except Exception as error:
         report["error"] = {"type": type(error).__name__, "message": str(error)[:2000]}
     finally:
-        if helper is not None and "before" in report:
+        if helper is not None and original is not None:
+            report["after"] = {}
             try:
-                report["after"], after_records = snapshot(helper, original)
-                report["preservation"] = preserved(
-                    report["before"], report["after"], before_records, after_records
-                )
-                require(
-                    digest(read_regular(Path(manifest["original_report"]))) == EVIDENCE_SHA,
-                    "Original retained evidence changed",
-                )
-                report["steps"]["protected_evidence_preserved"] = "PASS"
+                after_records = snapshot(helper, original, report["after"], save)
+                if before_records is not None:
+                    report["preservation"] = preserved(
+                        report["before"], report["after"], before_records, after_records
+                    )
+                    require(
+                        digest(read_regular(Path(manifest["original_report"]))) == EVIDENCE_SHA,
+                        "Original retained evidence changed",
+                    )
+                    report["steps"]["protected_evidence_preserved"] = "PASS"
+                else:
+                    report["steps"]["protected_evidence_preserved"] = "INCOMPLETE_BASELINE"
             except Exception as error:
                 report["preservation_error"] = str(error)[:2000]
         if stage is not None:
