@@ -37,6 +37,9 @@ HELPER = Path(
 HELPER_SHA = "fe6d92106c6a6e2cda92fa542bb4dda3be1f4658bd73d5f7eb90ef99d38d0ebe"
 LIB = Path("/usr/local/libexec/jarvis-autonomy-broker")
 CONTROLLER = "jarvis-autonomy-broker-development-controller.service"
+GUARDIAN_SERVICE = "jarvis-autonomy-guardian.service"
+GUARDIAN_SOURCE = Path("/usr/local/libexec/jarvis-autonomy/guardian.py")
+GUARDIAN_SOURCE_SHA = "e329610146cabb4721b86bf9c99d582e13d0b3b6c65e69aa817536a878d3d03a"
 EXPECTED = {
     "MemoryMax": "4294967296",
     "MemorySwapMax": "0",
@@ -242,6 +245,31 @@ def guardian():
         "Guardian not trusted STOPPED",
     )
     return value
+
+
+def execution_boundary():
+    """Describe the host conflict without launching a worker or relaxing STOP.
+
+    A transient unit, private network and mount namespace do not exempt its
+    host UID from Guardian's process fence. There is no supported diagnostic
+    exception in this installed Guardian. Do not infer one from an idle unit.
+    """
+    account = pwd.getpwnam("jarvis-autonomy")
+    raw = read_regular(GUARDIAN_SOURCE)
+    service = properties(GUARDIAN_SERVICE, ("ActiveState", "SubState", "MainPID"))
+    known = digest(raw) == GUARDIAN_SOURCE_SHA
+    return {
+        "supported": False,
+        "worker_host_uid": account.pw_uid,
+        "guardian_source_sha256": digest(raw),
+        "reviewed_uid_fence": known,
+        "guardian_service": service,
+        "reason": "guardian_stopped_fences_worker_host_uid"
+        if known and service.get("ActiveState") == "active"
+        else "no_reviewed_safe_actual_worker_qualification_boundary",
+        "required_resolution": "Qualify in an independently isolated test machine; "
+        "do not stop, exempt, evade or resume production Guardian for diagnostics.",
+    }
 
 
 def installed_reader():
@@ -570,6 +598,12 @@ def main():
             return interpreter
 
         interpreter = collect_check(report, "sealed_environment", environment_check, save)
+
+        def boundary_check():
+            boundary = report["execution_boundary"] = execution_boundary()
+            require(boundary["supported"], boundary["reason"])
+
+        collect_check(report, "execution_boundary", boundary_check, save)
         failures = [name for name, check in report["checks"].items() if not check["ok"]]
         require(not failures, "Qualification preflight failed: " + ", ".join(failures))
         report["phase"] = "immutable_input_staging"

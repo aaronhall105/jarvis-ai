@@ -84,6 +84,40 @@ def test_transient_unit_copies_production_restrictions_without_live_authority():
     assert "execve" in host.DROP_CODE
 
 
+@pytest.mark.parametrize("active", ["active", "inactive", "failed", "unknown"])
+@pytest.mark.parametrize("reviewed", [False, True])
+def test_execution_boundary_never_exempts_worker_from_guardian(monkeypatch, active, reviewed):
+    from types import SimpleNamespace
+
+    raw = b"fixture of reviewed Guardian"
+    monkeypatch.setattr(host, "GUARDIAN_SOURCE_SHA", host.digest(raw))
+    monkeypatch.setattr(host, "read_regular", lambda path: raw if reviewed else b"changed")
+    monkeypatch.setattr(host.pwd, "getpwnam", lambda name: SimpleNamespace(pw_uid=995))
+    monkeypatch.setattr(host, "properties", lambda *args: {"ActiveState": active, "MainPID": "123"})
+    value = host.execution_boundary()
+    assert value["supported"] is False
+    assert value["worker_host_uid"] == 995
+    assert value["reviewed_uid_fence"] == reviewed
+    assert value["reason"] == (
+        "guardian_stopped_fences_worker_host_uid"
+        if reviewed and active == "active"
+        else "no_reviewed_safe_actual_worker_qualification_boundary"
+    )
+
+
+def test_reviewed_guardian_fences_host_uid_without_diagnostic_exception(monkeypatch):
+    from tools import autonomy_guardian as guardian
+    from unittest.mock import Mock
+
+    systemctl, process = Mock(), Mock()
+    monkeypatch.setattr(guardian, "fixed_systemctl", systemctl)
+    monkeypatch.setattr(guardian, "identity", lambda: 995)
+    monkeypatch.setattr(guardian.subprocess, "run", process)
+    guardian.terminate_autonomy()
+    assert process.call_args.args[0] == ["/usr/bin/pkill", "-KILL", "-u", "995"]
+    assert systemctl.call_count == 2
+
+
 def preservation_fixture(monkeypatch):
     state = {
         "guardian": {"state": "STOPPED"},
@@ -336,8 +370,9 @@ def test_probe_program_enforces_kernel_peer_challenge_and_bounded_unique_json(
 
 
 @pytest.mark.parametrize("preflight_failure", [False, True])
+@pytest.mark.parametrize("boundary_failure", [False, True])
 def test_complete_host_procedure_is_gated_and_retains_each_prerequisite(
-    tmp_path, monkeypatch, capsys, preflight_failure
+    tmp_path, monkeypatch, capsys, preflight_failure, boundary_failure
 ):
     from types import SimpleNamespace
     from tools import supervised_development_environment as environment
@@ -448,6 +483,16 @@ def test_complete_host_procedure_is_gated_and_retains_each_prerequisite(
         return Path("/opt/sealed/bin/python3.14")
 
     monkeypatch.setattr(environment, "verify_worker_environment", sealed)
+    # A supported boundary exists only in this control-flow fixture. Production
+    # has no STOPPED-worker exception; this test is not a qualification.
+    monkeypatch.setattr(
+        host,
+        "execution_boundary",
+        lambda: {
+            "supported": not boundary_failure,
+            "reason": "guardian_stopped_fences_worker_host_uid",
+        },
+    )
     if preflight_failure:
 
         def unavailable():
@@ -457,7 +502,7 @@ def test_complete_host_procedure_is_gated_and_retains_each_prerequisite(
     calls = []
 
     def execute(args, **kwargs):
-        assert not preflight_failure, "A failed prerequisite must prevent unit execution"
+        assert not (preflight_failure or boundary_failure), "Failed preflight must prevent launch"
         assert args[0] == "/usr/bin/systemd-run"
         calls.append(args)
         stage = created[1]
@@ -473,15 +518,19 @@ def test_complete_host_procedure_is_gated_and_retains_each_prerequisite(
     assert len(report["before"]["journals"]) == 6
     assert report["before"]["checks"]["guardian_audit"]["ok"] is True
     assert report["checks"]["identity_and_limits"]["ok"] is True
-    assert report["qualification_launch_attempted"] == (not preflight_failure)
-    assert len(calls) == (0 if preflight_failure else 1)
-    if preflight_failure:
+    blocked = preflight_failure or boundary_failure
+    assert report["qualification_launch_attempted"] == (not blocked)
+    assert len(calls) == (0 if blocked else 1)
+    if blocked:
         assert result == 1 and report["status"] == "BLOCKED"
-        assert {k for k, v in report["checks"].items() if not v["ok"]} == {
-            "snapshot_before",
-            "production_resources",
-            "sealed_environment",
-        }
+        expected = (
+            {"snapshot_before", "production_resources", "sealed_environment"}
+            if preflight_failure
+            else set()
+        )
+        if boundary_failure:
+            expected.add("execution_boundary")
+        assert {k for k, v in report["checks"].items() if not v["ok"]} == expected
         assert report["phase"] == "read_only_preflight"
         assert report["after"]["checks"]["guardian_audit"]["ok"] is True
     else:
