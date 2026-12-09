@@ -1800,7 +1800,11 @@ def _bind_pr145_fixture_to_production_identity(paths, guardian, expected=install
     layout = (
         installer.historical_reconciliation_payload_paths()
         if expected
-        in (installer.HISTORICAL_RECONCILIATION_BUNDLE, installer.CORRECTED_RECONCILIATION_BUNDLE)
+        in (
+            installer.HISTORICAL_RECONCILIATION_BUNDLE,
+            installer.CORRECTED_RECONCILIATION_BUNDLE,
+            installer.QUALIFICATION_PREDECESSOR_BUNDLE,
+        )
         else installer.alpha52_payload_paths()
         if expected == installer.ALPHA52_BUNDLE
         else installer.timed_review_payload_paths()
@@ -1818,7 +1822,11 @@ def _bind_pr145_fixture_to_production_identity(paths, guardian, expected=install
     assert len(installed) == (
         49
         if expected
-        in (installer.HISTORICAL_RECONCILIATION_BUNDLE, installer.CORRECTED_RECONCILIATION_BUNDLE)
+        in (
+            installer.HISTORICAL_RECONCILIATION_BUNDLE,
+            installer.CORRECTED_RECONCILIATION_BUNDLE,
+            installer.QUALIFICATION_PREDECESSOR_BUNDLE,
+        )
         else 48
         if expected == installer.ALPHA52_BUNDLE
         else 40
@@ -1902,7 +1910,11 @@ def test_manual_review_bundle_upgrade_preserves_pending_task_bytes(
     old = (
         _historical_reconciliation_frozen_payload(commit)
         if expected
-        in (installer.HISTORICAL_RECONCILIATION_BUNDLE, installer.CORRECTED_RECONCILIATION_BUNDLE)
+        in (
+            installer.HISTORICAL_RECONCILIATION_BUNDLE,
+            installer.CORRECTED_RECONCILIATION_BUNDLE,
+            installer.QUALIFICATION_PREDECESSOR_BUNDLE,
+        )
         else _alpha52_frozen_payload()
         if expected == installer.ALPHA52_BUNDLE
         else _pr145_frozen_payload(commit=commit)
@@ -2108,7 +2120,11 @@ def test_verifier_correction_preserves_activated_predecessor_and_changes_only_re
 def test_activated_verifier_predecessor_uses_existing_verified_upgrade_path(rehearsal):
     files, policy, guardian, _, _, paths = rehearsal
     old = _historical_reconciliation_frozen_payload("bfba07aaf56cc1fb9674269c53a0e3298e04db96")
-    assert installer.fingerprint(old) == installer.QUALIFICATION_PREDECESSOR_BUNDLE
+    production_paths = installer.historical_reconciliation_payload_paths()
+    assert (
+        installer.fingerprint({production_paths[p]: value for p, value in old.items()})
+        == installer.QUALIFICATION_PREDECESSOR_BUNDLE
+    )
     installer.install(old, policy)
     _bind_pr145_fixture_to_production_identity(
         paths, guardian, installer.QUALIFICATION_PREDECESSOR_BUNDLE

@@ -45,6 +45,10 @@ jobs:
           sudo env DEBIAN_FRONTEND=noninteractive apt-get install --reinstall --no-install-recommends -y tzdata
           sudo chown -R root:root /usr/share/zoneinfo
           sudo chmod -R go-w /usr/share/zoneinfo
+          # Hosted runner /usr/share is also mode 0777; protect the parent
+          # against replacement of the authenticated timezone tree.
+          sudo chown root:root /usr/share
+          sudo chmod go-w /usr/share
           stat -c '%u:%g %a %n' / /usr /usr/share /usr/share/zoneinfo
           # Ubuntu 24.04 mediates capabilities inside unprivileged user namespaces.
           # Use Ubuntu's bwrap-only profile: namespace setup is allowed, while
