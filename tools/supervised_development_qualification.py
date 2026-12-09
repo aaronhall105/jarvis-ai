@@ -65,6 +65,24 @@ def inspect_identity(local: bool) -> dict:
         if Path(sys.executable) != verify_worker_environment():
             raise LifecycleError("qualification_sealed_interpreter")
         evidence["resources"] = qualified_resource_limits()
+        status = dict(
+            line.split(":", 1) for line in Path("/proc/self/status").read_text().splitlines()
+        )
+        if (
+            os.getgroups()
+            or os.getgid() != pwd.getpwnam("jarvis-autonomy").pw_gid
+            or status["NoNewPrivs"].strip() != "1"
+            or int(status["CapEff"].strip(), 16) != 0
+            or status["Seccomp"].strip() != "2"
+        ):
+            raise LifecycleError("qualification_worker_hardening")
+        evidence["hardening"] = {
+            "gid": os.getgid(),
+            "supplementary_groups": os.getgroups(),
+            "no_new_privileges": True,
+            "effective_capabilities": 0,
+            "seccomp_filter": True,
+        }
     return evidence
 
 
@@ -119,6 +137,39 @@ def independent_baseline(workspace, worker, source_sha, tests):
     }
 
 
+def scratch_boundary_proof(worker, workspace):
+    evidence = []
+    for verification, limit in ((False, 1_048_576), (True, 2_097_152)):
+        probe = f"""import errno,json,pathlib,resource,socket
+assert resource.getrlimit(resource.RLIMIT_FSIZE)==({limit},{limit})
+assert resource.getrlimit(resource.RLIMIT_NOFILE)==(128,128)
+assert resource.getrlimit(resource.RLIMIT_NPROC)==(512,512)
+assert resource.getrlimit(resource.RLIMIT_CORE)==(0,0)
+assert [name for _,name in socket.if_nameindex()]==['lo']
+assert not pathlib.Path('/etc/jarvis-autonomy').exists()
+assert not pathlib.Path('/run').exists()
+with open('/tmp/scratch-boundary','wb',buffering=0) as stream:
+    stream.write(b'x'*{limit})
+    try: stream.write(b'x')
+    except OSError as error: assert error.errno==errno.EFBIG
+    else: raise AssertionError('file limit bypassed')
+try: resource.setrlimit(resource.RLIMIT_FSIZE,({limit + 1},{limit + 1}))
+except (ValueError,PermissionError): pass
+else: raise AssertionError('hard limit raised')
+print(json.dumps({{'file_limit':{limit},'verification':{verification},'passed':True}}))
+"""
+        code, output = worker._sandbox_run(
+            workspace,
+            [sys.executable, "-I", "-c", probe],
+            time.monotonic() + 10,
+            verification=verification,
+        )
+        if code:
+            raise LifecycleError("qualification_scratch_boundary_failed")
+        evidence.append(json.loads(output))
+    return evidence
+
+
 def run(source: Path, sha: str, scratch: Path, retained: Path, *, local: bool) -> dict:
     if not re.fullmatch(r"[a-f0-9]{40}", sha):
         raise LifecycleError("qualification_source_invalid")
@@ -158,7 +209,7 @@ def run(source: Path, sha: str, scratch: Path, retained: Path, *, local: bool) -
         report_path.chmod(0o600)
 
     save()
-    for name in ("unchanged", "retained_candidate"):
+    for name in ("unchanged", "retained_candidate", "known_defect"):
         workspace = scratch / name
         entry = report["runs"][name] = {}
         try:
@@ -175,6 +226,14 @@ def run(source: Path, sha: str, scratch: Path, retained: Path, *, local: bool) -
             if name == "retained_candidate":
                 for relative, contents in edits.items():
                     (workspace / relative).write_text(contents)
+            elif name == "known_defect":
+                # Disposable negative control. Keep every original test intact.
+                target = workspace / PATHS[0]
+                original = target.read_text()
+                needle = "return result, tuple(applied)"
+                if original.count(needle) != 1:
+                    raise LifecycleError("qualification_negative_fixture_drift")
+                target.write_text(original.replace(needle, "return text, ()"))
             started = time.monotonic()
             entry["tests"] = worker._verify(
                 workspace, task, started + 120, baseline=name == "unchanged"
@@ -184,6 +243,7 @@ def run(source: Path, sha: str, scratch: Path, retained: Path, *, local: bool) -
                 entry["independent_review"] = independent_baseline(
                     workspace, worker, sha, entry["tests"]
                 )
+                report["scratch_boundaries"] = scratch_boundary_proof(worker, workspace)
             elif entry["tests"]["passed"]:
                 reviewer = TrustedReviewRunner(workspace, base_sha=sha, allowed_paths=PATHS)
                 names, patch = reviewer._scope()
@@ -235,9 +295,30 @@ def run(source: Path, sha: str, scratch: Path, retained: Path, *, local: bool) -
         for name in ("quoted", "hyphen", "whole_word", "multiword")
         if original.get(name) == "The lounge is quiet" and candidate.get(name) != original[name]
     ]
-    report["environment_qualified"] = not local and all(
-        v.get("independent_review", {}).get("verified") is True and "error" not in v
-        for v in report["runs"].values()
+    retained_run = report["runs"]["retained_candidate"]
+    retained_run["semantic_review"] = {
+        "passed": not report["retained_regressions"] and bool(original) and bool(candidate),
+        "regressions": report["retained_regressions"],
+        "authority": "offline qualification only; no result handoff or approval",
+    }
+    report["retained_candidate_rejected"] = bool(report["retained_regressions"])
+    negative = report["runs"]["known_defect"].get("tests", {})
+    report["negative_control_rejected"] = (
+        negative.get("passed") is False
+        and negative.get("error") == "tests_failed"
+        and bool(negative.get("checks"))
+        and negative["checks"][0].get("returncode") == 1
+        and negative["checks"][0].get("test_counts", {}).get("failed", 0) > 0
+    )
+    report["environment_qualified"] = (
+        not local
+        and all(
+            report["runs"][name].get("independent_review", {}).get("verified") is True
+            and "error" not in report["runs"][name]
+            for name in ("unchanged", "retained_candidate")
+        )
+        and report["retained_candidate_rejected"]
+        and report["negative_control_rejected"]
     )
     report["candidate_approved"] = False
     save()

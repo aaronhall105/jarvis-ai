@@ -116,7 +116,8 @@ CORRECTED_RECONCILIATION_BUNDLE = "a5f40a67940811e2d624205a22665fb7683ff5dd2ec80
 QUALIFICATION_PREDECESSOR_BUNDLE = (
     "f35fa383a3a031f339cd5046e24baaaa6c3aea109b949c073baf608448df7cee"
 )
-UPGRADE_BUNDLE = "352e19f2489394943544173dab6189a895ca9f565f19c9fb5d58740c312efead"
+ACTIVATED_MOBILE_RESOURCE_SHA = "92418b7019385642467dfd7b9cdbc1cd9b3aa9308403a157ca6b95b901f486bd"
+UPGRADE_BUNDLE = "94a7e60f9170c45546b55127afe3ce79a90865503a7e08e9b255bf83b54bedff"
 # Exact previously deployed timed-review product; preserve earlier source pins.
 TIMED_REVIEW_BUNDLE = "973dd051e3cc9aab4ac4ec9293b397e33a5180abaf535578454299d51299af41"
 
@@ -541,6 +542,16 @@ def _verified_current_install(files: dict) -> dict:
         str(POLICY),
         str(BASE / "docker-client/config.json"),
     }
+    # Separately approved Alpha52 configuration, outside the frozen code bundle.
+    mobile_resource = UNITS / (CONTROLLER_UNIT + ".d/95-mobile-verification.conf")
+    if (
+        source_bundle == QUALIFICATION_PREDECESSOR_BUNDLE
+        and isinstance(recorded, dict)
+        and str(mobile_resource) in recorded
+    ):
+        if recorded[str(mobile_resource)] != ACTIVATED_MOBILE_RESOURCE_SHA:
+            raise Denied("upgrade_mobile_resources_not_reviewed")
+        expected_paths.add(str(mobile_resource))
     if not isinstance(recorded, dict) or set(recorded) != expected_paths:
         raise Denied("upgrade_source_manifest_invalid")
     verified_payload = {}
@@ -781,6 +792,15 @@ def upgrade(files: dict, policy: dict) -> None:
         str(path): hashlib.sha256(data).hexdigest() for path, (data, _) in entries.items()
     }
     new_digests[str(private)] = private_digest
+    mobile_resource = UNITS / (CONTROLLER_UNIT + ".d/95-mobile-verification.conf")
+    if str(mobile_resource) in previous["files"]:
+        # Preserve the exact activation receipt without rewriting its limits.
+        if (
+            hashlib.sha256(mobile_resource.read_bytes()).hexdigest()
+            != ACTIVATED_MOBILE_RESOURCE_SHA
+        ):
+            raise Denied("upgrade_mobile_resources_modified")
+        new_digests[str(mobile_resource)] = ACTIVATED_MOBILE_RESOURCE_SHA
     new_marker = canonical({"version": 1, "bundle": UPGRADE_BUNDLE, "files": new_digests})
     try:
         for directory, mode_bits in (

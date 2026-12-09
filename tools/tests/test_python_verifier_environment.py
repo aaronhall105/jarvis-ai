@@ -10,7 +10,7 @@ import pytest
 from tools.supervised_development_worker import BoundedDevelopmentWorker, PYTEST_BOOTSTRAP
 
 
-def run_suite(tmp_path, body):
+def run_suite(tmp_path, body, *, verification=False):
     workspace = tmp_path / "workspace"
     workspace.mkdir()
     (workspace / ".git").mkdir()
@@ -32,10 +32,82 @@ def run_suite(tmp_path, body):
             "test_probe.py",
         ],
         time.monotonic() + 30,
+        verification=verification,
     )
     assert (workspace / ".git/HEAD").read_text() == "private original HEAD must stay hidden\n"
     assert not (workspace / "forbidden").exists()
     return result
+
+
+@pytest.mark.parametrize("verification,limit", [(False, 1048576), (True, 2097152)])
+def test_file_allowance_is_verification_only_and_hard_bounded(tmp_path, verification, limit):
+    code, output = run_suite(
+        tmp_path,
+        f"""
+import errno, pathlib, resource
+def test_hard_file_limit():
+    assert resource.getrlimit(resource.RLIMIT_FSIZE) == ({limit}, {limit})
+    assert resource.getrlimit(resource.RLIMIT_NOFILE) == (128, 128)
+    assert resource.getrlimit(resource.RLIMIT_NPROC) == (512, 512)
+    with open('/tmp/boundary', 'wb', buffering=0) as stream:
+        stream.write(b'x' * {limit})
+        try:
+            stream.write(b'x')
+        except OSError as error:
+            assert error.errno == errno.EFBIG
+        else:
+            raise AssertionError('file limit bypassed')
+    assert pathlib.Path('/tmp/boundary').stat().st_size == {limit}
+    try:
+        resource.setrlimit(resource.RLIMIT_FSIZE, ({limit + 1}, {limit + 1}))
+    except (ValueError, PermissionError):
+        pass
+    else:
+        raise AssertionError('hard limit raised')
+""",
+        verification=verification,
+    )
+    assert code == 0, output
+
+
+def test_mandatory_verification_dispatch_receives_scratch_allowance(tmp_path):
+    from tools.tests.test_supervised_development_worker import _repo, _task
+
+    root, sha = _repo(tmp_path)
+    (root / "test_diagnostic.py").write_text(
+        "import resource\n\n\ndef test_allowance():\n"
+        "    assert resource.getrlimit(resource.RLIMIT_FSIZE) == (2097152, 2097152)\n"
+        '    with open("/tmp/oversized-negative-fixture", "wb") as stream:\n'
+        '        stream.write(b"x" * 1048592)\n'
+    )
+    worker = BoundedDevelopmentWorker(root, worktree_root=tmp_path)
+    assert worker._verify(root, _task(sha), time.monotonic() + 30)["passed"]
+
+
+@pytest.mark.parametrize("attack", ["oversized_file", "utf8_bytes", "oversized_patch"])
+def test_generated_files_and_patches_keep_one_mib_limit(tmp_path, attack):
+    from tools.supervised_development_controller import LifecycleError
+    from tools.tests.test_supervised_development_worker import _repo, _task
+
+    root, sha = _repo(tmp_path)
+    target = root / "diagnostic.py"
+    old = target.read_text()
+    if attack == "oversized_patch":
+        old = "#" + "a" * 600_000 + "\n"
+        target.write_text(old)
+        subprocess.run(["git", "-C", str(root), "commit", "-qam", "large original"], check=True)
+        new = "#" + "b" * 600_000 + "\n"
+    else:
+        new = "#" + ("x" * 1_048_576 if attack == "oversized_file" else "é" * 524_288)
+    worker = BoundedDevelopmentWorker(root, worktree_root=tmp_path)
+    with pytest.raises(LifecycleError, match="byte limit exceeded"):
+        worker._apply(
+            root,
+            {"edits": [{"path": "diagnostic.py", "old_text": old, "new_text": new}]},
+            _task(sha),
+        )
+    assert target.read_text() == old
+    assert subprocess.check_output(["git", "-C", str(root), "diff", "HEAD"]) == b""
 
 
 def test_timezone_data_and_sanitized_git_preserve_boundaries(tmp_path):

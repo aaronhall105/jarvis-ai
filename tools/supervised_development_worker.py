@@ -25,6 +25,8 @@ ProviderCall = Callable[[str, str, int], tuple[str, dict[str, Any]]]
 LEGACY_CHECK_NAMES = ("pytest", "ruff", "bandit", "compile")
 CHECK_NAMES = ("pytest", "ruff", "ruff_format", "bandit", "compile")
 PYTEST_RESULT_PREFIX = "JARVIS_EXECUTED_TESTS="
+DEVELOPMENT_FILE_BYTES = 1_048_576
+VERIFICATION_FILE_BYTES = 2_097_152
 PYTEST_BOOTSTRAP = """import gc,importlib.metadata,json,os,sys,pytest
 completion_marker = sys.argv.pop(1)
 # Load verifier and installed plugins before application import paths.
@@ -408,14 +410,24 @@ class BoundedDevelopmentWorker:
             *command,
         ]
 
-    def _sandbox_run(self, workspace: Path, command: list[str], deadline: float) -> tuple[int, str]:
+    def _sandbox_run(
+        self,
+        workspace: Path,
+        command: list[str],
+        deadline: float,
+        *,
+        verification: bool = False,
+    ) -> tuple[int, str]:
         remaining = deadline - time.monotonic()
         if remaining <= 0:
             raise LifecycleError("deadline_expired")
 
         def limits() -> None:
             resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
-            resource.setrlimit(resource.RLIMIT_FSIZE, (1_048_576, 1_048_576))
+            # Only trusted verification dispatch receives the scratch allowance.
+            # Source is still read-only; development and patch limits stay 1 MiB.
+            file_limit = VERIFICATION_FILE_BYTES if verification else DEVELOPMENT_FILE_BYTES
+            resource.setrlimit(resource.RLIMIT_FSIZE, (file_limit, file_limit))
             resource.setrlimit(resource.RLIMIT_NOFILE, (128, 128))
             resource.setrlimit(resource.RLIMIT_NPROC, (512, 512))
             resource.setrlimit(resource.RLIMIT_CPU, (math.ceil(remaining), math.ceil(remaining)))
@@ -565,7 +577,7 @@ class BoundedDevelopmentWorker:
         for name, command in commands.items():
             started = time.monotonic()
             try:
-                code, output = self._sandbox_run(workspace, command, deadline)
+                code, output = self._sandbox_run(workspace, command, deadline, verification=True)
             except (OSError, subprocess.SubprocessError) as exc:
                 raise LifecycleError("verification_interrupted") from exc
             checks.append(
