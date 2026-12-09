@@ -448,6 +448,20 @@ def main():
         (stage / "output").mkdir(mode=0o700)
         os.chown(stage / "output", account.pw_uid, account.pw_gid)
         unpack(archive, manifest, stage / "input")
+        expected_replay = {
+            "task_id": original["task_id"],
+            "sections": {
+                "owner_approval": {
+                    "ok": original["sections"]["owner_approval"]["ok"],
+                    "evidence": {"signed_terms": {"source_sha": CANONICAL}},
+                },
+                "retained_workspaces": original["sections"]["retained_workspaces"],
+            },
+        }
+        require(
+            json.loads(read_regular(stage / "input/retained.json")) == expected_replay,
+            "Offline replay differs from original retained evidence",
+        )
         report["steps"]["immutable_inputs"] = "PASS"
         save()
         # No EnvironmentFile, credential, production socket, approval or dispatch.
@@ -499,6 +513,7 @@ def main():
             report["steps"].get("actual_worker_qualification") == "PASS"
             and report["steps"].get("protected_evidence_preserved") == "PASS"
             and "error" not in report
+            and "retention_error" not in report
         ):
             report["status"] = "PASS"
         save()
