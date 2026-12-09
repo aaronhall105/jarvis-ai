@@ -2027,6 +2027,8 @@ def test_reconciliation_predecessor_pin_and_inventory_remain_frozen():
     assert changed == {
         installer.LIB / "tools/supervised_development_reconciliation.py",
         installer.LIB / "tools/supervised_development_grants.py",
+        installer.LIB / "tools/supervised_development_worker.py",
+        installer.LIB / "tools/supervised_development_runtime.py",
     }
 
 
@@ -2046,7 +2048,7 @@ def test_reconciliation_modified_source_cannot_repin_itself(rehearsal):
         installer._verified_current_install(files)
 
 
-def test_corrected_recovery_predecessor_is_frozen_and_only_grants_change():
+def test_corrected_recovery_predecessor_is_frozen_and_reviewed_changes_are_exact():
     old = _historical_reconciliation_frozen_payload("559fdf8483b549bc343623fc0935f885c34d9fa2")
     assert (
         installer.CORRECTED_RECONCILIATION_BUNDLE
@@ -2055,7 +2057,9 @@ def test_corrected_recovery_predecessor_is_frozen_and_only_grants_change():
     assert installer.fingerprint(old) == installer.CORRECTED_RECONCILIATION_BUNDLE
     assert installer.fingerprint(installer.payload()) == installer.UPGRADE_BUNDLE
     assert {p for p in old if old[p] != installer.payload()[p]} == {
-        installer.LIB / "tools/supervised_development_grants.py"
+        installer.LIB / "tools/supervised_development_grants.py",
+        installer.LIB / "tools/supervised_development_worker.py",
+        installer.LIB / "tools/supervised_development_runtime.py",
     }
 
 
@@ -2076,3 +2080,26 @@ def test_corrected_recovery_predecessor_cannot_repin_modified_payload(rehearsal)
     marker.write_bytes(canonical(record))
     with pytest.raises(Denied, match="upgrade_source_bundle_not_reviewed"):
         installer._verified_current_install(files)
+
+
+def test_verifier_correction_preserves_activated_predecessor_and_changes_only_reviewed_modules():
+    assert installer.QUALIFICATION_PREDECESSOR_BUNDLE == (
+        "f35fa383a3a031f339cd5046e24baaaa6c3aea109b949c073baf608448df7cee"
+    )
+    previous = dict(installer.payload())
+    for name in ("supervised_development_worker.py", "supervised_development_runtime.py"):
+        path = installer.LIB / "tools" / name
+        original = subprocess.check_output(
+            [
+                "git",
+                "-C",
+                str(installer.ROOT),
+                "show",
+                "bfba07aaf56cc1fb9674269c53a0e3298e04db96:tools/" + name,
+            ]
+        )
+        assert previous[path][0] != original
+        previous[path] = (original, previous[path][1])
+    assert len(previous) == 49
+    assert installer.fingerprint(previous) == installer.QUALIFICATION_PREDECESSOR_BUNDLE
+    assert installer.fingerprint(installer.payload()) == installer.UPGRADE_BUNDLE
