@@ -409,3 +409,23 @@ def test_generated_guest_seed_has_no_host_credentials_and_no_package_fetch(monke
     ]
     assert all("ssh_authorized_keys" not in record for record in data["write_files"])
     assert "api_key" not in json.dumps(data).lower()
+
+
+def test_kernel_limit_evidence_requires_the_exact_soft_and_hard_limits():
+    from tools.supervised_development_staging_scenarios import kernel_limit
+
+    sample = {
+        "limits": "Max open files            128                 128                 files\nMax file size             2097152             2097152             bytes\n"
+    }
+    assert kernel_limit(sample, "Max open files", 128)
+    assert kernel_limit(sample, "Max file size", 2097152)
+    assert not kernel_limit(sample, "Max file size", 128)
+    assert not kernel_limit(
+        {
+            "limits": sample["limits"].replace(
+                "128                 files", "1024                files"
+            )
+        },
+        "Max open files",
+        128,
+    )

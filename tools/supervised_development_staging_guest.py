@@ -201,9 +201,9 @@ def provision():
     os.chown(home, 1000, 1000)
     from tools.autonomy_broker_host import CANONICAL
 
-    clone(INPUT / "canonical.bundle", CANONICAL, CANONICAL_SOURCE, owner=1000)
+    clone(INPUT / "canonical-source", CANONICAL, CANONICAL_SOURCE, owner=1000)
     snapshots = home / ".local/share/jarvis-runtime/source-snapshots"
-    clone(INPUT / "canonical.bundle", snapshots / (CANONICAL_SOURCE + "-git"), CANONICAL_SOURCE)
+    clone(INPUT / "canonical-source", snapshots / (CANONICAL_SOURCE + "-git"), CANONICAL_SOURCE)
     for p in (home / "jarvis/.git", home / ".local/share/jarvis-runtime/data"):
         p.mkdir(parents=True, exist_ok=True, mode=0o755)
     from tools import autonomy_broker_install as bi
@@ -244,7 +244,7 @@ def provision():
         ("/var/lib/jarvis-autonomy-broker/development-admission", 0o700),
         ("/var/lib/jarvis-autonomy-broker/development-publication", 0o700),
         ("/var/lib/jarvis-autonomy-broker/work", 0o770),
-        ("/var/lib/jarvis-autonomy-broker/worktrees", 0o700),
+        ("/var/lib/jarvis-autonomy-broker/worktrees", 0o770),
     ]:
         path = Path(p)
         path.mkdir(parents=True, exist_ok=True)
@@ -362,6 +362,37 @@ def provision():
     c = SupervisedDevelopmentController(CONTROLLER_DATABASE, database_mode=0o660)
     c.close()
     os.chown(CONTROLLER_DATABASE, 995, 980)
+    # Reproduce the public ownership/mode/ACL rules, never home contents. The
+    # production worker receives traverse-only ACLs through private ancestors.
+    from tools.supervised_development_staging import PARITY_DIRECTORIES
+    import stat
+
+    parity = read_json(INPUT / "host-parity.json")["directories"]
+    require(set(parity) == set(PARITY_DIRECTORIES), "parity_directory_inventory")
+    for name, metadata in parity.items():
+        path = Path(name)
+        require(not path.is_symlink() and path.is_dir(), "parity_directory_missing")
+        require(
+            metadata["uid"] in (0, 995, 1000)
+            and metadata["gid"] in (0, 980, 1000)
+            and not metadata["mode"] & 0o002,
+            "unsafe_parity_directory_metadata",
+        )
+        os.chown(path, metadata["uid"], metadata["gid"])
+        path.chmod(metadata["mode"])
+        if metadata["acl"] is not None:
+            os.setxattr(
+                path,
+                "system.posix_acl_access",
+                base64.b64decode(metadata["acl"], validate=True),
+                follow_symlinks=False,
+            )
+        observed = path.lstat()
+        require(
+            (observed.st_uid, observed.st_gid, stat.S_IMODE(observed.st_mode))
+            == (metadata["uid"], metadata["gid"], metadata["mode"]),
+            "parity_directory_mismatch",
+        )
     # No historical requests/receipts are imported or synthesized.
     Path("/etc/jarvis-staging/fixtures").mkdir(mode=0o755)
     guardian.integrity()

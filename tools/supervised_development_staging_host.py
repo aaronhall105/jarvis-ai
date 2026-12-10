@@ -154,6 +154,7 @@ def host_preflight():
 
 def protected_guardian():
     import importlib.util
+    import sys
 
     path = Path("/usr/local/libexec/jarvis-autonomy/guardian.py")
     for p in (path, *path.parents):
@@ -163,7 +164,12 @@ def protected_guardian():
         )
     spec = importlib.util.spec_from_file_location("installed_readonly_guardian", path)
     module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
+    previous = sys.dont_write_bytecode
+    try:
+        sys.dont_write_bytecode = True
+        spec.loader.exec_module(module)
+    finally:
+        sys.dont_write_bytecode = previous
     status = module.Guardian().status()
     require(
         status.get("trusted") is True and status.get("state") == "STOPPED",

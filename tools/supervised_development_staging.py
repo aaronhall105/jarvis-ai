@@ -18,6 +18,25 @@ from typing import Any
 
 CANONICAL_SOURCE = "bfba07aaf56cc1fb9674269c53a0e3298e04db96"
 CANDIDATE_SOURCE = "7bc60545058fdfe53cd16a9b4769840768105df0"
+PARITY_DIRECTORIES = (
+    "/home/aaron",
+    "/home/aaron/.local",
+    "/home/aaron/.local/share",
+    "/home/aaron/.local/share/jarvis-runtime",
+    "/home/aaron/.local/share/jarvis-runtime/source-snapshots",
+    "/home/aaron/jarvis-unified-production-worktree",
+    "/home/aaron/jarvis",
+    "/home/aaron/jarvis/.git",
+    "/home/aaron/.local/share/jarvis-runtime/data",
+    "/var/lib/jarvis-autonomy",
+    "/var/lib/jarvis-autonomy/work",
+    "/var/lib/jarvis-autonomy-broker",
+    "/var/lib/jarvis-autonomy-broker/work",
+    "/var/lib/jarvis-autonomy-broker/worktrees",
+    "/var/lib/jarvis-autonomy-broker/operator",
+    "/var/lib/jarvis-autonomy-broker/development-admission",
+    "/var/lib/jarvis-autonomy-guardian",
+)
 LIMITS = {
     "total_budget_microusd": 1_000_000,
     "per_improvement_microusd": 250_000,

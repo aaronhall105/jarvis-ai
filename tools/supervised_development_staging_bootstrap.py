@@ -207,6 +207,9 @@ def qualify():
         != parity["apparmor_enabled"]
     ):
         raise RuntimeError("guest_apparmor_activation_mismatch")
+    profiles = Path("/sys/kernel/security/apparmor/profiles").read_text().splitlines()
+    if not {"bwrap (enforce)", "unpriv_bwrap (enforce)"}.issubset(profiles):
+        raise RuntimeError("guest_bubblewrap_profiles_not_enforcing")
     for name in (
         "kernel.unprivileged_userns_clone",
         "kernel.apparmor_restrict_unprivileged_userns",

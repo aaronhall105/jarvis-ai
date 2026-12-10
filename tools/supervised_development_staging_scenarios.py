@@ -168,6 +168,15 @@ def worker_processes():
     return found
 
 
+def kernel_limit(sample, label, value):
+    lines = [
+        line[len(label) :].split()
+        for line in sample["limits"].splitlines()
+        if line.startswith(label)
+    ]
+    return len(lines) == 1 and lines[0][:2] == [str(value), str(value)]
+
+
 class Driver:
     def __init__(self):
         self.manifest = guest_gate(root=True)
@@ -470,6 +479,15 @@ class Driver:
         self.check(
             any(CONTROLLER in s["cgroup"] for s in self.samples), "worker_in_controller_cgroup"
         )
+        self.check(
+            any(
+                s["user_namespace"] != workers[0]["user_namespace"]
+                and s["net_namespace"] != workers[0]["net_namespace"]
+                and int(s["capabilities"], 16) == 0
+                for s in self.samples
+            ),
+            "generated_commands_have_separate_user_and_network_namespaces",
+        )
         props = dict(
             line.split("=", 1)
             for line in systemctl("show", CONTROLLER).stdout.splitlines()
@@ -588,13 +606,15 @@ class Driver:
         self.kernel()
         # These are kernel observations from actual children, not configured values.
         self.check(
-            any("2097152" in s["limits"] for s in self.samples), "verification_two_mib_kernel_limit"
+            any(kernel_limit(s, "Max file size", 2097152) for s in self.samples),
+            "verification_two_mib_kernel_limit",
         )
         self.check(
-            any("1048576" in s["limits"] for s in self.samples), "development_one_mib_kernel_limit"
+            any(kernel_limit(s, "Max file size", 1048576) for s in self.samples),
+            "development_one_mib_kernel_limit",
         )
         self.check(
-            any("Max open files" in s["limits"] and "128" in s["limits"] for s in self.samples),
+            any(kernel_limit(s, "Max open files", 128) for s in self.samples),
             "descriptor_limit_retained",
         )
         from tools.supervised_development_edits import apply_incremental_edits, StructuredEditError

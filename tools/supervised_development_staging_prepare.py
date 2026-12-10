@@ -5,6 +5,10 @@ from __future__ import annotations
 import argparse
 import json
 import hashlib
+import os
+import stat
+import errno
+import base64
 from pathlib import Path
 import shutil
 import subprocess
@@ -67,25 +71,60 @@ def prepare(inputs: Path, destination: Path):
         t.extractall(source, filter="data")
     if any(p.is_symlink() for p in source.rglob("*")):
         raise RuntimeError("source_archive_symlink")
-    # Only the reviewed source history is imported, not Git configuration, host
-    # workspaces, SSH credentials, databases, protected receipts or user homes.
+    # A single-commit snapshot avoids exporting unrelated repository history.
+    # Preserve its genuine commit/tree hashes and Git shallow boundary; a shallow
+    # Git bundle cannot represent that boundary and must not be used here.
+    snapshot = media / "canonical-source"
+    git_env = {
+        "PATH": "/usr/bin:/bin",
+        "LANG": "C.UTF-8",
+        "HOME": "/nonexistent",
+        "GIT_CONFIG_NOSYSTEM": "1",
+        "GIT_CONFIG_GLOBAL": "/dev/null",
+        "GIT_TERMINAL_PROMPT": "0",
+    }
     subprocess.run(
         [
             "git",
-            "bundle",
-            "create",
-            str(media / "canonical.bundle"),
-            "refs/heads/jarvis/unified-production",
+            "clone",
+            "--depth=1",
+            "--single-branch",
+            "--no-tags",
+            "--branch=jarvis/unified-production",
+            "file:///home/aaron/jarvis-unified-production-worktree",
+            str(snapshot),
         ],
-        cwd="/home/aaron/jarvis-unified-production-worktree",
         check=True,
         capture_output=True,
+        env=git_env,
     )
-    head = subprocess.check_output(
-        ["git", "bundle", "list-heads", str(media / "canonical.bundle")], text=True
-    ).split()
-    if head != [CANONICAL_SOURCE, "refs/heads/jarvis/unified-production"]:
-        raise RuntimeError("canonical_bundle_source_changed")
+    subprocess.run(
+        ["git", "-C", str(snapshot), "remote", "remove", "origin"],
+        check=True,
+        capture_output=True,
+        env=git_env,
+    )
+
+    def snapshot_git(*args):
+        return subprocess.check_output(
+            ["git", "-C", str(snapshot), *args], text=True, env=git_env
+        ).strip()
+
+    if (
+        snapshot_git("rev-parse", "HEAD") != CANONICAL_SOURCE
+        or snapshot_git("rev-list", "--count", "--all") != "1"
+        or snapshot_git("remote")
+        or snapshot_git("status", "--porcelain")
+    ):
+        raise RuntimeError("canonical_snapshot_source_changed")
+    subprocess.run(
+        ["git", "-C", str(snapshot), "fsck", "--full", "--no-reflogs"],
+        check=True,
+        capture_output=True,
+        env=git_env,
+    )
+    if any(p.is_symlink() for p in snapshot.rglob("*")):
+        raise RuntimeError("canonical_snapshot_symlink")
     from tools.supervised_development_staging_assets import cloud_image, packages
 
     proof = {
@@ -119,11 +158,11 @@ def prepare(inputs: Path, destination: Path):
         ):
             shutil.copyfile(p, evidence / p.name)
     for name in (
-        "authenticated-inputs-v1.json",
         "guest-package-simulation-v4.txt",
         "image-readonly-partition-v2.json",
     ):
         shutil.copyfile(inputs / "evidence" / name, evidence / name)
+    save_new(evidence / "authenticated-inputs-v1.json", proof)
     for package in proof["packages"].values():
         for field in ("index", "release"):
             original = Path(package[field])
@@ -160,6 +199,34 @@ def prepare(inputs: Path, destination: Path):
         Path("/usr/bin/bwrap"),
         Path("/etc/apparmor.d/bwrap-userns-restrict"),
     ]
+    for name in (
+        "/etc/apparmor.d/local/bwrap-userns-restrict",
+        "/etc/apparmor.d/local/unpriv_bwrap",
+    ):
+        if Path(name).exists():
+            raise RuntimeError("local_sandbox_policy_requires_explicit_guest_replication:" + name)
+    from tools.supervised_development_staging import PARITY_DIRECTORIES
+
+    directories = {}
+    for name in PARITY_DIRECTORIES:
+        path = Path(name)
+        info = path.lstat()
+        if not stat.S_ISDIR(info.st_mode):
+            raise RuntimeError("production_parity_directory_not_regular:" + name)
+        try:
+            acl = base64.b64encode(
+                os.getxattr(path, "system.posix_acl_access", follow_symlinks=False)
+            ).decode()
+        except OSError as exc:
+            if exc.errno != errno.ENODATA:
+                raise
+            acl = None
+        directories[name] = {
+            "uid": info.st_uid,
+            "gid": info.st_gid,
+            "mode": stat.S_IMODE(info.st_mode),
+            "acl": acl,
+        }
     save_new(
         media / "host-parity.json",
         {
@@ -167,6 +234,7 @@ def prepare(inputs: Path, destination: Path):
             "controller_properties": EXPECTED,
             "kernel": "7.0.0-43-generic",
             "apparmor_enabled": Path("/sys/module/apparmor/parameters/enabled").read_text().strip(),
+            "directories": directories,
         },
         mode=0o644,
     )
@@ -222,7 +290,9 @@ def prepare(inputs: Path, destination: Path):
         "signed_package_inventory": sha_file(evidence / "authenticated-inputs-v1.json"),
         "sealed_python_bundle": trees["python"]["inventory"]["sha256"],
         "sealed_mobile_bundle": trees["mobile"]["inventory"]["sha256"],
-        "reviewed_source_bundle": sha_file(media / "canonical.bundle"),
+        "reviewed_source_bundle": hashlib.sha256(
+            json.dumps(inventory(snapshot), sort_keys=True, separators=(",", ":")).encode()
+        ).hexdigest(),
         "guest_provisioner": sha_file(source / "tools/supervised_development_staging_guest.py"),
         "staging_entry_wrapper": hashlib.sha256(ENTRY.encode()).hexdigest(),
         "scenario_fixtures": sha_file(source / "tools/supervised_development_staging_scenarios.py"),

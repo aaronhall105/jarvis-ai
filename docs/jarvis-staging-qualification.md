@@ -53,7 +53,9 @@ The image also assigns UID 995 to `messagebus`. Only in this fresh guest, after
 its service/socket are stopped and quiescence is verified, that account is moved
 to unused UID 990 before the kernel reboot. Jarvis then receives its real worker
 UID:GID 995:980, integration 994:979 and owner 1000:1000. A collision or unexpected
-identity blocks provisioning. No host account or group changes are proposed.
+identity blocks provisioning. No host account or group changes are proposed. Public directory ownership, modes
+and the production worker’s traverse-only ACLs are also captured and reproduced;
+the guest does not substitute broadly readable home directories.
 
 Public input/provenance reports are under
 `~/.local/share/jarvis-release-preparation/alpha52/staging-implementation/`.
@@ -95,7 +97,7 @@ The VM has no NIC, host network, port forwarding, 9p/virtiofs, shared directory,
 clipboard, guest agent, SSH-agent forwarding, USB passthrough or Docker socket.
 Production homes, credentials, Guardian/broker state and sockets are inaccessible
 to its host process. No production database, journal, signing key, approval or
-spending record enters the VM. Only reviewed public source and explicitly
+spending record enters the VM. Only a single-commit snapshot of reviewed public source and explicitly
 inventoried sealed dependencies are imported on a read-only ISO.
 
 The host package proposal adds 19 packages with no upgrades/removals. QEMU is
@@ -220,3 +222,16 @@ fresh source-bound qualification; existing evidence is preserved.
 References: [QEMU security](https://www.qemu.org/docs/master/system/security.html),
 [Ubuntu cloud images](https://cloud-images.ubuntu.com/releases/resolute/release/),
 [Ubuntu QEMU](https://ubuntu.com/server/docs/virtualization-qemu/).
+
+## Preparation checks
+
+Repository regression before the final packaging refinements: **3,620 passed,
+14 existing skips, 170 subtests passed**. Subsequent focused preparation tests
+cover the refined boundaries; final GitHub CI checks the exact pushed source.
+Ruff correctness/format, high-severity Bandit (including the new staging tools)
+and the unchanged product baseline passed. The existing Starlette/httpx
+deprecation warning remains. A disposable single-commit Git snapshot passed the
+existing sealed-snapshot validator without copying unrelated source history.
+
+These results qualify source preparation, not the guest kernel/process lifecycle.
+The 21 VM scenarios remain explicitly NOT_RUN until infrastructure approval.
