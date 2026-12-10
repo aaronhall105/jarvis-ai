@@ -1,0 +1,862 @@
+"""Real-process scenarios in a fresh offline VM, never callable on production.
+
+The controller, admission sockets, Guardian and verifier are the real processes.
+Only the provider transport is replaced, in the separately fingerprinted guest
+entry. Test owner signatures use a fresh guest key. No production evidence is
+imported. A scenario cannot PASS merely because a subprocess returned zero.
+"""
+
+from __future__ import annotations
+
+import base64
+import copy
+import hashlib
+import json
+import os
+from pathlib import Path
+import socket
+import sqlite3
+import struct
+import subprocess
+import sys
+import time
+import threading
+import traceback
+
+from tools.supervised_development_staging import CANONICAL_SOURCE, SCENARIOS
+from tools.supervised_development_staging_guest import (
+    INPUT,
+    LIB,
+    STATE,
+    guest_gate,
+    require,
+    write_new,
+)
+from tools.supervised_development_staging_io import encoded, frame, read_json, save_new
+
+CONTROLLER = "jarvis-autonomy-broker-development-controller.service"
+SOCKET = "/run/jarvis-autonomy-broker/operator.sock"
+DATABASE = Path("/var/lib/jarvis-autonomy-broker/work/supervised-development.sqlite3")
+OPERATOR_DB = Path("/var/lib/jarvis-autonomy-broker/operator/operations.sqlite3")
+SOURCE = Path("/home/aaron/jarvis-unified-production-worktree")
+SPEECH = "bridge/app/speech_corrections.py"
+TERMINAL = {
+    "ready_for_release",
+    "failed",
+    "blocked",
+    "reconciliation_required",
+    "revoked",
+    "expired",
+}
+SENTINEL = "staging-offline-no-provider-credential"
+
+
+def ipc(body):
+    from tools.autonomy_broker_ipc import receive
+
+    raw = encoded(body)
+    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as connection:
+        connection.settimeout(5)
+        connection.connect(SOCKET)
+        _, uid, _ = struct.unpack(
+            "3i", connection.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, 12)
+        )
+        require(uid == 0, "operator_server_identity")
+        connection.sendall(struct.pack("!I", len(raw)) + raw)
+        return json.loads(receive(connection))
+
+
+def sign(body, *, wrong=False):
+    from cryptography.hazmat.primitives import hashes, serialization
+    from cryptography.hazmat.primitives.asymmetric import ec
+    from tools.supervised_development_grants import DOMAIN, MOBILE_DOMAIN
+
+    require(os.getuid() == 1000, "test_owner_identity")
+    key = (
+        ec.generate_private_key(ec.SECP256R1())
+        if wrong
+        else serialization.load_pem_private_key(
+            Path("/home/aaron/.local/share/jarvis-staging/owner.pem").read_bytes(), None
+        )
+    )
+    public = key.public_key().public_bytes(
+        serialization.Encoding.DER, serialization.PublicFormat.SubjectPublicKeyInfo
+    )
+    value = {**body, "key_id": hashlib.sha256(public).hexdigest()}
+    value["signature"] = base64.b64encode(
+        key.sign(
+            (MOBILE_DOMAIN if body["version"] == 2 else DOMAIN) + encoded(value),
+            ec.ECDSA(hashes.SHA256()),
+        )
+    ).decode()
+    return value
+
+
+def owner(action, body):
+    # Actual setuid child -> SO_PEERCRED=1000; no caller-provided actor field.
+    p = subprocess.run(
+        ["/usr/bin/python3", "-I", "-B", str(LIB / "staging-driver.py"), "owner", action],
+        input=encoded(body),
+        capture_output=True,
+        timeout=15,
+        user=1000,
+        group=1000,
+        extra_groups=[],
+        env={"PATH": "/usr/bin:/bin", "HOME": "/home/aaron", "LANG": "C.UTF-8"},
+    )
+    require(p.returncode == 0, "owner_client_failed:" + p.stderr.decode(errors="replace")[-2000:])
+    return json.loads(p.stdout)
+
+
+def systemctl(*args):
+    return subprocess.run(
+        ["/usr/bin/systemctl", *args], capture_output=True, text=True, timeout=40, check=True
+    )
+
+
+def rows(path, query, parameters=()):
+    with sqlite3.connect(f"file:{path}?mode=ro", uri=True) as db:
+        db.row_factory = sqlite3.Row
+        db.execute("PRAGMA query_only=ON")
+        db.execute("PRAGMA trusted_schema=OFF")
+        return [dict(row) for row in db.execute(query, parameters)]
+
+
+def tasks():
+    return rows(DATABASE, "SELECT * FROM tasks")
+
+
+def calls():
+    return rows(DATABASE, "SELECT * FROM calls")
+
+
+def worker_processes():
+    found = []
+    for p in Path("/proc").iterdir():
+        if not p.name.isdigit():
+            continue
+        try:
+            status = dict(
+                line.split(":", 1)
+                for line in (p / "status").read_text().splitlines()
+                if ":" in line
+            )
+            if status["Uid"].split() != ["995"] * 4:
+                continue
+            found.append(
+                {
+                    "pid": int(p.name),
+                    "gid": status["Gid"].split(),
+                    "groups": status["Groups"].split(),
+                    "nnp": status["NoNewPrivs"].strip(),
+                    "capabilities": status["CapEff"].strip(),
+                    "seccomp": status["Seccomp"].strip(),
+                    "cgroup": (p / "cgroup").read_text(),
+                    "limits": (p / "limits").read_text(),
+                    "command": (p / "cmdline")
+                    .read_bytes()
+                    .replace(b"\0", b" ")
+                    .decode(errors="replace")[:1500],
+                    "user_namespace": os.readlink(p / "ns/user"),
+                    "net_namespace": os.readlink(p / "ns/net"),
+                    "executable": os.readlink(p / "exe"),
+                    "apparmor": (p / "attr/current").read_text().strip(),
+                }
+            )
+        except (FileNotFoundError, ProcessLookupError, PermissionError):
+            continue
+    return found
+
+
+class Driver:
+    def __init__(self):
+        self.manifest = guest_gate(root=True)
+        self.scenario = self.manifest["scenario"]
+        require(self.scenario in SCENARIOS, "unknown_scenario")
+        from tools.autonomy_guardian import Guardian
+
+        self.guardian = Guardian()
+        self.sequence = 0
+        self.assertions = []
+        self.samples = []
+        self.started = time.monotonic()
+        self.policy = read_json(Path("/etc/jarvis-autonomy/broker.json"))
+        self.offers = []
+        self.monitor_stop = threading.Event()
+
+    def monitor(self):
+        seen = set()
+        while not self.monitor_stop.wait(0.02):
+            for sample in worker_processes():
+                key = hashlib.sha256(encoded(sample)).hexdigest()
+                if key not in seen and len(seen) < 512:
+                    seen.add(key)
+                    self.samples.append(sample)
+
+    def event(self, name, **data):
+        value = {
+            "run_id": self.manifest["run_id"],
+            "source": self.manifest["harness_source"],
+            "scenario": self.scenario,
+            "sequence": self.sequence,
+            "event": name,
+            **data,
+        }
+        self.sequence += 1
+        raw = frame(value)
+        with open("/dev/ttyS1", "wb", buffering=0) as stream:
+            stream.write(raw)
+        save_new(STATE / f"event-{self.sequence:04}.json", value)
+
+    def check(self, condition, name, evidence=None):
+        self.event("assertion", name=name, passed=bool(condition), evidence=evidence)
+        require(condition, name)
+        self.assertions.append(name)
+
+    def status(self):
+        reply = owner(
+            "ipc", {"version": 1, "action": "improvement_status", "limit": 50, "offset": 0}
+        )
+        require(reply.get("ok") is True, "status_denied")
+        return reply["result"]
+
+    def stopped(self):
+        value = self.guardian.status()
+        return (
+            value.get("trusted") is True
+            and value.get("state") == "STOPPED"
+            and not worker_processes()
+        )
+
+    def offer(self, *, profile="python-v1", defective=False, delay=0, retained=False):
+        from tools.supervised_development_improvement_service import prepare_candidate, root_request
+        from tools.supervised_development_pipeline import GovernorTask
+        from tools.supervised_development_worker import BoundedDevelopmentWorker
+        from tools.supervised_development_profiles import MOBILE_PATHS
+
+        path = (
+            SPEECH
+            if profile == "python-v1"
+            else sorted(p for p in MOBILE_PATHS[profile] if p.endswith(".xml"))[0]
+        )
+        paths = [path]
+        if retained:
+            retained_files = read_json(INPUT / "retained-code.json")
+            paths = sorted(retained_files)
+        detail = "Verify a bounded staging-only explanatory comment with unchanged application behaviour."
+        identifier = hashlib.sha256(
+            (self.manifest["run_id"] + ":" + str(len(self.offers))).encode()
+        ).hexdigest()
+        candidate = {
+            "eligible": True,
+            "candidate_id": identifier,
+            "current_source_sha": CANONICAL_SOURCE,
+            "allowed_paths": paths,
+            "summary": detail,
+            "evidence": {
+                "profile": profile,
+                "display_title": "Isolated qualification example",
+                "expected_benefit": "Demonstrate verified task completion without changing production.",
+                "acceptance_criteria": [
+                    "All mandatory checks pass.",
+                    "Existing behaviour and permissions are preserved.",
+                ],
+            },
+        }
+        prepared = prepare_candidate(candidate, self.policy)
+        require(prepared is not None and prepared["ready"] is True, "trusted_preparation_failed")
+        root_request("offer", candidate={"id": identifier, "revision": 1, "prepared": prepared})
+        offer = next(o for o in self.status()["offers"] if o["id"] == identifier)
+        request = offer["request"]
+        require(request is not None, "offer_not_available")
+        task = GovernorTask(
+            objective=detail,
+            source_sha=CANONICAL_SOURCE,
+            allowed_paths=tuple(sorted(paths)),
+            provider="openai",
+            model=request["model"],
+            max_calls=1,
+            max_cost_usd=0.25,
+            deadline_seconds=120,
+            owner_id="staging",
+            request_ref=request["request_id"],
+            approval_version=3,
+            profile=profile,
+            max_input_tokens=32768,
+            max_output_tokens=4000,
+            verification_seconds=request.get("verification_seconds", 0),
+        )
+        files = {p: (SOURCE / p).read_text() for p in paths}
+        worker = BoundedDevelopmentWorker(
+            SOURCE,
+            worktree_root=Path("/var/lib/jarvis-autonomy-broker/worktrees"),
+            input_price_per_million=1,
+            output_price_per_million=1,
+            max_input_tokens=32768,
+        )
+        edits = []
+        for p, original in files.items():
+            if retained:
+                revised = retained_files[p]
+            elif defective:
+                require("return result, tuple(applied)" in original, "negative_fixture_anchor")
+                revised = original.replace("return result, tuple(applied)", "return text, ()")
+            elif p.endswith(".xml"):
+                revised = original.replace(
+                    "</resources>", "<!-- Isolated staging qualification. -->\n</resources>"
+                )
+            else:
+                revised = original + "\n# Isolated staging qualification; no behaviour change.\n"
+            require(revised != original, "fixture_must_change_source")
+            edits.append({"path": p, "old_text": original, "new_text": revised})
+        response = json.dumps(
+            {
+                "protocol_version": 1,
+                "explanation": "Deterministic offline staging fixture.",
+                "edits": edits,
+            }
+        )
+        fixture = {
+            "version": 1,
+            "model": request["model"],
+            "prompt_sha256": hashlib.sha256(worker._prompt(task, files).encode()).hexdigest(),
+            "response": response,
+            "usage": {"input_tokens": 100, "output_tokens": 40},
+            "delay_seconds": delay,
+        }
+        write_new(
+            Path("/etc/jarvis-staging/fixtures") / (request["task_id"] + ".json"),
+            encoded(
+                {
+                    "run_id": self.manifest["run_id"],
+                    "task_id": request["task_id"],
+                    "source": CANONICAL_SOURCE,
+                    "fixture": fixture,
+                }
+            ),
+            0o444,
+        )
+        self.offers.append(offer)
+        self.event("offer", id=identifier, task_id=request["task_id"], profile=profile)
+        return offer
+
+    def approve(self, offer):
+        body = owner("sign", offer["request"])
+        result = owner("ipc", body)
+        self.check(result.get("ok") is True, "genuine_test_owner_approval", result)
+        return body
+
+    def wait(self, offer, *, terminal=True, call=False):
+        deadline = time.monotonic() + (440 if offer["request"]["profile"] != "python-v1" else 140)
+        while time.monotonic() < deadline:
+            status = self.status()
+            work = next(
+                (w for w in status["work"] if w["task_id"] == offer["request"]["task_id"]), None
+            )
+            if call and any(r["task_id"] == offer["request"]["task_id"] for r in calls()):
+                return work
+            if terminal and work and work["state"] in TERMINAL and self.stopped():
+                self.event(
+                    "task_result", work=work, elapsed_seconds=time.monotonic() - self.started
+                )
+                return work
+            time.sleep(0.25)
+        raise RuntimeError("real_task_deadline_exceeded")
+
+    def good(self, **kwargs):
+        offer = self.offer(**kwargs)
+        signed = self.approve(offer)
+        work = self.wait(offer)
+        self.check(
+            work["state"] == "ready_for_release", "complete_pipeline_ready_for_owner_release", work
+        )
+        row = next(t for t in tasks() if t["id"] == offer["request"]["task_id"])
+        evidence = json.loads(row["evidence"])
+        self.check(
+            row["state"] == "REVIEW_REQUIRED"
+            and evidence["independent_review"]["verified"] is True,
+            "independent_review_and_protected_result",
+            evidence,
+        )
+        self.check(row["provider_calls"] == 1, "one_offline_call")
+        self.check(
+            row["updated_at"] - row["started_at"]
+            <= 120 + offer["request"].get("verification_seconds", 0),
+            "durable_task_deadline_preserved",
+            {"started_at": row["started_at"], "updated_at": row["updated_at"]},
+        )
+        if offer["request"]["profile"] == "python-v1":
+            from tools.supervised_development_worker import CHECK_NAMES
+
+            workspace = Path(evidence["worktree"])
+            baseline = read_json(workspace.parent / (workspace.name + ".baseline-checks.json"))
+            self.check(
+                baseline.get("passed") is True
+                and [c["name"] for c in baseline["checks"]] == list(CHECK_NAMES)
+                and all(c["returncode"] == 0 for c in baseline["checks"]),
+                "unchanged_source_all_mandatory_stages",
+                baseline,
+            )
+        self.check(self.stopped(), "guardian_stopped_after_task")
+        return offer, signed, row
+
+    def stop(self):
+        response = ipc({"emergency_stop": True})
+        require(response.get("ok") is True, "emergency_stop_failed")
+        deadline = time.monotonic() + 10
+        while time.monotonic() < deadline and not self.stopped():
+            time.sleep(0.1)
+        self.check(self.stopped(), "stop_terminated_all_worker_processes")
+
+    def boot(self):
+        self.check(self.stopped(), "trusted_stopped_without_worker")
+        status = owner("guardian", {})
+        self.check(
+            status.get("trusted") is True and status.get("state") == "STOPPED",
+            "owner_status_socket_kernel_authenticated",
+            status,
+        )
+        self.check(not calls() and not tasks(), "fresh_guest_journals")
+        self.check(
+            not Path("/root/.ssh/authorized_keys").exists()
+            or not Path("/root/.ssh/authorized_keys").read_text().strip(),
+            "no_host_ssh_identity",
+        )
+        self.check(
+            sorted(p.name for p in Path("/sys/class/net").iterdir()) == ["lo"], "no_network_device"
+        )
+        self.check(os.uname().release == "7.0.0-43-generic", "kernel_matches_production")
+
+    def negative_signature(self, cross=False):
+        offer = self.offer()
+        body = owner("sign", offer["request"])
+        wrong = owner("wrong", offer["request"])
+        changed = copy.deepcopy(body)
+        changed["allowed_paths"] = ["tools/autonomy_guardian.py"]
+        foreign = copy.deepcopy(offer["request"])
+        foreign["policy_sha256"] = "0" * 64
+        foreign = owner("sign", foreign)
+        attempts = [foreign, wrong] if cross else [offer["request"], wrong, changed]
+        for attempt in attempts:
+            reply = owner("ipc", attempt)
+            self.check(
+                reply.get("ok") is False and reply.get("category") == "request_denied",
+                "invalid_approval_rejected",
+                reply,
+            )
+        self.check(
+            not calls() and not tasks() and self.stopped(), "rejections_have_no_execution_effect"
+        )
+
+    def kernel(self):
+        self.good()
+        self.check(bool(self.samples), "actual_worker_observed")
+        workers = [s for s in self.samples if "entry.py development-worker " in s["command"]]
+        self.check(bool(workers), "actual_coding_worker_observed")
+        self.check(
+            all(
+                s["nnp"] == "1"
+                and int(s["capabilities"], 16) == 0
+                and s["seccomp"] == "2"
+                and s["gid"] == ["980"] * 4
+                and not s["groups"]
+                and s["executable"]
+                == "/opt/jarvis-supervised-worker-473c353b00a7f96b3786/bin/python3.14"
+                for s in workers
+            ),
+            "kernel_nnp_caps_seccomp",
+            self.samples[:10],
+        )
+        self.check(
+            any(CONTROLLER in s["cgroup"] for s in self.samples), "worker_in_controller_cgroup"
+        )
+        props = dict(
+            line.split("=", 1)
+            for line in systemctl("show", CONTROLLER).stdout.splitlines()
+            if "=" in line
+        )
+        expected = read_json(INPUT / "host-parity.json")["controller_properties"]
+        self.check(
+            all(props[k] == v for k, v in expected.items()),
+            "production_resource_limits",
+            {k: props[k] for k in expected},
+        )
+
+    def defective(self, retained=False):
+        offer = self.offer(defective=not retained, retained=retained)
+        self.approve(offer)
+        work = self.wait(offer)
+        row = next(t for t in tasks() if t["id"] == offer["request"]["task_id"])
+        self.check(row["provider_calls"] == 1, "candidate_was_generated")
+        if retained:
+            # A semantic regression must be detected even if generated tests pass.
+            # This is an additional independent oracle; it never rewrites a task
+            # result or claims the production reviewer caught an uncovered bug.
+            from tools.supervised_development_staging_oracle import retained_oracle
+
+            outcome = retained_oracle(INPUT / "retained-code.json", STATE / "semantic-oracle")
+            self.check(
+                outcome["regressions_detected"], "retained_candidate_semantic_rejection", outcome
+            )
+            self.event(
+                "coverage_gap", ordinary_pipeline_state=work["state"], independent_oracle=outcome
+            )
+        else:
+            self.check(
+                work["state"] == "failed" and row["state"] == "FAILED",
+                "defective_code_rejected",
+                work,
+            )
+            diagnostics = list(
+                Path("/var/lib/jarvis-autonomy-broker/worktrees").glob("*.candidate-checks.json")
+            )
+            self.check(
+                any(read_json(p).get("passed") is False for p in diagnostics),
+                "candidate_checks_rejected_not_launcher",
+            )
+
+    def duplicate(self):
+        offer = self.offer(delay=5)
+        signed = self.approve(offer)
+        second = owner("ipc", signed)
+        self.check(second.get("ok") is True, "duplicate_is_idempotent", second)
+        self.wait(offer)
+        systemctl("start", CONTROLLER)
+        time.sleep(2)
+        matches = [r for r in calls() if r["task_id"] == offer["request"]["task_id"]]
+        self.check(
+            len(matches) == 1, "at_most_once_after_duplicate_and_controller_restart", matches
+        )
+
+    def interrupted(self, restart=False, queued=False):
+        offer = self.offer(delay=100)
+        second = self.offer() if queued else None
+        self.approve(offer)
+        self.wait(offer, call=True)
+        if second:
+            self.approve(second)
+        before = calls()
+        if restart:
+            systemctl("kill", "--signal=SIGKILL", "--kill-whom=all", CONTROLLER)
+            systemctl("reset-failed", CONTROLLER)
+            systemctl("start", CONTROLLER)
+        else:
+            self.stop()
+        deadline = time.monotonic() + 15
+        while not self.stopped() and time.monotonic() < deadline:
+            time.sleep(0.25)
+        self.check(self.stopped(), "interrupted_task_stopped")
+        systemctl("start", CONTROLLER)
+        time.sleep(3)
+        self.check(len(calls()) == len(before) == 1, "interruption_no_uncertain_replay", calls())
+        if second:
+            self.check(
+                not any(r["task_id"] == second["request"]["task_id"] for r in calls()),
+                "revocation_blocks_queued_request",
+            )
+
+    def budget(self):
+        offers = [self.offer(delay=100) for _ in range(5)]
+        self.approve(offers[0])
+        self.wait(offers[0], call=True)
+        for offer in offers[1:4]:
+            self.approve(offer)
+        denied = owner("ipc", owner("sign", offers[4]["request"]))
+        self.check(denied.get("ok") is False, "fifth_reservation_denied", denied)
+        before = rows(OPERATOR_DB, "SELECT id,reserved FROM improvement_grants ORDER BY id")
+        self.check(sum(r["reserved"] for r in before) == 1_000_000, "exact_dollar_budget", before)
+        self.stop()
+        systemctl("start", CONTROLLER)
+        time.sleep(2)
+        after = rows(OPERATOR_DB, "SELECT id,reserved FROM improvement_grants ORDER BY id")
+        self.check(after == before, "no_automatic_budget_refill", after)
+
+    def timeout(self):
+        offer = self.offer(delay=120)
+        start = time.monotonic()
+        self.approve(offer)
+        result = self.wait(offer)
+        elapsed = time.monotonic() - start
+        self.check(
+            result["state"] != "ready_for_release" and elapsed <= 130,
+            "model_deadline_enforced",
+            {"seconds": elapsed, "state": result["state"]},
+        )
+        self.check(len(calls()) == 1, "timeout_no_retry")
+
+    def boundaries(self):
+        self.kernel()
+        # These are kernel observations from actual children, not configured values.
+        self.check(
+            any("2097152" in s["limits"] for s in self.samples), "verification_two_mib_kernel_limit"
+        )
+        self.check(
+            any("1048576" in s["limits"] for s in self.samples), "development_one_mib_kernel_limit"
+        )
+        self.check(
+            any("Max open files" in s["limits"] and "128" in s["limits"] for s in self.samples),
+            "descriptor_limit_retained",
+        )
+        from tools.supervised_development_edits import apply_incremental_edits, StructuredEditError
+        from types import SimpleNamespace
+
+        scratch = STATE / "edit-boundary"
+        (scratch / "bridge/app").mkdir(parents=True)
+        (scratch / SPEECH).write_text("x")
+        try:
+            apply_incremental_edits(
+                scratch,
+                {"edits": [{"path": SPEECH, "old_text": "x", "new_text": "y" * 1_048_577}]},
+                {"allowed_edit_paths": [SPEECH], "forbidden_paths": []},
+                SimpleNamespace(max_patch_lines=400, max_changed_files=1),
+            )
+        except StructuredEditError as exc:
+            require("byte limit" in str(exc), "unexpected_edit_rejection")
+        else:
+            raise RuntimeError("oversized_generated_edit_accepted")
+        self.check(True, "oversized_generated_edit_rejected")
+
+    def tamper(self):
+        offer, _, row = self.good()
+        from tools.supervised_development_review import TrustedReviewRunner
+        from tools.supervised_development_pipeline import GovernorTask
+
+        evidence = json.loads(row["evidence"])
+        original = copy.deepcopy(evidence)
+        evidence["diff_sha256"] = "0" * 64
+        params = json.loads(row["parameters"])
+        task = GovernorTask(
+            objective=params["goal"],
+            source_sha=CANONICAL_SOURCE,
+            allowed_paths=tuple(offer["request"]["allowed_paths"]),
+            provider="openai",
+            model=offer["request"]["model"],
+            max_calls=1,
+            max_cost_usd=0.25,
+            deadline_seconds=120,
+            owner_id="staging",
+            request_ref=offer["request"]["request_id"],
+            approval_version=3,
+        )
+        reviewer = TrustedReviewRunner(
+            Path(original["worktree"]),
+            base_sha=CANONICAL_SOURCE,
+            allowed_paths=task.allowed_paths,
+            expected_receipt_uid=995,
+        )
+        from tools.supervised_development_controller import LifecycleError
+
+        try:
+            result = reviewer.review(task, evidence)
+        except LifecycleError as exc:
+            self.check(True, "independent_verifier_rejects_tampering", str(exc))
+        else:
+            self.check(
+                result.get("verified") is False, "independent_verifier_rejects_tampering", result
+            )
+
+    def research(self):
+        offers = [self.offer(delay=100) for _ in range(3)]
+        self.check(len(self.status()["offers"]) == 3, "multiple_available_offers")
+        self.approve(offers[0])
+        self.wait(offers[0], call=True)
+        self.approve(offers[1])
+        # Separate actual process runs the existing model-free scheduler/storage.
+        p = subprocess.run(
+            ["/usr/bin/python3", "-I", "-B", str(LIB / "staging-driver.py"), "research"],
+            capture_output=True,
+            text=True,
+            timeout=40,
+            user=1000,
+            group=1000,
+            extra_groups=[],
+            env={"PATH": "/usr/bin:/bin", "HOME": "/home/aaron", "LANG": "C.UTF-8"},
+        )
+        require(p.returncode == 0, "independent_research_process:" + p.stderr[-2000:])
+        result = json.loads(p.stdout)
+        self.check(
+            result["model_calls"] == 0 and result["total"] > 0,
+            "research_while_tasks_active_and_queued",
+            result,
+        )
+        self.check(
+            self.status()["offers"][2]["request"] is not None, "unrelated_offer_remains_available"
+        )
+        self.stop()
+
+    def reporting(self):
+        offer = self.offer(defective=True)
+        self.approve(offer)
+        self.wait(offer, call=True)
+        active = self.status()
+        self.check(
+            any(w["state"] in ("running", "verifying", "preparing") for w in active["work"]),
+            "live_progress_projection",
+            active,
+        )
+        result = self.wait(offer)
+        self.check(result["state"] == "failed", "failure_projection", result)
+        data = calls()
+        self.check(
+            len(data) == 1 and data[0]["actual_cost_usd"] == 0.00014,
+            "accurate_simulated_cost",
+            data,
+        )
+        self.event(
+            "reporting",
+            external_spend_microusd=0,
+            simulated_spend_microusd=140,
+            limitation="Existing app wording is unchanged; this report records stage-level failure detail.",
+        )
+
+    def mobile(self):
+        for profile in ("android-presentation-v1", "watch-presentation-v1"):
+            start = time.monotonic()
+            _, _, row = self.good(profile=profile)
+            self.check(time.monotonic() - start <= 420, profile + "_combined_deadline")
+            self.event("mobile_verification", profile=profile, evidence=json.loads(row["evidence"]))
+
+    def finish_evidence(self):
+        self.good()
+        from tools.autonomy_broker import Ledger
+
+        proof = []
+        for p in (
+            OPERATOR_DB,
+            Path("/var/lib/jarvis-autonomy-broker/development-admission/operations.sqlite3"),
+        ):
+            ledger = Ledger(p)
+            try:
+                proof.append({"journal": str(p), "events": ledger.verify_audit()})
+            finally:
+                ledger.close()
+        self.check(all(x["events"] > 0 for x in proof), "guest_audit_chains_verified", proof)
+        self.check(self.stopped(), "final_trusted_stop")
+
+    def execute(self):
+        cases = {
+            SCENARIOS[0]: self.boot,
+            SCENARIOS[1]: self.negative_signature,
+            SCENARIOS[2]: lambda: self.negative_signature(cross=True),
+            SCENARIOS[3]: self.good,
+            SCENARIOS[4]: self.kernel,
+            SCENARIOS[5]: self.good,
+            SCENARIOS[6]: self.good,
+            SCENARIOS[7]: self.defective,
+            SCENARIOS[8]: lambda: self.defective(retained=True),
+            SCENARIOS[9]: self.duplicate,
+            SCENARIOS[10]: self.interrupted,
+            SCENARIOS[11]: lambda: self.interrupted(queued=True),
+            SCENARIOS[12]: lambda: self.interrupted(restart=True),
+            SCENARIOS[13]: self.budget,
+            SCENARIOS[14]: self.timeout,
+            SCENARIOS[15]: self.boundaries,
+            SCENARIOS[16]: self.tamper,
+            SCENARIOS[17]: self.research,
+            SCENARIOS[18]: self.reporting,
+            SCENARIOS[19]: self.mobile,
+            SCENARIOS[20]: self.finish_evidence,
+        }
+        status, error = "BLOCKED", None
+        monitor = threading.Thread(target=self.monitor, daemon=True)
+        monitor.start()
+        try:
+            self.boot()
+            cases[self.scenario]()
+            status = "PASS"
+        except Exception:
+            error = traceback.format_exc()[-16000:]
+        finally:
+            self.monitor_stop.set()
+            monitor.join(timeout=3)
+            try:
+                self.stop()
+            except Exception:
+                status = "BLOCKED"
+                error = (error or "") + traceback.format_exc()[-8000:]
+            # Root-observed diagnostics survive any scenario/collector failure.
+            for name, args in {
+                "units": ["systemctl", "show", CONTROLLER],
+                "journal": [
+                    "journalctl",
+                    "-b",
+                    "--no-pager",
+                    "-n",
+                    "1500",
+                    "-o",
+                    "short-monotonic",
+                ],
+            }.items():
+                try:
+                    p = subprocess.run(args, capture_output=True, text=True, timeout=15)
+                    self.event(
+                        "diagnostic",
+                        name=name,
+                        returncode=p.returncode,
+                        stdout=p.stdout[-100000:],
+                        stderr=p.stderr[-8000:],
+                    )
+                except Exception as exc:
+                    self.event("diagnostic_failure", name=name, error=str(exc))
+                    status = "BLOCKED"
+            self.event(
+                "final",
+                status=status,
+                error=error,
+                guardian_stopped=self.stopped(),
+                real_spend_microusd=0,
+                assertions=self.assertions,
+                assertion_count=len(self.assertions),
+                elapsed_seconds=time.monotonic() - self.started,
+                task_records=tasks(),
+                simulated_calls=calls(),
+            )
+        return 0 if status == "PASS" else 1
+
+
+def main():
+    if sys.argv[1:2] == ["owner"]:
+        # Owner gate still binds the root-owned manifest and independent guest.
+        guest_gate(owner=True)
+        require(os.getuid() == 1000, "owner_only")
+        value = read_json(Path("/etc/jarvis-staging/run.json"))
+        require(
+            value["purpose"] == "jarvis-isolated-staging"
+            and value["production_authority"] is False,
+            "not_staging",
+        )
+        body = json.loads(sys.stdin.buffer.read(1_048_577))
+        action = sys.argv[2]
+        if action == "guardian":
+            sys.path.insert(0, str(INPUT / "source"))
+            from developer_gateway.autonomy_host import guardian_status
+
+            result = guardian_status()
+        else:
+            require(action in ("ipc", "sign", "wrong"), "owner_action_unknown")
+            result = ipc(body) if action == "ipc" else sign(body, wrong=action == "wrong")
+        print(json.dumps(result))
+        return 0
+    if sys.argv[1:] == ["research"]:
+        guest_gate(owner=True)
+        require(os.getuid() == 1000, "research_owner_identity")
+        sys.path.insert(0, str(INPUT / "source"))
+        from developer_gateway.discovery import Discovery, review
+
+        db = sqlite3.connect("/home/aaron/.local/share/jarvis-staging/research.sqlite3")
+        db.row_factory = sqlite3.Row
+        discovery = Discovery(db)
+        for _ in range(10):
+            now = time.time()
+            area = discovery.claim(now)
+            if area is not None:
+                discovery.record(review(SOURCE, area, discovery.cache(area)), now)
+        print(json.dumps(discovery.snapshot()))
+        db.close()
+        return 0
+    require(sys.argv[1:] == ["run"], "invalid_driver_operation")
+    return Driver().execute()
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

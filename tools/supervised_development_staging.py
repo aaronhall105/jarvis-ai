@@ -15,7 +15,6 @@ import re
 import time
 from typing import Any
 
-from tools.supervised_development_qualification_host import EXPECTED
 
 CANONICAL_SOURCE = "bfba07aaf56cc1fb9674269c53a0e3298e04db96"
 CANDIDATE_SOURCE = "7bc60545058fdfe53cd16a9b4769840768105df0"
@@ -60,8 +59,66 @@ SCENARIOS = (
     "end_stopped_preserve_run_evidence",
 )
 
+REQUIRED_ASSERTIONS = dict(
+    zip(
+        SCENARIOS,
+        (
+            (
+                "trusted_stopped_without_worker",
+                "owner_status_socket_kernel_authenticated",
+                "fresh_guest_journals",
+                "no_network_device",
+                "kernel_matches_production",
+            ),
+            ("invalid_approval_rejected", "rejections_have_no_execution_effect"),
+            ("invalid_approval_rejected", "rejections_have_no_execution_effect"),
+            ("genuine_test_owner_approval", "complete_pipeline_ready_for_owner_release"),
+            (
+                "actual_coding_worker_observed",
+                "kernel_nnp_caps_seccomp",
+                "production_resource_limits",
+            ),
+            ("unchanged_source_all_mandatory_stages",),
+            (
+                "complete_pipeline_ready_for_owner_release",
+                "independent_review_and_protected_result",
+            ),
+            ("candidate_was_generated", "candidate_checks_rejected_not_launcher"),
+            ("candidate_was_generated", "retained_candidate_semantic_rejection"),
+            ("duplicate_is_idempotent", "at_most_once_after_duplicate_and_controller_restart"),
+            ("stop_terminated_all_worker_processes", "interruption_no_uncertain_replay"),
+            ("revocation_blocks_queued_request", "interruption_no_uncertain_replay"),
+            ("interrupted_task_stopped", "interruption_no_uncertain_replay"),
+            ("fifth_reservation_denied", "exact_dollar_budget", "no_automatic_budget_refill"),
+            ("model_deadline_enforced", "timeout_no_retry"),
+            (
+                "verification_two_mib_kernel_limit",
+                "development_one_mib_kernel_limit",
+                "descriptor_limit_retained",
+                "oversized_generated_edit_rejected",
+            ),
+            ("independent_verifier_rejects_tampering",),
+            (
+                "multiple_available_offers",
+                "research_while_tasks_active_and_queued",
+                "unrelated_offer_remains_available",
+            ),
+            ("live_progress_projection", "failure_projection", "accurate_simulated_cost"),
+            (
+                "android-presentation-v1_combined_deadline",
+                "watch-presentation-v1_combined_deadline",
+                "independent_review_and_protected_result",
+            ),
+            ("guest_audit_chains_verified", "final_trusted_stop"),
+        ),
+        strict=True,
+    )
+)
+
 
 def contract() -> dict[str, Any]:
+    from tools.supervised_development_qualification_host import EXPECTED
+
     return {
         "schema": 1,
         "purpose": "jarvis-isolated-staging",
@@ -129,7 +186,14 @@ def contract() -> dict[str, Any]:
                 "expected_unit_and_policy_manifest",
             )
         },
-        "scenarios": [{"id": name, "status": "NOT_RUN"} for name in SCENARIOS],
+        "scenarios": [
+            {
+                "id": name,
+                "status": "NOT_RUN",
+                "required_assertions": list(REQUIRED_ASSERTIONS[name]),
+            }
+            for name in SCENARIOS
+        ],
         "evidence_class": "replica qualification; not production execution proof",
     }
 
