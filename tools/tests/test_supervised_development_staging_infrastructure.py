@@ -429,3 +429,74 @@ def test_kernel_limit_evidence_requires_the_exact_soft_and_hard_limits():
         "Max open files",
         128,
     )
+
+
+def test_guest_file_creation_is_private_until_complete(monkeypatch, tmp_path):
+    from tools import supervised_development_staging_guest as guest
+
+    target = tmp_path / "public-code.py"
+    original = os.fsync
+    observed = []
+
+    def inspect(fd):
+        observed.append(os.fstat(fd).st_mode & 0o777)
+        original(fd)
+
+    monkeypatch.setattr(os, "fsync", inspect)
+    guest.write_new(target, b"# public reviewed source\n")
+    assert observed == [0o600]
+    assert target.stat().st_mode & 0o777 == 0o644
+
+    def interrupted(fd):
+        raise OSError("interrupted write")
+
+    monkeypatch.setattr(os, "fsync", interrupted)
+    incomplete = tmp_path / "incomplete"
+    with pytest.raises(OSError, match="interrupted"):
+        guest.write_new(incomplete, b"private until complete")
+    assert incomplete.stat().st_mode & 0o777 == 0o600
+    with pytest.raises(RuntimeError, match="unsafe_guest_file_mode"):
+        guest.write_new(tmp_path / "unsafe", b"", 0o666)
+    assert not (tmp_path / "unsafe").exists()
+
+
+def test_secondary_diagnostic_failure_preserves_other_collection(monkeypatch, tmp_path):
+    attempted = []
+
+    def collect(args, *, output):
+        attempted.append(output.name)
+        if args[0] == "journalctl":
+            raise OSError("journal unavailable")
+        output.write_text("retained service properties")
+
+    monkeypatch.setattr(host, "command", collect)
+    failures = host.collect_diagnostics(tmp_path)
+    assert attempted == ["host-unit.log", "host-properties.log"]
+    assert len(failures) == 1 and "journal unavailable" in failures[0]["error"]
+    assert (tmp_path / "host-properties.log").read_text() == "retained service properties"
+
+
+def test_host_failure_keeps_completed_coverage_but_never_passes():
+    completed = [{"scenario": name, "status": "PASS"} for name in SCENARIOS]
+    result = {"status": "BLOCKED", "previous_result": {"results": completed}}
+    assert host.collected_results(result) == completed
+    report = reports.render(host.collected_results(result), overall_status=result["status"])
+    assert "Jarvis staging: BLOCKED" in report and "21 of 21 scenarios passed" in report
+
+
+def test_process_monitor_failure_is_retained(monkeypatch):
+    import threading
+    from tools import supervised_development_staging_scenarios as driver
+
+    observed = driver.Driver.__new__(driver.Driver)
+    observed.monitor_stop = threading.Event()
+    observed.monitor_error = None
+    observed.samples = []
+
+    def failed():
+        raise OSError("process evidence unavailable")
+
+    monkeypatch.setattr(driver, "worker_processes", failed)
+    observed.monitor()
+    assert "process evidence unavailable" in observed.monitor_error
+    assert observed.samples == []

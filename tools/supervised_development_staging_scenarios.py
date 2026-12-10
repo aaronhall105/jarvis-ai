@@ -192,15 +192,19 @@ class Driver:
         self.policy = read_json(Path("/etc/jarvis-autonomy/broker.json"))
         self.offers = []
         self.monitor_stop = threading.Event()
+        self.monitor_error = None
 
     def monitor(self):
         seen = set()
-        while not self.monitor_stop.wait(0.02):
-            for sample in worker_processes():
-                key = hashlib.sha256(encoded(sample)).hexdigest()
-                if key not in seen and len(seen) < 512:
-                    seen.add(key)
-                    self.samples.append(sample)
+        try:
+            while not self.monitor_stop.wait(0.02):
+                for sample in worker_processes():
+                    key = hashlib.sha256(encoded(sample)).hexdigest()
+                    if key not in seen and len(seen) < 512:
+                        seen.add(key)
+                        self.samples.append(sample)
+        except Exception:
+            self.monitor_error = traceback.format_exc()[-8000:]
 
     def event(self, name, **data):
         value = {
@@ -789,6 +793,9 @@ class Driver:
         finally:
             self.monitor_stop.set()
             monitor.join(timeout=3)
+            if monitor.is_alive() or self.monitor_error:
+                status = "BLOCKED"
+                error = (error or "") + "\nprocess_monitor_failed:" + str(self.monitor_error)
             try:
                 self.stop()
             except Exception:

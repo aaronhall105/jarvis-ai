@@ -42,8 +42,10 @@ def summary(results):
     }
 
 
-def render(results):
+def render(results, *, overall_status=None):
     value = summary(results)
+    if overall_status is not None and overall_status != "PASS":
+        value["status"] = "BLOCKED"
     e = lambda v: html.escape(str(v), quote=True)
     rows = "".join(
         "<tr><td>"

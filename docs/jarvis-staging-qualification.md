@@ -228,6 +228,11 @@ References: [QEMU security](https://www.qemu.org/docs/master/system/security.htm
 Repository regression before the final packaging refinements: **3,620 passed,
 14 existing skips, 170 subtests passed**. Subsequent focused preparation tests
 cover the refined boundaries; final GitHub CI checks the exact pushed source.
+The final focused suite has **65 passing tests**, including private file creation
+until writes complete, interrupted-write permissions, secondary diagnostic
+failures, failed process observation and preservation of completed coverage when
+the final host check fails. CodeQL's initial permissive-creation finding was
+corrected in source; no alert suppression or verification exemption was added.
 Ruff correctness/format, high-severity Bandit (including the new staging tools)
 and the unchanged product baseline passed. The existing Starlette/httpx
 deprecation warning remains. A disposable single-commit Git snapshot passed the

@@ -410,6 +410,7 @@ def image_tool(args, evidence):
 
 def run_vm(value, scenario, base, evidence):
     host_preflight()  # Recheck free disk/RAM before EVERY bounded guest.
+    protected_guardian()
     run_id = str(uuid.uuid4())
     work = STATE / "run"
     require(not work.exists(), "previous_vm_run_retained_do_not_repeat")
@@ -513,11 +514,9 @@ def run_vm(value, scenario, base, evidence):
             command(["systemctl", "stop", UNIT])
         except Exception:
             error = (error or "") + traceback.format_exc()[-4000:]
-        command(
-            ["journalctl", "-u", UNIT, "--no-pager", "-n", "1000"],
-            output=evidence / "host-unit.log",
-        )
-        command(["systemctl", "show", UNIT], output=evidence / "host-properties.log")
+        diagnostics = collect_diagnostics(evidence)
+        if diagnostics:
+            error = (error or "") + "\n" + json.dumps(diagnostics)
     result = collector.result(exit_status)
     result.update(run_id=run_id, scenario=scenario, error=error, source=value["harness_source"])
     if error:
@@ -535,6 +534,27 @@ def run_vm(value, scenario, base, evidence):
         result["status"] = "PREPARED" if prepared else "BLOCKED"
     save_new(evidence / "report.json", result)
     return result
+
+
+def collect_diagnostics(evidence):
+    failures = []
+    for name, args in (
+        ("host-unit.log", ["journalctl", "-u", UNIT, "--no-pager", "-n", "1000"]),
+        ("host-properties.log", ["systemctl", "show", UNIT]),
+    ):
+        try:
+            command(args, output=evidence / name)
+        except Exception:
+            failures.append({"file": name, "error": traceback.format_exc()[-4000:]})
+    # Return every failure; a secondary logger failure cannot discard collected
+    # serial evidence or prevent the scenario report from being saved.
+    return failures
+
+
+def collected_results(result):
+    while "previous_result" in result:
+        result = result["previous_result"]
+    return result.get("results", [])
 
 
 def validate_chain(chain, overlay, base):
@@ -787,11 +807,12 @@ def install(directory, approved_sha):
             }
         from tools.supervised_development_staging_report import render, summary
 
-        view = summary(result.get("results", []))
+        completed = collected_results(result)
+        view = summary(completed)
         result["coverage"] = view
         save_new(transaction / "report.json", result)
         with (transaction / "report.html").open("x") as f:
-            f.write(render(result.get("results", [])))
+            f.write(render(completed, overall_status=result["status"]))
         # Summary and text logs are readable by the owner. Guest disks remain
         # private because they contain disposable staging-only signing keys.
         os.chown(EVIDENCE, 0, 1000)

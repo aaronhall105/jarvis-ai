@@ -122,12 +122,16 @@ raise SystemExit(main(sys.argv[1:]))
 
 
 def write_new(path, data, mode=0o644):
+    require(mode in (0o600, 0o640, 0o644, 0o700, 0o750, 0o755), "unsafe_guest_file_mode")
     path.parent.mkdir(parents=True, exist_ok=True, mode=0o755)
-    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, mode)
+    # Incomplete files remain private even if provisioning is interrupted. Only
+    # completed public code/configuration receives its explicitly requested mode.
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
     with os.fdopen(fd, "wb") as f:
         f.write(data)
         f.flush()
         os.fsync(f.fileno())
+        os.fchmod(f.fileno(), mode)
 
 
 def account(name, uid, gid, home):
