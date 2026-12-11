@@ -17,6 +17,7 @@ from pathlib import Path
 import re
 import shutil
 import socket
+import signal
 import subprocess
 import time
 import traceback
@@ -37,9 +38,21 @@ ROOT = ROOT_PARENT  # main selects only a validated SHA256 child before any oper
 STATE = Path("/var/lib/jarvis-staging-vm")
 EVIDENCE = Path("/var/lib/jarvis-staging-evidence")
 UNIT = "jarvis-staging-vm.service"
+RUNTIME_UNIT = Path("/run/systemd/system") / UNIT
 RUNTIME = Path("/run/jarvis-staging-vm")
 IMAGE = "ubuntu-26.04-server-cloudimg-amd64.img"
 ENV = {"PATH": "/usr/sbin:/usr/bin:/sbin:/bin", "LANG": "C.UTF-8", "HOME": "/nonexistent"}
+UNIT_PROPERTIES = (
+    "LoadState",
+    "ActiveState",
+    "SubState",
+    "Result",
+    "ExecMainCode",
+    "ExecMainStatus",
+    "InvocationID",
+    "MainPID",
+    "ExecMainStartTimestampMonotonic",
+)
 
 
 def require(condition, reason):
@@ -68,6 +81,88 @@ def command(args, *, timeout=60, output=None):
         "command_failed:" + args[0] + ":" + str(p.returncode) + ":" + p.stderr[-2000:],
     )
     return p.stdout
+
+
+def unit_state(unit=UNIT, *, user=False):
+    args = ["systemctl", *(["--user"] if user else []), "show", unit]
+    for name in UNIT_PROPERTIES:
+        args.extend(["-p", name])
+    # show returns structured not-found/inactive for a genuinely absent unit.
+    # Bus, permissions, timeout and malformed replies always remain errors.
+    raw = command(args)
+    lines = [line.split("=", 1) for line in raw.splitlines()]
+    require(all(len(line) == 2 for line in lines), "invalid_systemd_properties")
+    state = dict(lines)
+    require(
+        len(lines) == len(state) and set(state) == set(UNIT_PROPERTIES),
+        "incomplete_systemd_properties",
+    )
+    require(state["LoadState"] in ("loaded", "not-found"), "systemd_unit_not_loadable")
+    require(
+        state["ActiveState"] in ("inactive", "failed", "active", "activating", "deactivating"),
+        "unknown_systemd_state",
+    )
+    for key in ("MainPID", "ExecMainCode", "ExecMainStatus", "ExecMainStartTimestampMonotonic"):
+        require(state[key].isdigit(), "invalid_systemd_numeric_property")
+    if state["LoadState"] == "not-found":
+        require(
+            state["ActiveState"] == "inactive"
+            and state["SubState"] == "dead"
+            and state["MainPID"] == "0",
+            "inconsistent_absent_unit",
+        )
+    return state
+
+
+def prepare_unit(unit=UNIT, *, user=False):
+    state = unit_state(unit, user=user)
+    require(
+        state["ActiveState"] in ("inactive", "failed") and state["MainPID"] == "0",
+        "staging_service_already_running",
+    )
+    if state["ActiveState"] == "failed":
+        command(["systemctl", *(["--user"] if user else []), "reset-failed", unit])
+        state = unit_state(unit, user=user)
+        require(
+            state["ActiveState"] == "inactive" and state["MainPID"] == "0",
+            "failed_state_not_cleared",
+        )
+    return state
+
+
+def stop_unit(unit=UNIT, *, user=False):
+    state = unit_state(unit, user=user)
+    if state["ActiveState"] not in ("inactive", "failed") or state["MainPID"] != "0":
+        command(["systemctl", *(["--user"] if user else []), "stop", unit])
+        state = unit_state(unit, user=user)
+    require(
+        state["ActiveState"] in ("inactive", "failed") and state["MainPID"] == "0",
+        "staging_service_not_quiescent",
+    )
+    return state
+
+
+def terminal_unit(state):
+    return state["ActiveState"] in ("inactive", "failed") or (
+        state["ActiveState"] == "active" and state["SubState"] == "exited"
+    )
+
+
+def successful_exit(state, invocation):
+    # An automatically unloaded unit loses its invocation/exit status. It can
+    # never supply success evidence, even if systemd reports its default zero.
+    return (
+        bool(invocation)
+        and state["InvocationID"] == invocation
+        and (
+            state["LoadState"] == "loaded"
+            and terminal_unit(state)
+            and state["MainPID"] == "0"
+            and state["ExecMainCode"] == "1"
+            and state["ExecMainStatus"] == "0"
+            and state["Result"] == "success"
+        )
+    )
 
 
 def validate_bundle(directory, expected):
@@ -282,7 +377,7 @@ def vm_unit(run_id):
     # Every argument is fixed or a validated UUID/fixed absolute path; no shell.
     return (
         "[Unit]\nDescription=Offline Jarvis staging VM\nConditionPathExists=/dev/kvm\n"
-        "[Service]\nType=simple\nDynamicUser=yes\nSupplementaryGroups=kvm\n"
+        "[Service]\nType=exec\nRemainAfterExit=yes\nDynamicUser=yes\nSupplementaryGroups=kvm\n"
         "StateDirectory=jarvis-staging-vm\nStateDirectoryMode=0700\nRuntimeDirectory=jarvis-staging-vm\nRuntimeDirectoryMode=0700\n"
         "ExecStart=" + " ".join(args) + "\n"
         "UMask=0077\nNoNewPrivileges=yes\nCapabilityBoundingSet=\nAmbientCapabilities=\n"
@@ -389,83 +484,123 @@ def image_tool(args, evidence):
         "MemorySwapMax": "0",
         "CPUQuota": "400%",
         "TasksMax": "64",
+        "RuntimeMaxSec": "300",
+        "TimeoutStopSec": "10",
+        "KillMode": "control-group",
         "InaccessiblePaths": "-/etc/jarvis-autonomy -/etc/jarvis-supervised-provider -/etc/jarvis-development-integration -/var/lib/jarvis-autonomy -/var/lib/jarvis-autonomy-broker -/var/lib/jarvis-autonomy-guardian -/run/jarvis-autonomy-broker -/run/jarvis-autonomy-status -/run/docker.sock",
     }
-    command(
-        [
-            "systemd-run",
-            "--quiet",
-            "--wait",
-            "--pipe",
-            "--collect",
-            "--unit=jarvis-staging-image",
-            *["--property=" + k + "=" + v for k, v in props.items()],
-            "/usr/bin/qemu-img",
-            *args,
-        ],
-        timeout=300,
-        output=evidence,
-    )
+    # Unique transient names avoid reuse while systemd is still collecting the
+    # previous helper. The manager's deadline also survives a killed launcher.
+    unit = "jarvis-staging-image-" + uuid.uuid4().hex + ".service"
+    try:
+        command(
+            [
+                "systemd-run",
+                "--quiet",
+                "--wait",
+                "--pipe",
+                "--collect",
+                "--unit=" + unit,
+                *["--property=" + k + "=" + v for k, v in props.items()],
+                "/usr/bin/qemu-img",
+                *args,
+            ],
+            timeout=330,
+            output=evidence,
+        )
+    finally:
+        stop_unit(unit)
 
 
 def run_vm(value, scenario, base, evidence):
-    host_preflight()  # Recheck free disk/RAM before EVERY bounded guest.
-    protected_guardian()
-    run_id = str(uuid.uuid4())
-    work = STATE / "run"
-    require(not work.exists(), "previous_vm_run_retained_do_not_repeat")
-    work.mkdir(parents=True, mode=0o700)
     evidence.mkdir(mode=0o700)
-    require(sha_file(base) == value["base_sha256"], "qualified_base_changed")
-    image_tool(
-        ["create", "-f", "qcow2", "-F", "qcow2", "-b", str(base), str(work / "guest.qcow2"), "64G"],
-        evidence / "create-image.log",
-    )
-    image_tool(
-        ["info", "--output=json", "--backing-chain", str(work / "guest.qcow2")],
-        evidence / "image-chain.json",
-    )
-    chain = read_json(evidence / "image-chain.json")
-    validate_chain(chain, work / "guest.qcow2", base)
-    image_tool(["check", "-f", "qcow2", str(work / "guest.qcow2")], evidence / "image-check.log")
-    seed(value, run_id, scenario, work / "seed")
-    command(
-        [
-            "genisoimage",
-            "-quiet",
-            "-output",
-            str(work / "seed.iso"),
-            "-volid",
-            "cidata",
-            "-joliet",
-            "-rock",
-            str(work / "seed"),
-        ],
-        output=evidence / "seed.log",
-    )
-    # Runtime-only unit, no boot enablement and no production-unit overrides.
-    unit = Path("/run/systemd/system") / UNIT
-    unit.write_text(vm_unit(run_id))
-    command(["systemctl", "daemon-reload"])
-    command(["systemctl", "reset-failed", UNIT])
+    run_id = str(uuid.uuid4())
     collector = EvidenceStream(run_id=run_id, scenario=scenario, source=value["harness_source"])
-    error = None
-    exit_status = -1
+    work = STATE / "run"
+    error, exit_status, start_requested, owns_work, interrupted = None, -1, False, False, False
+    phase = "preflight"
     try:
-        command(["systemctl", "start", "--no-block", UNIT])
+        host_preflight()
+        protected_guardian()
+        prepare_unit()  # Never replace or stop a previously active VM.
+        require(not work.exists(), "previous_vm_run_retained_do_not_repeat")
+        work.mkdir(parents=True, mode=0o700)
+        owns_work = True
+        # StateDirectory may already use an id-mapped nobody owner. Match its
+        # host-side identity so a recycled DynamicUser cannot skip chown of a
+        # newly root-owned mode-0700 child and then fail to traverse it.
+        parent = STATE.stat()
+        os.chown(work, parent.st_uid, parent.st_gid)
+        save_new(
+            evidence / "run.json",
+            {"run_id": run_id, "scenario": scenario, "source": value["harness_source"]},
+        )
+        require(sha_file(base) == value["base_sha256"], "qualified_base_changed")
+        phase = "image_preparation"
+        image_tool(
+            [
+                "create",
+                "-f",
+                "qcow2",
+                "-F",
+                "qcow2",
+                "-b",
+                str(base),
+                str(work / "guest.qcow2"),
+                "64G",
+            ],
+            evidence / "create-image.log",
+        )
+        image_tool(
+            ["info", "--output=json", "--backing-chain", str(work / "guest.qcow2")],
+            evidence / "image-chain.json",
+        )
+        validate_chain(read_json(evidence / "image-chain.json"), work / "guest.qcow2", base)
+        image_tool(
+            ["check", "-f", "qcow2", str(work / "guest.qcow2")], evidence / "image-check.log"
+        )
+        phase = "seed_preparation"
+        seed(value, run_id, scenario, work / "seed")
+        command(
+            [
+                "genisoimage",
+                "-quiet",
+                "-output",
+                str(work / "seed.iso"),
+                "-volid",
+                "cidata",
+                "-joliet",
+                "-rock",
+                str(work / "seed"),
+            ],
+            output=evidence / "seed.log",
+        )
+        phase = "unit_preparation"
+        unit = RUNTIME_UNIT
+        require(not unit.is_symlink(), "unsafe_runtime_unit")
+        unit.write_text(vm_unit(run_id))
+        command(["systemctl", "daemon-reload"])
+        # daemon-reload does not necessarily load a new unit. show loads it;
+        # reset-failed is necessary only for an observed failed state.
+        require(prepare_unit()["LoadState"] == "loaded", "runtime_unit_not_loaded")
+        phase = "vm_start"
+        start_requested = True
+        # Type=exec makes this return after exec, not while a start job is queued.
+        command(["systemctl", "start", UNIT])
+        started = unit_state()
+        invocation = started["InvocationID"]
+        require(bool(invocation), "vm_invocation_missing")
+        save_new(evidence / "started-unit.json", started)
         deadline = time.monotonic() + 2400
+        phase = "serial_collection"
         with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as conn:
             while True:
                 try:
                     conn.connect(str(RUNTIME / "report.sock"))
                     break
                 except (FileNotFoundError, ConnectionRefusedError):
-                    if time.monotonic() > deadline:
-                        raise TimeoutError("vm_start_deadline")
-                    state = command(
-                        ["systemctl", "show", "-p", "ActiveState", "--value", UNIT]
-                    ).strip()
-                    require(state not in ("failed", "inactive"), "vm_failed_before_collector")
+                    require(time.monotonic() < deadline, "vm_start_deadline")
+                    require(not terminal_unit(unit_state()), "vm_failed_before_collector")
                     time.sleep(0.2)
             conn.settimeout(1)
             with (evidence / "serial.raw").open("xb") as raw:
@@ -473,6 +608,7 @@ def run_vm(value, scenario, base, evidence):
                     try:
                         chunk = conn.recv(65536)
                     except socket.timeout:
+                        require(not terminal_unit(unit_state()), "vm_ended_without_serial_eof")
                         continue
                     if not chunk:
                         break
@@ -481,44 +617,37 @@ def run_vm(value, scenario, base, evidence):
                     collector.feed(chunk)
                 else:
                     raise TimeoutError("vm_runtime_deadline")
+        phase = "exit_verification"
         while time.monotonic() < deadline:
-            state = command(["systemctl", "show", "-p", "ActiveState", "--value", UNIT]).strip()
-            if state in ("inactive", "failed"):
+            state = unit_state()
+            if terminal_unit(state):
                 break
             time.sleep(0.2)
-        require(state in ("inactive", "failed"), "vm_exit_deadline")
-        code = command(
-            [
-                "systemctl",
-                "show",
-                UNIT,
-                "-p",
-                "ExecMainCode",
-                "-p",
-                "ExecMainStatus",
-                "-p",
-                "Result",
-            ]
-        )
-        props = dict(line.split("=", 1) for line in code.splitlines())
-        exit_status = (
-            int(props["ExecMainStatus"])
-            if props["ExecMainCode"] == "1" and props["Result"] == "success"
-            else -1
-        )
-    except Exception:
+        require(terminal_unit(state), "vm_exit_deadline")
+        save_new(evidence / "terminal-unit.json", state)
+        exit_status = 0 if successful_exit(state, invocation) else -1
+    except BaseException as exc:
+        interrupted = isinstance(exc, (KeyboardInterrupt, SystemExit))
         error = traceback.format_exc()[-16000:]
     finally:
-        # Only the dedicated VM can be stopped here. Keep its full disk and logs.
-        try:
-            command(["systemctl", "stop", UNIT])
-        except Exception:
-            error = (error or "") + traceback.format_exc()[-4000:]
+        if start_requested:
+            try:
+                stop_unit()
+            except BaseException:
+                error = (error or "") + traceback.format_exc()[-4000:]
         diagnostics = collect_diagnostics(evidence)
         if diagnostics:
             error = (error or "") + "\n" + json.dumps(diagnostics)
     result = collector.result(exit_status)
-    result.update(run_id=run_id, scenario=scenario, error=error, source=value["harness_source"])
+    result.update(
+        run_id=run_id,
+        scenario=scenario,
+        phase=phase,
+        error=error,
+        source=value["harness_source"],
+        owns_work=owns_work,
+        interrupted=interrupted,
+    )
     if error:
         result["status"] = "BLOCKED"
     if scenario == "image_preparation":
@@ -526,6 +655,7 @@ def run_vm(value, scenario, base, evidence):
         prepared = (
             not error
             and exit_status == 0
+            and not collector.buffer
             and len(events) == 1
             and events[0].get("event") == "prepared"
             and events[0].get("kernel") == "7.0.0-43-generic"
@@ -582,6 +712,12 @@ def retain_disk(evidence):
     # No deletion or reuse of a failed realm, no resetting journals or budgets.
     source = STATE / "run"
     require(source.exists(), "missing_run_to_retain")
+    state = unit_state()
+    require(
+        state["ActiveState"] in ("inactive", "failed") and state["MainPID"] == "0",
+        "cannot_archive_running_vm",
+    )
+    require(not (evidence / "guest-state").exists(), "disk_evidence_already_retained")
     shutil.move(str(source), str(evidence / "guest-state"))
 
 
@@ -593,22 +729,25 @@ def qualify(value, transaction):
         base,
         transaction / "base",
     )
-    require(prepared["status"] == "PREPARED", "base_guest_preparation_failed")
-    image_tool(
-        [
-            "convert",
-            "-O",
-            "qcow2",
-            str(STATE / "run/guest.qcow2"),
-            str(STATE / (value["harness_source"] + "-prepared.qcow2")),
-        ],
-        transaction / "base/convert.log",
-    )
-    shutil.copyfile(
-        STATE / (value["harness_source"] + "-prepared.qcow2"), ROOT / "qualified-base.qcow2"
-    )
-    (ROOT / "qualified-base.qcow2").chmod(0o444)
-    retain_disk(transaction / "base")
+    try:
+        require(prepared["status"] == "PREPARED", "base_guest_preparation_failed")
+        image_tool(
+            [
+                "convert",
+                "-O",
+                "qcow2",
+                str(STATE / "run/guest.qcow2"),
+                str(STATE / (value["harness_source"] + "-prepared.qcow2")),
+            ],
+            transaction / "base/convert.log",
+        )
+        shutil.copyfile(
+            STATE / (value["harness_source"] + "-prepared.qcow2"), ROOT / "qualified-base.qcow2"
+        )
+        (ROOT / "qualified-base.qcow2").chmod(0o444)
+    finally:
+        if prepared.get("owns_work") and (STATE / "run").exists():
+            retain_disk(transaction / "base")
     base = ROOT / "qualified-base.qcow2"
     value = {**value, "base_sha256": sha_file(base)}
     save_new(
@@ -636,11 +775,12 @@ def qualify(value, transaction):
             if not (evidence / "report.json").exists():
                 save_new(evidence / "report.json", result)
         finally:
-            if (STATE / "run").exists():
+            if result.get("owns_work") and (STATE / "run").exists():
                 retain_disk(evidence)
         results.append(result)
         # A failed scenario does not prevent unrelated scenarios in fresh realms.
         save_new(transaction / ("progress-" + str(len(results)) + ".json"), {"results": results})
+        require(not result.get("interrupted"), "qualification_interrupted")
     passed = len(results) == 21 and all(r["status"] == "PASS" for r in results)
     return {
         "status": "PASS" if passed else "BLOCKED",
@@ -651,6 +791,41 @@ def qualify(value, transaction):
         "production_authority": False,
         "production_deployment_approved": False,
     }
+
+
+def inspect_packages(packages, previous):
+    installed = {}
+    if previous is not None:
+        require(
+            previous.get("version") == 1 and previous.get("mask") == "/dev/null",
+            "invalid_staging_infrastructure_marker",
+        )
+    for package in packages:
+        name = command(["dpkg-deb", "-f", package, "Package"]).strip()
+        version = command(["dpkg-deb", "-f", package, "Version"]).strip()
+        require(name not in installed, "duplicate_staging_package")
+        found = subprocess.run(
+            ["dpkg-query", "-W", "-f=${db:Status-Status}", name],
+            capture_output=True,
+            text=True,
+            timeout=30,
+            env=ENV,
+        )
+        require(found.returncode in (0, 1), "package_query_failed")
+        if previous is not None:
+            require(
+                found.returncode == 0
+                and found.stdout.strip() == "installed"
+                and previous["packages"].get(name) == version
+                and command(["dpkg-query", "-W", "-f=${Version}", name]).strip() == version,
+                "existing_staging_package_changed:" + name,
+            )
+        else:
+            require(found.stdout.strip() != "installed", "host_package_preexists:" + name)
+        installed[name] = version
+    if previous is not None:
+        require(previous["packages"] == installed, "existing_staging_package_set_changed")
+    return installed
 
 
 def install(directory, approved_sha):
@@ -671,16 +846,21 @@ def install(directory, approved_sha):
         ROOT.parent == ROOT_PARENT and ROOT.name == approved_sha, "versioned_asset_root_required"
     )
     require(
-        not ROOT.exists() and not (STATE / "run").exists(),
+        not ROOT.exists(),
         "retained_transaction_requires_inspection_no_replay",
     )
     infrastructure = ROOT_PARENT / "infrastructure.json"
+    from tools import supervised_development_staging_recovery as recovery
+
+    if infrastructure.exists():
+        recovery.trusted(infrastructure)
     previous = read_json(infrastructure) if infrastructure.exists() else None
-    if previous:
-        require(
-            infrastructure.stat().st_uid == 0 and not infrastructure.stat().st_mode & 0o022,
-            "untrusted_staging_infrastructure",
-        )
+    recovered = None
+    if value.get("continuation"):
+        require(previous is not None, "continuation_requires_installed_infrastructure")
+        recovered = recovery.inspect(sys_module(), value)
+    else:
+        require(not (STATE / "run").exists(), "retained_transaction_requires_inspection_no_replay")
     # A new on-demand service cannot change KSM or other host tuning via the
     # qemu-system-common maintainer script. Manual masks survive helper unmask.
     mask = Path("/etc/systemd/system/qemu-kvm.service")
@@ -690,11 +870,9 @@ def install(directory, approved_sha):
         "unexpected_qemu_tuning_mask",
     )
     require(
-        subprocess.run(
-            ["systemctl", "is-active", "qemu-kvm.service"], capture_output=True
-        ).returncode
-        != 0,
-        "qemu_kvm_already_active",
+        command(["systemctl", "show", "qemu-kvm.service", "-p", "ActiveState", "--value"]).strip()
+        == "inactive",
+        "qemu_kvm_not_inactive",
     )
     require(not command(["dpkg", "--audit"]).strip(), "host_package_audit_failed")
     EVIDENCE.mkdir(mode=0o700, exist_ok=True)
@@ -716,23 +894,7 @@ def install(directory, approved_sha):
         # Root-owned immutable inputs can be read by the dedicated QEMU identity.
         (ROOT / "bundle").chmod(0o755)
         packages = sorted(str(p) for p in (ROOT / "bundle/host-debs").glob("*.deb"))
-        installed = {}
-        for package in packages:
-            name = command(["dpkg-deb", "-f", package, "Package"]).strip()
-            version = command(["dpkg-deb", "-f", package, "Version"]).strip()
-            found = subprocess.run(
-                ["dpkg-query", "-W", "-f=${db:Status-Status}", name], capture_output=True, text=True
-            )
-            if previous:
-                require(
-                    found.stdout.strip() == "installed"
-                    and previous["packages"].get(name) == version
-                    and command(["dpkg-query", "-W", "-f=${Version}", name]).strip() == version,
-                    "existing_staging_package_changed:" + name,
-                )
-            else:
-                require(found.stdout.strip() != "installed", "host_package_preexists:" + name)
-            installed[name] = version
+        installed = inspect_packages(packages, previous)
         if not previous:
             command(
                 ["dpkg", "--dry-run", "--install", *packages],
@@ -750,12 +912,18 @@ def install(directory, approved_sha):
                 output=transaction / "host-package-install.log",
             )
             save_new(infrastructure, {"version": 1, "packages": installed, "mask": "/dev/null"})
+        save_new(
+            transaction / "verified-host-packages.json",
+            {"reused": bool(previous), "packages": installed},
+        )
         require(not command(["dpkg", "--audit"]).strip(), "installed_package_audit_failed")
         require(
             Path("/sys/kernel/mm/ksm/run").read_text().strip() == before["ksm_run"],
             "unexpected_host_ksm_change",
         )
         require(mask.is_symlink() and os.readlink(mask) == "/dev/null", "qemu_tuning_mask_changed")
+        if recovered is not None:
+            recovery.preserve(sys_module(), recovered, transaction)
         command(
             [
                 "genisoimage",
@@ -787,8 +955,11 @@ def install(directory, approved_sha):
         }
     finally:
         try:
-            if (STATE / "run").exists():
-                command(["systemctl", "stop", UNIT])
+            vm = unit_state()
+            require(
+                vm["ActiveState"] in ("inactive", "failed") and vm["MainPID"] == "0",
+                "staging_vm_not_quiescent_at_exit",
+            )
             after = host_preflight()
             save_new(transaction / "host-after.json", after)
             state = protected_guardian()
@@ -812,7 +983,13 @@ def install(directory, approved_sha):
         result["coverage"] = view
         save_new(transaction / "report.json", result)
         with (transaction / "report.html").open("x") as f:
-            f.write(render(completed, overall_status=result["status"]))
+            f.write(
+                render(
+                    completed,
+                    overall_status=result["status"],
+                    overall_error=result.get("error", ""),
+                )
+            )
         # Summary and text logs are readable by the owner. Guest disks remain
         # private because they contain disposable staging-only signing keys.
         os.chown(EVIDENCE, 0, 1000)
@@ -824,6 +1001,12 @@ def install(directory, approved_sha):
         os.chown(transaction / "report.html", 0, 1000)
         (transaction / "report.html").chmod(0o640)
     return {"status": result["status"], "report": str(transaction / "report.json")}
+
+
+def sys_module():
+    import sys
+
+    return sys.modules[__name__]
 
 
 def main():
@@ -839,6 +1022,11 @@ def main():
     )
     ROOT = ROOT_PARENT / args.approved_manifest_sha256
     if args.install_and_qualify:
+
+        def interrupted(signum, frame):
+            raise SystemExit("staging_launcher_terminated:" + str(signum))
+
+        signal.signal(signal.SIGTERM, interrupted)
         # One lock for infrastructure only; never acquire production task locks.
         require(os.geteuid() == 0, "administrator_required")
         fd = os.open(

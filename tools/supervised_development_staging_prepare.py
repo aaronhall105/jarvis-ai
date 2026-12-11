@@ -29,7 +29,7 @@ MOBILE_ROOT = Path("/opt/jarvis-supervised-mobile-v1")
 IMAGE = "ubuntu-26.04-server-cloudimg-amd64.img"
 
 
-def prepare(inputs: Path, destination: Path):
+def prepare(inputs: Path, destination: Path, *, continue_predecessor=False):
     if destination.exists():
         raise RuntimeError("preparation_destination_exists")
     status = subprocess.check_output(["git", "status", "--porcelain"], cwd=ROOT, text=True)
@@ -285,6 +285,10 @@ def prepare(inputs: Path, destination: Path):
         mode=0o644,
     )
     value = contract()
+    if continue_predecessor:
+        from tools.supervised_development_staging_recovery import PREDECESSOR
+
+        value["continuation"] = PREDECESSOR
     asset_hashes = {
         "verified_base_image": sha_file(destination / IMAGE),
         "signed_package_inventory": sha_file(evidence / "authenticated-inputs-v1.json"),
@@ -328,8 +332,14 @@ def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--inputs", type=Path, required=True)
     p.add_argument("--destination", type=Path, required=True)
+    p.add_argument("--continue-predecessor", action="store_true")
     args = p.parse_args()
-    print(json.dumps(prepare(args.inputs, args.destination), indent=2))
+    print(
+        json.dumps(
+            prepare(args.inputs, args.destination, continue_predecessor=args.continue_predecessor),
+            indent=2,
+        )
+    )
 
 
 if __name__ == "__main__":

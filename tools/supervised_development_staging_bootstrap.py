@@ -15,12 +15,25 @@ import pwd
 import re
 import subprocess
 import sys
+import termios
 import traceback
 
 INPUT = Path("/mnt/jarvis-input")
 RUN = Path("/etc/jarvis-staging/run.json")
 LOG = Path("/var/log/jarvis-staging-bootstrap.log")
 UNIT = "jarvis-staging-qualification.service"
+
+
+def write_serial(raw, device="/dev/ttyS1"):
+    with open(device, "wb", buffering=0) as stream:
+        attributes = termios.tcgetattr(stream.fileno())
+        attributes[1] &= ~termios.OPOST
+        termios.tcsetattr(stream.fileno(), termios.TCSANOW, attributes)
+        while raw:
+            written = stream.write(raw)
+            if not written:
+                raise OSError("serial_write_incomplete")
+            raw = raw[written:]
 
 
 def checked(args, timeout=120):
@@ -233,16 +246,15 @@ def qualify():
             sort_keys=True,
             separators=(",", ":"),
         ).encode()
-        with open("/dev/ttyS1", "wb", buffering=0) as f:
-            f.write(
-                b"JARVIS_STAGING_V1 "
-                + str(len(raw)).encode()
-                + b" "
-                + hashlib.sha256(raw).hexdigest().encode()
-                + b" "
-                + raw
-                + b"\n"
-            )
+        write_serial(
+            b"JARVIS_STAGING_V1 "
+            + str(len(raw)).encode()
+            + b" "
+            + hashlib.sha256(raw).hexdigest().encode()
+            + b" "
+            + raw
+            + b"\n"
+        )
         checked(["/usr/bin/systemctl", "poweroff"])
         return 0
     sys.path.insert(0, str(INPUT / "source"))
@@ -302,8 +314,7 @@ def failure(exc):
             + raw
             + b"\n"
         )
-        with open("/dev/ttyS1", "wb", buffering=0) as f:
-            f.write(message)
+        write_serial(message)
         with LOG.open("ab") as f:
             f.write(traceback.format_exc().encode())
         subprocess.run(["/usr/bin/systemctl", "poweroff"], timeout=15, check=False)

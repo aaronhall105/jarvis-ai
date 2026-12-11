@@ -8,6 +8,7 @@ import os
 from pathlib import Path, PurePosixPath
 import stat
 import tarfile
+import termios
 from typing import Any
 
 MAX_FRAME = 1_048_576
@@ -195,6 +196,19 @@ def frame(value: dict) -> bytes:
         + raw
         + b"\n"
     )
+
+
+def write_serial_frame(value: dict, device="/dev/ttyS1"):
+    raw = frame(value)
+    with open(device, "wb", buffering=0) as stream:
+        attributes = termios.tcgetattr(stream.fileno())
+        attributes[1] &= ~termios.OPOST
+        termios.tcsetattr(stream.fileno(), termios.TCSANOW, attributes)
+        while raw:
+            written = stream.write(raw)
+            if not written:
+                raise OSError("serial_write_incomplete")
+            raw = raw[written:]
 
 
 class EvidenceStream:

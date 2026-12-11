@@ -1,8 +1,10 @@
 # Isolated Jarvis staging and qualification
 
-This implementation prepares a reproducible, on-demand QEMU/KVM VM. **It has not
-been installed or booted.** Guest qualification remains NOT_RUN until the owner
-approves infrastructure installation and the isolated campaign. PR169 remains
+This implementation prepares a reproducible, on-demand QEMU/KVM VM. The approved
+19 host packages, protective QEMU mask and first input media are now installed.
+The first transaction stopped before VM start at an unconditional `reset-failed`
+against an unloaded unit. **No guest has booted; all 21 scenarios remain NOT_RUN.**
+The corrected, evidence-bound continuation requires a new exact-manifest approval. PR169 remains
 unmerged; passing source tests never substitute for real guest evidence.
 
 The production verifier candidate is `7bc60545058fdfe53cd16a9b4769840768105df0`.
@@ -16,8 +18,10 @@ these identities require fresh preparation and evidence.
 Read-only inspection found Ubuntu 26.04 amd64, an Intel i5-7500T with four CPU
 cores and VT-x, `/dev/kvm`, cgroup v2, about 30.7 GiB total RAM and 25 GiB available.
 Over 700 GiB disk space was available before packaging. The owner has no KVM device
-access. QEMU, qemu-img, libvirt and cloud-localds are not installed. No administrator
-authentication, package installation, VM boot or production change was performed.
+access. At original preparation QEMU and qemu-img were absent. The approved
+staging package installation subsequently completed; exact-version inspection,
+`dpkg --audit` and verification of all 19 packages pass. Libvirt was not installed.
+No guest boot or production Jarvis configuration change was performed.
 
 Production runs kernel **7.0.0-43-generic**, systemd **259.5-0ubuntu3.4**, AppArmor
 **5.0.0~beta1-0ubuntu7**, bubblewrap **0.11.1-1ubuntu0.3**, Python package
@@ -240,3 +244,58 @@ existing sealed-snapshot validator without copying unrelated source history.
 
 These results qualify source preparation, not the guest kernel/process lifecycle.
 The 21 VM scenarios remain explicitly NOT_RUN until infrastructure approval.
+
+
+## Retained installation and lifecycle correction
+
+Original source: `ced7f58d3767cb523e8b848e20ed37bd9bb03d8b`.
+Original manifest: `5d9290984accfedaf34176fdb25a68ee9d2e09ca7cfd9f7c1bc6fb58d884ae9a`.
+Transaction: `75913a7c-77a3-427f-a56c-8975de2c9e63`.
+The original report and input bundle remain unchanged. Public evidence confirms
+package setup and ISO creation completed, while the runtime unit has no invocation
+or execution start timestamp. Root-only image/seed details are verified inside
+the proposed continuation before any archival or new execution; they are not
+claimed inspected by the unprivileged preparation process.
+
+The correction handles service state explicitly. It resets only an observed
+failed unit; absent/inactive/unloaded units need no reset. Active or transitioning
+units block preparation. Failed bus access, permissions, timeouts, malformed
+properties or masked/error states never become benign absence. QEMU uses
+`Type=exec` and `RemainAfterExit=yes`: its invocation-bound exit status is collected
+before explicit stop, rather than lost to systemd garbage collection. An absent
+unit's default zero status never proves successful execution.
+
+The remaining pipeline audit also corrected:
+
+- Early image/seed/service preparation is inside the diagnostic boundary, with
+  phase-specific reports and retained disks even when the base guest fails.
+- Image helpers have unique transient names and independent manager-enforced
+  deadlines. Cancellation cleans up owned units; preparation does not stop a
+  pre-existing active VM. DynamicUser work directories inherit the private state
+  directory's host-side identity, including id-mapped ownership.
+- Both guest serial writers disable terminal output processing and handle partial
+  writes. Real pseudo-terminal tests enforce exact framed bytes with ONLCR initially
+  enabled. No checksum normalization or integrity exception is introduced.
+- Partial base evidence is rejected; active disks cannot be archived; HTML reports
+  expose escaped infrastructure failures even when every scenario is NOT_RUN.
+- Exact package reuse rejects version/set changes and performs no package reinstall.
+
+`supervised_development_staging_recovery.py` binds continuation to the exact
+original report, source, manifest, runtime-unit digest and transaction. At the
+privileged boundary it verifies the original authorization, complete installed
+bundle, input ISO, image-chain evidence, quiescent never-started unit and expected
+unbooted work files. Extra boot/output files, changed evidence or missing state
+block recovery. The old work directory is atomically archived in the **new**
+transaction with before/after fingerprints; original transaction files are never
+changed. Repeated continuation is blocked by the new asset directory and missing
+old work directory. Installed packages and the existing mask are reused.
+
+Preparation validation includes **98 passing focused tests**, with an explicitly
+opted-in real user-manager rehearsal using only short-lived `true`, `false` and
+`sleep` services and one never-started temporary unit. It covers absent, loaded
+inactive, failed, active, retained successful exit and automatic unloading. These
+VM-free tests neither grant production authority nor stand in for guest evidence.
+The ordinary CI run skips only that new opt-in user-manager test; existing required
+verification tests remain unchanged. The independent guest campaign is still
+pending approval and may identify additional runtime failures, which must remain
+BLOCKED with complete evidence.

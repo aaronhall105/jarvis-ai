@@ -32,7 +32,7 @@ from tools.supervised_development_staging_guest import (
     require,
     write_new,
 )
-from tools.supervised_development_staging_io import encoded, frame, read_json, save_new
+from tools.supervised_development_staging_io import encoded, read_json, save_new, write_serial_frame
 
 CONTROLLER = "jarvis-autonomy-broker-development-controller.service"
 SOCKET = "/run/jarvis-autonomy-broker/operator.sock"
@@ -216,9 +216,7 @@ class Driver:
             **data,
         }
         self.sequence += 1
-        raw = frame(value)
-        with open("/dev/ttyS1", "wb", buffering=0) as stream:
-            stream.write(raw)
+        write_serial_frame(value)
         save_new(STATE / f"event-{self.sequence:04}.json", value)
 
     def check(self, condition, name, evidence=None):

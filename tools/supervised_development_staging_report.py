@@ -42,7 +42,7 @@ def summary(results):
     }
 
 
-def render(results, *, overall_status=None):
+def render(results, *, overall_status=None, overall_error=""):
     value = summary(results)
     if overall_status is not None and overall_status != "PASS":
         value["status"] = "BLOCKED"
@@ -64,7 +64,9 @@ def render(results, *, overall_status=None):
         "<title>Jarvis staging qualification</title><style>body{font:1rem/1.5 system-ui;max-width:90rem;margin:2rem auto;padding:1rem;background:#f8fafc;color:#172033}table{border-collapse:collapse;width:100%}th,td{text-align:left;padding:.7rem;border:1px solid #aab4c4;vertical-align:top}pre{white-space:pre-wrap;overflow-wrap:anywhere;margin:0}caption{text-align:left;font-weight:bold;padding:1rem 0}</style>"
         "<main><h1>Jarvis staging: "
         + e(value["status"])
-        + "</h1><p>"
+        + "</h1><pre>"
+        + e(overall_error)
+        + "</pre><p>"
         + e(value["passed"])
         + " of 21 scenarios passed. Actual model spending: $0.</p>"
         "<p>"
