@@ -77,6 +77,11 @@ def inspect(host, value):
         "predecessor_vm_may_have_started",
     )
     work = host.STATE / "run"
+    trusted(host.STATE.parent)
+    if host.STATE.is_symlink():
+        require(
+            os.readlink(host.STATE) == "private/" + host.STATE.name, "unexpected_dynamic_state_link"
+        )
     require(work.is_dir() and not work.is_symlink(), "predecessor_state_missing_or_replayed")
     require(
         {p.name for p in work.iterdir()} == {"guest.qcow2", "seed", "seed.iso"},
@@ -116,6 +121,14 @@ def preserve(host, observation, transaction):
     save_new(transaction / "recovery-inspection.json", observation)
     # Same filesystem, atomic rename, no deletion or guest-disk conversion.
     os.rename(source, destination)
+    for directory in (source.parent, transaction):
+        # systemd DynamicUser's public StateDirectory is a verified link into
+        # /var/lib/private; open its resolved directory, never the link itself.
+        fd = os.open(directory.resolve(strict=True), os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        try:
+            os.fsync(fd)
+        finally:
+            os.close(fd)
     require(
         inventory(destination) == observation["retained_work"],
         "preserved_work_fingerprint_mismatch",

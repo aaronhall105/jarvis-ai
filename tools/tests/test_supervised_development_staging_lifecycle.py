@@ -171,7 +171,9 @@ def test_real_serial_terminal_does_not_rewrite_frames(writer):
             bootstrap.write_serial(expected, os.ttyname(slave))
         else:
             io.write_serial_frame(message, os.ttyname(slave))
-        assert select.select([master], [], [], 2)[0]
+        ready = select.poll()
+        ready.register(master, select.POLLIN)
+        assert ready.poll(2000)
         raw = os.read(master, 4096)
         assert raw == expected
         collector = io.EvidenceStream(run_id="run", source="source", scenario="scenario")
@@ -232,6 +234,8 @@ def recovery_tree(tmp_path, monkeypatch):
     spec = copy.deepcopy(recovery.PREDECESSOR)
     old = h.EVIDENCE / spec["transaction"]
     (old / "base").mkdir(parents=True)
+    (tmp_path / "private/state").mkdir(parents=True)
+    h.STATE.symlink_to("private/state", target_is_directory=True)
     work = h.STATE / "run"
     (work / "seed").mkdir(parents=True)
     (work / "guest.qcow2").write_bytes(b"retained unbooted image")
@@ -444,3 +448,25 @@ def test_existing_destination_blocks_repeated_install_before_mutations(monkeypat
     with pytest.raises(RuntimeError, match="no_replay"):
         host.install(tmp_path, "a" * 64)
     assert list(host.ROOT.iterdir()) == []
+
+
+def test_owner_can_read_diagnostics_but_guest_disks_stay_private(monkeypatch, tmp_path):
+    monkeypatch.setattr(host.os, "chown", lambda *a: None)
+    transaction = tmp_path / "transaction"
+    base = transaction / "base"
+    base.mkdir(parents=True, mode=0o700)
+    io.save_new(base / "report.json", {"status": "BLOCKED"})
+    (base / "serial.raw").write_bytes(b"retained framing failure")
+    private = base / "guest-state"
+    private.mkdir(mode=0o700)
+    key = private / "test-key.json"
+    io.save_new(key, {"private": "staging-only"})
+    previous = transaction / "predecessor-unbooted-state"
+    previous.mkdir(mode=0o700)
+    host.expose_reports(transaction)
+    assert base.stat().st_mode & 0o777 == 0o750
+    assert (base / "report.json").stat().st_mode & 0o777 == 0o640
+    assert (base / "serial.raw").stat().st_mode & 0o777 == 0o640
+    assert private.stat().st_mode & 0o777 == 0o700
+    assert key.stat().st_mode & 0o777 == 0o600
+    assert previous.stat().st_mode & 0o777 == 0o700

@@ -290,7 +290,7 @@ transaction with before/after fingerprints; original transaction files are never
 changed. Repeated continuation is blocked by the new asset directory and missing
 old work directory. Installed packages and the existing mask are reused.
 
-Preparation validation includes **98 passing focused tests**, with an explicitly
+Preparation validation includes **99 passing focused tests**, with an explicitly
 opted-in real user-manager rehearsal using only short-lived `true`, `false` and
 `sleep` services and one never-started temporary unit. It covers absent, loaded
 inactive, failed, active, retained successful exit and automatic unloading. These
@@ -299,3 +299,12 @@ The ordinary CI run skips only that new opt-in user-manager test; existing requi
 verification tests remain unchanged. The independent guest campaign is still
 pending approval and may identify additional runtime failures, which must remain
 BLOCKED with complete evidence.
+
+New transactions expose host-created JSON, serial and text diagnostics to the
+owner without another privileged collector. Base failures are included in the
+top-level report. Retained guest disks/test keys and the original transaction's
+permissions stay private and unchanged. Archival also handles the real systemd
+StateDirectory link into `/var/lib/private` and fsyncs both directories after its
+atomic rename. The serial regression uses `poll`, preserving its bounded wait
+when a large regression suite has descriptors above `select`'s fixed FD_SETSIZE;
+this changes no worker descriptor or resource limit.

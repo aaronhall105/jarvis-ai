@@ -687,6 +687,26 @@ def collected_results(result):
     return result.get("results", [])
 
 
+def expose_reports(transaction):
+    # Only host-created report directories/files. Never recurse into retained
+    # guest disks, keys, original transactions or predecessor work directories.
+    for directory in (
+        transaction,
+        transaction / "base",
+        *(transaction / name for name in SCENARIOS),
+    ):
+        if not directory.exists():
+            continue
+        require(not directory.is_symlink(), "unsafe_report_directory")
+        os.chown(directory, 0, 1000)
+        directory.chmod(0o750)
+        for path in directory.iterdir():
+            if path.is_file() and path.suffix in (".json", ".html", ".log", ".raw"):
+                require(not path.is_symlink() and path.stat().st_nlink == 1, "unsafe_report_file")
+                os.chown(path, 0, 1000)
+                path.chmod(0o640)
+
+
 def validate_chain(chain, overlay, base):
     require(isinstance(chain, list) and len(chain) == 2, "image_chain_length")
     for item, path in zip(chain, (overlay, base), strict=True):
@@ -979,6 +999,14 @@ def install(directory, approved_sha):
         from tools.supervised_development_staging_report import render, summary
 
         completed = collected_results(result)
+        if (transaction / "base/report.json").exists():
+            try:
+                result["base_preparation"] = read_json(
+                    transaction / "base/report.json", 32 * 1024**2
+                )
+            except Exception:
+                result["status"] = "BLOCKED"
+                result["base_report_error"] = traceback.format_exc()[-4000:]
         view = summary(completed)
         result["coverage"] = view
         save_new(transaction / "report.json", result)
@@ -990,16 +1018,11 @@ def install(directory, approved_sha):
                     overall_error=result.get("error", ""),
                 )
             )
-        # Summary and text logs are readable by the owner. Guest disks remain
-        # private because they contain disposable staging-only signing keys.
+        # Complete diagnostics are owner-readable without another administrator
+        # collector. Guest disks and their disposable test keys remain private.
         os.chown(EVIDENCE, 0, 1000)
         EVIDENCE.chmod(0o750)
-        os.chown(transaction, 0, 1000)
-        transaction.chmod(0o750)
-        os.chown(transaction / "report.json", 0, 1000)
-        (transaction / "report.json").chmod(0o640)
-        os.chown(transaction / "report.html", 0, 1000)
-        (transaction / "report.html").chmod(0o640)
+        expose_reports(transaction)
     return {"status": result["status"], "report": str(transaction / "report.json")}
 
 
