@@ -1,0 +1,438 @@
+# Isolated Jarvis staging and qualification
+
+This implementation prepares a reproducible, on-demand QEMU/KVM VM. The approved
+19 host packages, protective QEMU mask and first input media are now installed.
+The first transaction stopped before VM start at an unconditional `reset-failed`
+against an unloaded unit. **No guest has booted; all 21 scenarios remain NOT_RUN.**
+The corrected, evidence-bound continuation requires a new exact-manifest approval. PR169 remains
+unmerged; passing source tests never substitute for real guest evidence.
+
+The production verifier candidate is `7bc60545058fdfe53cd16a9b4769840768105df0`.
+Unchanged application source is `bfba07aaf56cc1fb9674269c53a0e3298e04db96`.
+The installation manifest binds the separate staging harness commit, every input
+byte and the explicit differences from the production entry point. Changes to
+these identities require fresh preparation and evidence.
+
+## Host investigation and authenticated inputs
+
+Read-only inspection found Ubuntu 26.04 amd64, an Intel i5-7500T with four CPU
+cores and VT-x, `/dev/kvm`, cgroup v2, about 30.7 GiB total RAM and 25 GiB available.
+Over 700 GiB disk space was available before packaging. The owner has no KVM device
+access. At original preparation QEMU and qemu-img were absent. The approved
+staging package installation subsequently completed; exact-version inspection,
+`dpkg --audit` and verification of all 19 packages pass. Libvirt was not installed.
+No guest boot or production Jarvis configuration change was performed.
+
+Production now runs kernel **7.0.0-48-generic**, systemd **259.5-0ubuntu3.4**, AppArmor
+**5.0.0~beta1-0ubuntu7**, bubblewrap **0.11.1-1ubuntu0.3**, Python package
+**3.14.4-1ubuntu0.2**, libc **2.43-2ubuntu2.8** and libseccomp **2.6.0-2ubuntu5**.
+Both unprivileged user namespaces and AppArmor's user-namespace restriction are
+enabled. Their restriction is retained. The production Guardian and research
+services remain operational; staging never stops or reconfigures them.
+
+The official Ubuntu image and manifest were checked against Ubuntu's signed
+SHA256SUMS using the installed Ubuntu cloud-image trust keyring:
+
+- Image: `ubuntu-26.04-server-cloudimg-amd64.img`, 845,607,424 bytes.
+- SHA256: `28e6cfe70a195c262710462f8047639f7948b48adcb4a3f1417fe1a53850ab6d`.
+- Manifest SHA256: `5f95eeb616f699c461e506ebf8d6203fb20e9ef8b694355108c90e7dcc74d926`.
+- Signing fingerprint: `D2EB44626FDDC30B513D5BB71A5D6C4C7DB87C81`.
+- Signature dated 4 December 2026. A moving download URL is not used as identity.
+
+All **99 downloaded packages** (19 host, 80 guest) were independently matched to
+SHA256/size entries in package indexes authenticated by Ubuntu-signed InRelease
+files. The installation bundle retains those signed indexes and exact `.deb`s.
+Host preparation installs nothing. Guest package resolution uses the **actual
+image's dpkg status**, extracted read-only without mounting/booting it. The earlier
+manifest-only simulation lacked dependency relationships and is not accepted.
+
+The image contains newer systemd/AppArmor/kernel versions. Offline guest
+provisioning aligns the entire required package closure, including
+`systemd-cryptsetup`, then reboots **the guest only** into kernel 7.0.0-48. Every
+pinned version, kernel configuration, bwrap binary/profile, namespace sysctl and
+AppArmor activation must match before qualification. There is no fallback to a
+newer kernel or weaker global sysctl.
+
+The image also assigns UID 995 to `messagebus`. Only in this fresh guest, after
+its service/socket are stopped and quiescence is verified, that account is moved
+to unused UID 990 before the kernel reboot. Jarvis then receives its real worker
+UID:GID 995:980, integration 994:979 and owner 1000:1000. A collision or unexpected
+identity blocks provisioning. No host account or group changes are proposed. Public directory ownership, modes
+and the production worker’s traverse-only ACLs are also captured and reproduced;
+the guest does not substitute broadly readable home directories.
+
+Public input/provenance reports are under
+`~/.local/share/jarvis-release-preparation/alpha52/staging-implementation/`.
+They are separate from production journals and the original speech-task evidence.
+
+## Concrete implementation
+
+| Component | Source and responsibility |
+| --- | --- |
+| Contract and offline model | `supervised_development_staging.py`: immutable limits, 21 scenarios, strict prompt/model binding, bounded tokens, timeout, one call |
+| Input authentication | `supervised_development_staging_assets.py`: Ubuntu signatures, image checksums, signed APT index chain and package digests |
+| Read-only image inspection | `supervised_development_staging_image.py`: bounded standalone QCOW2 reader; no mounts or execution; rejects backing files/unsupported features |
+| Reproducible input package | `supervised_development_staging_prepare.py`: exact committed source, verified public dependencies, code-only retained candidate, immutable input inventory |
+| Guest OS bootstrap | `supervised_development_staging_bootstrap.py`: offline package closure, UID collision handling, exact kernel reboot, parity gates, failure reporting |
+| Fresh protected guest | `supervised_development_staging_guest.py`: real units, fresh keys/policies/journals, sealed source snapshots, real Guardian migration, measured fixture entry |
+| Real-process scenarios | `supervised_development_staging_scenarios.py`: genuine guest signatures, SO_PEERCRED IPC, controller/worker/Guardian processes and durable results |
+| Independent semantic oracle | `supervised_development_staging_oracle.py`: sandboxed comparison of original and retained speech behavior; no rewritten task outcomes |
+| Infrastructure and collection | `supervised_development_staging_host.py`: explicit approved installation, hardened QEMU, backing-chain validation, fresh overlays and retained transactions |
+| Bounded artifact/evidence I/O | `supervised_development_staging_io.py`: exclusive writes, no-follow copy/extraction, inventory verification, framed source/run-bound serial evidence |
+| Human/machine reports | `supervised_development_staging_report.py`: all 21 results, missing stages NOT_RUN, escaped optional details, explicit simulated/actual cost distinction |
+
+The old `.service.example` is illustrative only. The actual unit is generated by
+`vm_unit()` with fixed arguments, a validated VM UUID and approved immutable input
+paths. No shell command or QEMU option can arrive from a candidate or guest report.
+
+## Isolation and unchanged limits
+
+| Boundary | Configuration |
+| --- | --- |
+| Guest | 8 GiB RAM, four vCPUs, no swap, 64 GiB virtual disk |
+| Host QEMU service | Separate dynamic identity, KVM only, 10 GiB RAM ceiling, swap zero, CPU 400%, CPU weight 10, 512 tasks, one VM at a time |
+| Guest controller/worker | Existing 4 GiB RAM, zero swap, CPU 400%, 512 tasks and all production unit hardening |
+| Task budget | Separate staging ledger: $1 total, $0.25/task, one call/task, no refill; **actual external spending $0** |
+| Task deadlines | Model 120 seconds; mobile verification 300 seconds; combined 420 seconds; Python keeps its existing shared 120-second task deadline |
+| Python sandbox | 2 MiB verification-only file allowance; 1 MiB development/generated-file/combined-patch limits; FD cap 128 |
+| Mobile sandbox | Existing separately reviewed mobile build file/descriptor limits remain unchanged; no changes to `supervised_development_mobile.py` |
+
+The VM has no NIC, host network, port forwarding, 9p/virtiofs, shared directory,
+clipboard, guest agent, SSH-agent forwarding, USB passthrough or Docker socket.
+Production homes, credentials, Guardian/broker state and sockets are inaccessible
+to its host process. No production database, journal, signing key, approval or
+spending record enters the VM. Only a single-commit snapshot of reviewed public source and explicitly
+inventoried sealed dependencies are imported on a read-only ISO.
+
+The initial approved installation added 19 packages with no upgrades/removals.
+This revision has no host package installation path: all 19 exact installed
+versions and files must verify before continuation. QEMU is
+`1:10.2.1+ds-1ubuntu3.4`; cloud-image-utils is `0.33-1build1`. Maintainer-script review
+found that qemu-system-common could start `qemu-kvm.service` and change host KSM.
+The reviewed installer therefore masks **that new unit only**, before installing
+packages, and verifies KSM remains unchanged. It does not restart Jarvis services,
+modify host sysctls, add networking, reboot the host or run autoremove. Package
+failure preserves the transaction; it never guesses at a package rollback.
+
+The initial package/kernel image is frozen before creating Jarvis owner keys or
+journals. Each scenario gets a new overlay and a fresh test realm. Within a
+scenario, restart/STOP tests retain the same journals, reservations and keys:
+there is no reset or refill. Previous images/evidence are never overwritten.
+Future reviewed manifests have separate digest-named asset directories and reuse
+verified installed VM packages. Retained incomplete work blocks automatic replay.
+
+A 40-minute per-VM infrastructure cap covers provisioning/reboot/collection, not
+a task deadline. Free RAM/disk and production service state are checked before
+each run. Low resources block additional runs rather than purge evidence. KVM is
+required; software emulation is not an accepted isolation or timing substitute.
+
+## Genuine lifecycle and explicit test differences
+
+The fresh guest installs the unchanged production broker payload from PR169 plus
+separately fingerprinted staging modules and one staging entry wrapper. It uses
+real systemd units, status/operator/admission sockets, kernel peer credentials,
+source readiness, Guardian leases, controller journals, UID/GID dropping, sealed
+Python/mobile verifiers, independent review and protected local result handoff.
+The controller's production source is never patched to skip a check.
+
+A fresh guest P-256 private key belongs only to guest UID 1000. Its SHA256 public
+key identifier is enrolled in the fresh guest policy. The real owner-side process
+signs bounded offers using the normal signature domain. No production signature
+is fabricated, reused or imported. The gateway's existing authenticated Guardian
+status client is exercised as the actual guest owner, including the PID1 socket
+and challenge checks that the earlier rehearsal missed.
+
+Only the worker's provider transport is replaced by a root-owned offline fixture.
+It is bound to the exact task, source, prompt hash and model, and refuses unknown
+requests. The unchanged readiness check requires a nonempty credential field;
+the guest supplies the explicitly nonfunctional string
+`staging-offline-no-provider-credential`. This is not a provider credential. No
+provider SDK call or network fallback is used, and there is no network device.
+The fixture cannot modify admission, review, spending or Guardian enforcement.
+
+The driver signs test tasks automatically **only inside its fresh VM test realm**.
+This grants no ability to approve a production improvement. Result preparation
+confers no merge, signing, publication, deployment or OTA authority. The production
+failed task, genuine signed approval and expenditure are never changed or replayed.
+
+## Qualification and honest reporting
+
+All 21 scenarios are enumerated in the contract and implemented as real-process
+handlers. A source test cannot mark a scenario qualified. The campaign requires:
+
+1. Fresh trusted STOPPED state and no worker; authenticated owner status.
+2. Unsigned, wrong-key and altered-scope rejection without execution.
+3. Cross-environment policy/key rejection.
+4. Genuine guest owner signature through admission and a task lease.
+5. Actual worker identity, executable, supplementary groups, cgroup, NNP,
+   capabilities, seccomp, namespace and AppArmor observations.
+6. Unchanged canonical source passing every mandatory Python baseline stage.
+7. Real candidate generation, verification, independent review and local handoff.
+8. A deliberately defective edit rejected by unchanged tests.
+9. Retained code-only speech changes compared with an independent semantic oracle.
+10. Duplicate approval and controller restart without a second model call.
+11. Emergency STOP terminating the worker and descendants.
+12. Revocation blocking queued work and preserving interrupted reservations.
+13. Coordinator interruption/recovery without uncertain replay.
+14. Exact reservations, total/per-task ceilings and no automatic refill.
+15. Model timeout and durable task deadline enforcement.
+16. Actual file/descriptor boundaries and oversized generated-edit rejection.
+17. Independent rejection of tampered evidence.
+18. Multiple offers and a separate real model-free research process while work is active/queued.
+19. Live journal-derived progress, failure state and accurate simulated expenditure.
+20. Both restricted phone/Watch profiles through existing tests, lint, unsigned
+    builds, product baseline and independent review within 120/300/420 limits.
+21. Final STOP, verified guest audit chains and retained evidence.
+
+The ordinary pipeline's treatment of the retained speech candidate is reported
+separately from the semantic oracle. The oracle must detect the known quoted and
+hyphen regressions; it never changes a historical result or pretends an ordinary
+check caught a gap it did not catch.
+
+Root observes worker processes independently. The serial evidence stream binds
+run ID, source, scenario, sequence, byte length and digest. PASS requires complete
+passing assertions, a clean VM exit, confirmed STOP and zero actual expenditure.
+Partial output, mismatched evidence, failed cleanup, OOM, signal, timeout or missing
+final output blocks qualification. Host logs, console, raw serial data and full
+guest disk are retained even when guest provisioning fails. Guest output is data,
+never executed or mounted on the host.
+
+The HTML report shows all scenarios, durations and readable failure locations;
+JSON retains detailed technical evidence. Simulated costs are never represented
+as production expenditure. VM qualification is replica evidence, not hardware
+attestation, real-provider performance proof, Android UI/physical-device testing
+or production rollout authorization.
+
+The app still needs understandable failure explanations and live engineering
+progress. This remains an explicit product follow-up; this staging change neither
+redesigns nor installs the app and does not claim raw JSON satisfies that need.
+
+## Approval and reuse
+
+Complete preparation, negative tests, repository regression/security/baseline
+checks and source review first. The owner then approves one exact installation
+manifest and staging harness commit for:
+
+- Verification and reuse of the already installed 19 packages and existing QEMU mask; no host package installation.
+- The dedicated on-demand VM resources and immutable source/dependency inputs.
+- Automated guest provisioning and all 21 isolated offline qualification scenarios.
+- Private retained evidence and the readable qualification report.
+
+One administrator authentication performs that bounded operation. No production
+Guardian/broker/backend update, production task, paid call, PR merge, application
+installation, signing or release is included. After the real guest campaign,
+review its actual evidence before considering PR169 merge or any production
+correction installation. A future candidate gets a new reviewed manifest and
+fresh source-bound qualification; existing evidence is preserved.
+
+References: [QEMU security](https://www.qemu.org/docs/master/system/security.html),
+[Ubuntu cloud images](https://cloud-images.ubuntu.com/releases/resolute/release/),
+[Ubuntu QEMU](https://ubuntu.com/server/docs/virtualization-qemu/).
+
+## Preparation checks
+
+Repository regression before the final packaging refinements: **3,620 passed,
+14 existing skips, 170 subtests passed**. Subsequent focused preparation tests
+cover the refined boundaries; final GitHub CI checks the exact pushed source.
+The final focused suite has **65 passing tests**, including private file creation
+until writes complete, interrupted-write permissions, secondary diagnostic
+failures, failed process observation and preservation of completed coverage when
+the final host check fails. CodeQL's initial permissive-creation finding was
+corrected in source; no alert suppression or verification exemption was added.
+Ruff correctness/format, high-severity Bandit (including the new staging tools)
+and the unchanged product baseline passed. The existing Starlette/httpx
+deprecation warning remains. A disposable single-commit Git snapshot passed the
+existing sealed-snapshot validator without copying unrelated source history.
+
+These results qualify source preparation, not the guest kernel/process lifecycle.
+The 21 VM scenarios remain explicitly NOT_RUN until infrastructure approval.
+
+
+## Retained installation and lifecycle correction
+
+Original source: `ced7f58d3767cb523e8b848e20ed37bd9bb03d8b`.
+Original manifest: `5d9290984accfedaf34176fdb25a68ee9d2e09ca7cfd9f7c1bc6fb58d884ae9a`.
+Transaction: `75913a7c-77a3-427f-a56c-8975de2c9e63`.
+The original report and input bundle remain unchanged. Public evidence confirms
+package setup and ISO creation completed, while the runtime unit has no invocation
+or execution start timestamp. Root-only image/seed details are verified inside
+the proposed continuation before any archival or new execution; they are not
+claimed inspected by the unprivileged preparation process.
+
+The correction handles service state explicitly. It resets only an observed
+failed unit; absent/inactive/unloaded units need no reset. Active or transitioning
+units block preparation. Failed bus access, permissions, timeouts, malformed
+properties or masked/error states never become benign absence. QEMU uses
+`Type=exec` and `RemainAfterExit=yes`: its invocation-bound exit status is collected
+before explicit stop, rather than lost to systemd garbage collection. An absent
+unit's default zero status never proves successful execution.
+
+The remaining pipeline audit also corrected:
+
+- Early image/seed/service preparation is inside the diagnostic boundary, with
+  phase-specific reports and retained disks even when the base guest fails.
+- Image helpers have unique transient names and independent manager-enforced
+  deadlines. Cancellation cleans up owned units; preparation does not stop a
+  pre-existing active VM. DynamicUser work directories inherit the private state
+  directory's host-side identity, including id-mapped ownership.
+- Both guest serial writers disable terminal output processing and handle partial
+  writes. Real pseudo-terminal tests enforce exact framed bytes with ONLCR initially
+  enabled. No checksum normalization or integrity exception is introduced.
+- Partial base evidence is rejected; active disks cannot be archived; HTML reports
+  expose escaped infrastructure failures even when every scenario is NOT_RUN.
+- Exact package reuse rejects version/set changes and performs no package reinstall.
+
+`supervised_development_staging_recovery.py` binds continuation to the exact
+original report, source, manifest, runtime-unit digest and transaction. At the
+privileged boundary it verifies the original authorization, complete installed
+bundle, input ISO, image-chain evidence, quiescent never-started unit and expected
+unbooted work files. Extra boot/output files, changed evidence or missing state
+block recovery. The old work directory is atomically archived in the **new**
+transaction with before/after fingerprints; original transaction files are never
+changed. The reboot-aware journal described below replaces the old blanket destination-exists
+rejection. Completed preservation is reverified and reused; missing or changed
+receipts block continuation. Installed packages and the existing mask are reused.
+
+Preparation validation includes **99 passing focused tests**, with an explicitly
+opted-in real user-manager rehearsal using only short-lived `true`, `false` and
+`sleep` services and one never-started temporary unit. It covers absent, loaded
+inactive, failed, active, retained successful exit and automatic unloading. These
+VM-free tests neither grant production authority nor stand in for guest evidence.
+The ordinary CI run skips only that new opt-in user-manager test; existing required
+verification tests remain unchanged. The independent guest campaign is still
+pending approval and may identify additional runtime failures, which must remain
+BLOCKED with complete evidence.
+
+New transactions expose host-created JSON, serial and text diagnostics to the
+owner without another privileged collector. Base failures are included in the
+top-level report. Retained guest disks/test keys and the original transaction's
+permissions stay private and unchanged. Archival also handles the real systemd
+StateDirectory link into `/var/lib/private` and fsyncs both directories after its
+atomic rename. The serial regression uses `poll`, preserving its bounded wait
+when a large regression suite has descriptors above `select`'s fixed FD_SETSIZE;
+this changes no worker descriptor or resource limit.
+
+
+## Reboot-aware continuation (kernel 7.0.0-48)
+
+The unexpected power loss booted the already installed 7.0.0-48 kernel. It also
+removed `/run/systemd/system/jarvis-staging-vm.service`, as expected for volatile
+runtime state. The earlier kernel-43 approval is not reused. The revised manifest
+pins the new guest-only kernel package closure, matching host kernel configuration,
+sealed dependencies, source, input ISO and public sandbox configuration. No host
+upgrade, kernel change, reboot, package reinstall or production installation is
+part of this continuation.
+
+`supervised_development_staging_journal.py` stores source/manifest/media/image,
+limits, kernel, owner identity and transaction UUID in a root-owned SQLite journal.
+FULL synchronization and a hash-chained event/head transaction make each intent
+and result durable before the next effect. Parent directories and published
+artifacts are synchronized. Original records are append-only; mutation, identity
+changes, changed completed artifacts, unknown work or incomplete evidence block.
+Each invocation requires fresh local owner administrator authentication. There is
+no automatic boot service or retained authority to resume after reboot.
+
+`supervised_development_staging_campaign.py` separates pure preparation from guest
+execution. Copies, unlaunched setup and image conversion can resume after fresh
+authentication, preserving incomplete artifacts. Every guest start is preceded by
+one durable launch intent. A crash after that intent is **uncertain execution**,
+even if no process or runtime file remains. It is never relaunched automatically.
+Verified terminal host status plus complete source/run-bound serial evidence may
+complete a lost checkpoint without executing anything. Otherwise the scenario is
+permanently blocked and all later scenarios remain `NOT_RUN`. An
+interrupted base preparation blocks its dependent scenarios. A new campaign for
+an interrupted execution requires a newly reviewed manifest and fresh test realm.
+
+Completed stages are reverified and reused, including the original unbooted-state
+preservation. The original transaction is never edited. A durable rename with a
+lost final receipt can be adopted only when its saved before/after inventory and
+original evidence still match. Later working files are never attributed to an
+earlier completed stage. Unknown active processes block; only a process matching
+the durable launch descriptor and exact approved QEMU argv may be stopped during
+recovery. No stopped or missing process is treated as successful completion.
+
+Runtime service reconstruction uses `vm_unit()` from the pinned verified source,
+with the new run UUID and immutable input paths. It never executes a recovered
+unit supplied by a guest. Existing runtime definitions must be root-owned and
+match an already verified descriptor. The original expected unit is retained as
+source material with its historical SHA256; its absence after reboot is explicitly
+recorded as absence, not fabricated historical observation. The historical report,
+source, manifest, seed identity, image chain and retained media must independently
+prove that original attempt did not boot. Successfully stopped runtime definitions
+are retired only by exact digest, allowing the next campaign to start cleanly.
+All descriptors, terminal observations and historical evidence remain retained.
+
+The pipeline audit also aligns dependency simulation with the actual guest:
+extract `/var/lib/dpkg/status` from the authenticated image, disable repository
+sources, simulate only the pinned local packages and reject missing dependencies
+or removals. Host APT indexes must not influence this offline rehearsal. The
+verified ISO is prepared without root and inventoried rather than regenerated
+inside the installation transaction. No preparation test claims that successful
+APT simulation proves the guest has booted or completed provisioning.
+
+### Evidence boundaries
+
+- Implemented: durable checkpoints, interrupted-launch fencing, authenticated
+  recovery, source-bound runtime reconstruction, exact package reuse, kernel-48
+  input preparation, retained diagnostics and all existing 21 scenario drivers.
+- Source-tested: process SIGKILL before/after intents, effects and commits; SQLite
+  rollback of an interrupted transaction; changed identities, history and artifacts;
+  duplicate execution rejection; missing runtime files; completed-stage reuse;
+  interrupted rename adoption; service retirement; and strict service-state/error
+  handling. The opt-in user-systemd rehearsal runs on kernel 7.0.0-48 without a VM.
+- Actual VM qualification: **0/21, NOT_RUN**. KVM boot, guest provisioning, actual
+  worker/kernel parity, unchanged-source Python and mobile verification, lifecycle
+  timings and all 21 real-process outcomes still require the approved privileged
+  campaign. Source tests and static security analysis cannot substitute for it.
+
+The new launcher keeps default operation read-only and pins the exact source
+archive and manifest. One approved administrator command performs all protected
+preflight checks, verifies the original private image/seed and infrastructure
+marker, preserves the predecessor once, reconstructs the service, and runs the
+isolated campaign. Early failures receive their own retained launcher log; each
+attempt receives a new report. No production installation or authority changes
+are authorized by a staging PASS. PR169 must remain unmerged until actual guest
+qualification evidence is obtained and reviewed.
+
+### Crash recovery and trust boundary
+
+The host writes and checks the private owner marker before launch. It commits
+LAUNCH_INTENT with SQLite FULL synchronization, then exclusively writes and
+synchronizes a matching launch record in the evidence directory before asking
+systemd to start. A crash between the two records consumes that launch. A
+surviving file with no matching intent blocks recovery. The journal has no
+generic retry callback. Preparation retries are limited to copies, preservation,
+conversion and cleanup. Missing or invalid terminal proof permanently fences the
+scenario. Cleanup has a separate checkpoint. Stop failures, unknown work and
+marker mismatches halt the campaign without allowing another start. A completed checkpoint is
+revalidated without touching the working directory of a later run.
+
+The first failed assertion, security check, infrastructure or cleanup failure
+stops the campaign. Only a verified success can advance. The journal's
+`campaign_stop` intent is a permanent stop even before cleanup commits.
+Fresh authentication allows verification of earlier receipts and completion
+of pending ownership-checked cleanup only. It cannot retry the failed guest
+or advance to later scenarios. The attempt report identifies the failed
+scenario and its evidence directory. Raw serial data, original reports,
+diagnostics and retained disks stay separate from the attempt summary.
+A failed base leaves all 21 scenarios unrun. Another qualification run
+requires a newly reviewed campaign.
+
+The host OS, administrator, protected directories and storage durability are
+trusted. SQLite integrity checks, triggers, the local SHA256 chain and the second
+launch record detect partial damage and inconsistent rollback. They provide no
+external authenticated anchor. A privileged root user can replace the database,
+recompute the chain, change code and evidence together, or restore an older
+consistent snapshot. The design cannot guarantee replay prevention after such a
+rewrite or total rollback. If host integrity is in doubt, stop and reconcile
+against independently retained evidence before authorizing any fresh campaign.
+
+The base guest runs an additional mandatory systemd probe on either side of its
+existing kernel reboot. It uses the authenticated source to publish the same VM
+unit without starting a nested guest. It checks the loaded fragment, absence of
+overrides and inactive state. After reboot the volatile file must be absent,
+the boot ID must differ and reconstruction must match the persistent descriptor.
+The probe retires the unit and the host checks the serial proof against its own
+launch digest. Only an approved real VM run can qualify this behavior. The local
+crash matrices use fault injection with reopened journals and a synthetic guest
+transport alongside real subprocess termination and user manager tests.

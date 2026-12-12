@@ -1,0 +1,182 @@
+"""Evidence-bound continuation of the single unbooted staging transaction.
+
+No production state is inspected or changed here. The old transaction and input
+bundle stay untouched. Its unbooted work directory is archived once, with hashes,
+before a new approved source-bound run. Insufficient evidence blocks continuation.
+"""
+
+import os
+import stat
+import json
+import re
+from pathlib import Path
+
+from tools.supervised_development_staging_io import inventory, read_json, save_new, sha_file
+
+PREDECESSOR = {
+    "transaction": "75913a7c-77a3-427f-a56c-8975de2c9e63",
+    "source": "ced7f58d3767cb523e8b848e20ed37bd9bb03d8b",
+    "manifest_sha256": "5d9290984accfedaf34176fdb25a68ee9d2e09ca7cfd9f7c1bc6fb58d884ae9a",
+    "report_sha256": "e09f5e1ef65a9006fa9b9c279366aaeaef506c6c6c6d19e421c8e4d76411ca3d",
+    "runtime_unit_sha256": "daf70704bf654a69bb028f24aa5045305d93d5367221d7571d9396b44c2c8bac",
+}
+LEGACY_UNIT_SOURCE = (
+    Path(__file__).resolve().parents[1] / "systemd/staging/predecessor-unbooted.service"
+)
+
+
+def require(value, reason):
+    if not value:
+        raise RuntimeError(reason)
+
+
+def trusted(path):
+    for p in (path, *path.parents):
+        s = p.lstat()
+        require(
+            not stat.S_ISLNK(s.st_mode) and s.st_uid == 0 and not s.st_mode & 0o022,
+            "untrusted_recovery_evidence:" + str(p),
+        )
+
+
+def inspect(host, value):
+    require(value.get("continuation") == PREDECESSOR, "unapproved_staging_continuation")
+    old = host.EVIDENCE / PREDECESSOR["transaction"]
+    report = old / "report.json"
+    trusted(report)
+    require(sha_file(report) == PREDECESSOR["report_sha256"], "predecessor_report_changed")
+    result = read_json(report)
+    require(
+        result["status"] == "BLOCKED" and result["source"] == PREDECESSOR["source"],
+        "predecessor_outcome_changed",
+    )
+    require(
+        len(result["coverage"]["scenarios"]) == 21
+        and all(r["status"] == "NOT_RUN" for r in result["coverage"]["scenarios"]),
+        "predecessor_execution_not_excluded",
+    )
+    authorization = read_json(old / "authorization.json")
+    require(
+        authorization["source"] == PREDECESSOR["source"]
+        and authorization["approved_manifest_sha256"] == PREDECESSOR["manifest_sha256"],
+        "predecessor_authorization_mismatch",
+    )
+    installed = host.ROOT_PARENT / PREDECESSOR["manifest_sha256"]
+    original = host.validate_bundle(installed / "bundle", PREDECESSOR["manifest_sha256"])
+    require(original["harness_source"] == PREDECESSOR["source"], "predecessor_source_mismatch")
+    require(
+        sha_file(installed / "input.iso")
+        == read_json(old / "installed-assets.json")["input_iso_sha256"],
+        "predecessor_iso_changed",
+    )
+    unit = host.RUNTIME_UNIT
+    material = LEGACY_UNIT_SOURCE
+    require(
+        sha_file(material) == PREDECESSOR["runtime_unit_sha256"],
+        "unverified_predecessor_unit_source",
+    )
+    expected_unit = material.read_text()
+    if unit.exists() or unit.is_symlink():
+        trusted(unit)
+        require(
+            sha_file(unit) == PREDECESSOR["runtime_unit_sha256"], "predecessor_runtime_unit_changed"
+        )
+    state = host.unit_state()
+    require(
+        state["ActiveState"] == "inactive"
+        and state["MainPID"] == "0"
+        and not state["InvocationID"]
+        and state["ExecMainStartTimestampMonotonic"] == "0",
+        "predecessor_vm_may_have_started",
+    )
+    work = host.STATE / "run"
+    trusted(host.STATE.parent)
+    if host.STATE.is_symlink():
+        require(
+            os.readlink(host.STATE) == "private/" + host.STATE.name, "unexpected_dynamic_state_link"
+        )
+    require(work.is_dir() and not work.is_symlink(), "predecessor_state_missing_or_replayed")
+    require(
+        {p.name for p in work.iterdir()} == {"guest.qcow2", "seed", "seed.iso"},
+        "unexpected_predecessor_run_files",
+    )
+    require(
+        not (old / "base/serial.raw").exists() and not (old / "base/report.json").exists(),
+        "predecessor_boot_evidence_present",
+    )
+    config = json.loads((work / "seed/user-data").read_text().removeprefix("#cloud-config\n"))
+    seed_records = [
+        r for r in config["write_files"] if r.get("path") == "/etc/jarvis-staging/run.json"
+    ]
+    require(len(seed_records) == 1, "predecessor_seed_manifest_missing")
+    seed = json.loads(seed_records[0]["content"])
+    match = re.search(r" -uuid ([a-f0-9-]{36}) -machine ", expected_unit)
+    require(match is not None, "predecessor_unit_uuid_missing")
+    require(
+        seed["run_id"] == match.group(1)
+        and seed["harness_source"] == PREDECESSOR["source"]
+        and seed["media_sha256"] == original["media_sha256"]
+        and seed["scenario"] == "image_preparation"
+        and seed["production_authority"] is False,
+        "predecessor_seed_identity_changed",
+    )
+    require(
+        read_json(work / "seed/meta-data")["instance-id"] == seed["run_id"],
+        "predecessor_seed_uuid_changed",
+    )
+    host.validate_chain(
+        read_json(old / "base/image-chain.json"),
+        work / "guest.qcow2",
+        installed / "bundle" / host.IMAGE,
+    )
+    files = inventory(work)
+    require(not any("link" in item for item in files.values()), "predecessor_work_links_forbidden")
+    return {
+        "predecessor": PREDECESSOR,
+        "original_evidence": inventory(old),
+        "retained_work": files,
+        "unit_state": state,
+        "unit_text": expected_unit,
+        "runtime_unit_observed": unit.exists(),
+        "runtime_material_kind": "verified_expected_source_not_historical_runtime_observation",
+    }
+
+
+def preserve(host, observation, transaction):
+    source = host.STATE / "run"
+    require(
+        inventory(host.EVIDENCE / PREDECESSOR["transaction"]) == observation["original_evidence"],
+        "predecessor_evidence_changed_during_review",
+    )
+    require(
+        inventory(source) == observation["retained_work"], "predecessor_work_changed_during_review"
+    )
+    destination = transaction / "predecessor-unbooted-state"
+    require(not destination.exists(), "predecessor_archive_already_exists")
+    snapshot = transaction / "recovery-inspection.json"
+    if snapshot.exists():
+        require(read_json(snapshot, 32 * 1024**2) == observation, "recovery_snapshot_changed")
+    else:
+        save_new(snapshot, observation)
+    # Same filesystem, atomic rename, no deletion or guest-disk conversion.
+    os.rename(source, destination)
+    for directory in (source.parent, transaction):
+        # systemd DynamicUser's public StateDirectory is a verified link into
+        # /var/lib/private; open its resolved directory, never the link itself.
+        fd = os.open(directory.resolve(strict=True), os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        try:
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+    require(
+        inventory(destination) == observation["retained_work"],
+        "preserved_work_fingerprint_mismatch",
+    )
+    require(
+        inventory(host.EVIDENCE / PREDECESSOR["transaction"]) == observation["original_evidence"],
+        "original_transaction_changed",
+    )
+    save_new(
+        transaction / "recovery-preserved.json",
+        {"path": str(destination), "predecessor": PREDECESSOR, "original_evidence_unchanged": True},
+    )
