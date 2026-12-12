@@ -339,7 +339,7 @@ one durable launch intent. A crash after that intent is **uncertain execution**,
 even if no process or runtime file remains. It is never relaunched automatically.
 Verified terminal host status plus complete source/run-bound serial evidence may
 complete a lost checkpoint without executing anything. Otherwise the scenario is
-permanently blocked in that campaign; unrelated scenarios can continue. An
+permanently blocked and all later scenarios remain `NOT_RUN`. An
 interrupted base preparation blocks its dependent scenarios. A new campaign for
 an interrupted execution requires a newly reviewed manifest and fresh test realm.
 
@@ -404,9 +404,19 @@ surviving file with no matching intent blocks recovery. The journal has no
 generic retry callback. Preparation retries are limited to copies, preservation,
 conversion and cleanup. Missing or invalid terminal proof permanently fences the
 scenario. Cleanup has a separate checkpoint. Stop failures, unknown work and
-marker mismatches halt the campaign without allowing another start. Only after
-verified cleanup may unrelated scenarios proceed. A completed checkpoint is
+marker mismatches halt the campaign without allowing another start. A completed checkpoint is
 revalidated without touching the working directory of a later run.
+
+The first failed assertion, security check, infrastructure or cleanup failure
+stops the campaign. Only a verified success can advance. The journal's
+`campaign_stop` intent is a permanent stop even before cleanup commits.
+Fresh authentication allows verification of earlier receipts and completion
+of pending ownership-checked cleanup only. It cannot retry the failed guest
+or advance to later scenarios. The attempt report identifies the failed
+scenario and its evidence directory. Raw serial data, original reports,
+diagnostics and retained disks stay separate from the attempt summary.
+A failed base leaves all 21 scenarios unrun. Another qualification run
+requires a newly reviewed campaign.
 
 The host OS, administrator, protected directories and storage durability are
 trusted. SQLite integrity checks, triggers, the local SHA256 chain and the second

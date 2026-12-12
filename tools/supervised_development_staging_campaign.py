@@ -286,11 +286,17 @@ def stop_owned_guest(host, launch):
     host.stop_unit()
 
 
+class RetentionFailed(RuntimeError):
+    """Do not retry a failed disk handoff during the same authentication."""
+
+
 def run_stage(host, value, journal, transaction, scenario, base, base_sha):
     stage = "base" if scenario == "image_preparation" else scenario
     evidence = transaction / stage
     inputs = {"scenario": scenario, "base_sha256": base_sha, "source": value["harness_source"]}
     prior = journal.stage(stage)
+    if journal.stage("campaign_stop"):
+        require(prior and prior["event"] == "COMMITTED", "campaign_permanently_stopped")
 
     def verify(receipt):
         require(
@@ -331,7 +337,10 @@ def run_stage(host, value, journal, transaction, scenario, base, base_sha):
             before_launch=authorize_start,
             known_units=known_units(host, journal, transaction),
         )
-        owned_work(host, value, scenario, transaction, evidence)
+        try:
+            owned_work(host, value, scenario, transaction, evidence)
+        except (Exception, KeyboardInterrupt, SystemExit) as exc:
+            raise RetentionFailed("guest_state_retention_failed") from exc
         host.expose_reports(evidence)
         return {"report_sha256": sha_file(evidence / "report.json")}
 
@@ -429,6 +438,98 @@ def run_stage(host, value, journal, transaction, scenario, base, base_sha):
     # Archival precedes COMMITTED. Work from a later interrupted stage may
     # legitimately exist here; never attribute it to a completed earlier stage.
     return result
+
+
+def qualify_stage(host, value, journal, transaction, scenario, base, base_sha, attempt, result):
+    """Only a verified success may advance. A stopped campaign can only clean up."""
+    is_base = scenario == "image_preparation"
+    stage = "base" if is_base else scenario
+    evidence = transaction / stage
+    results = result["results"]
+    stop = journal.stage("campaign_stop")
+    defer_retention = False
+    progress_started = False
+    row = None
+    if stop and stop["input"]["stage"] == stage:
+        failure = stop["input"]
+        require(failure["scenario"] == scenario, "campaign_failure_identity_changed")
+    else:
+        try:
+            row = run_stage(host, value, journal, transaction, scenario, base, base_sha)
+            if row["status"] == ("PREPARED" if is_base else "PASS"):
+                if is_base:
+                    result["base_preparation"] = row
+                else:
+                    progress_started = True
+                    save_new(
+                        attempt / f"progress-{len(results) + 1}.json", {"results": [*results, row]}
+                    )
+                    results.append(row)
+                return True
+            failure = {"stage": stage, "scenario": scenario, "error": None}
+        except (Exception, KeyboardInterrupt, SystemExit) as exc:
+            if stop:
+                raise
+            defer_retention = isinstance(exc, RetentionFailed)
+            failure = {
+                "stage": stage,
+                "scenario": scenario,
+                "error": traceback.format_exc()[-16000:],
+            }
+        # Do not replace an earlier stop if revalidation of the prefix failed.
+        require(stop is None, "stopped_campaign_prefix_changed")
+        # The INTENT itself is terminal, including if cleanup or reporting is interrupted.
+        journal.append("INTENT", "campaign_stop", failure)
+
+    result["first_failure"] = failure
+    if failure["error"]:
+        result["error"] = failure["error"]
+        row = {
+            "status": "BLOCKED",
+            "scenario": scenario,
+            "source": value["harness_source"],
+            "error": failure["error"],
+        }
+    elif row is None:
+        # Re-read only the immutable failed receipt, never enter the VM runner.
+        prior = journal.stage(stage)
+        if prior["event"] == "INTERRUPTED":
+            row = prior["result"]
+        else:
+            require(
+                prior["event"] == "COMMITTED"
+                and prior["result"]["report_sha256"] == sha_file(evidence / "report.json"),
+                "failed_run_report_changed",
+            )
+            row = verify_vm_report(host, value, scenario, evidence, journal.launch(stage))
+    require(row["status"] == "BLOCKED" and row["scenario"] == scenario, "invalid_stop_outcome")
+    row = {**row, "evidence_directory": str(evidence)}
+    if is_base:
+        result["base_preparation"] = row
+    else:
+        results.append(row)
+
+    if not stop or stop["event"] == "INTENT":
+        # Normal terminal reports have already gone through run_vm's finally.
+        # A transport/archival exception may have left a guest or disk behind.
+        launch = journal.launch(stage)
+        stop_owned_guest(host, launch)
+        if launch and (host.RUNTIME_UNIT.exists() or host.RUNTIME_UNIT.is_symlink()):
+            host.retire_unit(launch["result"])
+        if defer_retention:
+            result["cleanup_pending"] = True
+            return False
+        if journal.stage(stage) and evidence.is_dir():
+            owned_work(host, value, scenario, transaction, evidence)
+        journal.append("COMMITTED", "campaign_stop", failure, {"quiescent": True})
+    else:
+        require(
+            stop["event"] == "COMMITTED" and stop["result"] == {"quiescent": True},
+            "campaign_cleanup_receipt_changed",
+        )
+    if not is_base and not progress_started:
+        save_new(attempt / f"progress-{len(results)}.json", {"results": results})
+    return False
 
 
 def preserve_predecessor(host, value, transaction):
@@ -582,18 +683,18 @@ def install(host, directory, digest):
             lambda: preserve_predecessor(host, value, transaction),
             verify_recovery,
         )
-        base_result = run_stage(
-            host,
-            value,
-            journal,
-            transaction,
-            "image_preparation",
-            host.ROOT / "bundle" / host.IMAGE,
-            value["image_sha256"],
-        )
-        result["base_preparation"] = base_result
         require(
-            base_result["status"] == "PREPARED",
+            qualify_stage(
+                host,
+                value,
+                journal,
+                transaction,
+                "image_preparation",
+                host.ROOT / "bundle" / host.IMAGE,
+                value["image_sha256"],
+                attempt,
+                result,
+            ),
             "base_guest_not_qualified; new reviewed campaign required for interrupted execution",
         )
         base = host.ROOT / "qualified-base.qcow2"
@@ -643,17 +744,17 @@ def install(host, directory, digest):
             verify_base,
         )
         for scenario in SCENARIOS:
-            results.append(
-                run_stage(host, value, journal, transaction, scenario, base, frozen["sha256"])
+            if not qualify_stage(
+                host, value, journal, transaction, scenario, base, frozen["sha256"], attempt, result
+            ):
+                break
+        else:
+            require(
+                len(results) == 21 and not journal.stage("campaign_stop"), "incomplete_campaign"
             )
-            save_new(attempt / ("progress-" + str(len(results)) + ".json"), {"results": results})
-        result["status"] = (
-            "PASS"
-            if len(results) == 21 and all(r["status"] == "PASS" for r in results)
-            else "BLOCKED"
-        )
+            result["status"] = "PASS"
     except BaseException:
-        result["error"] = traceback.format_exc()[-16000:]
+        result["error"] = result.get("error", "") + traceback.format_exc()[-16000:]
     finally:
         try:
             host.host_preflight(

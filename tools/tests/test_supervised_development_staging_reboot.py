@@ -328,7 +328,27 @@ def test_retirement_genuine_manager_error_preserves_definition(monkeypatch, tmp_
     assert unit.exists()
 
 
-@pytest.mark.parametrize("interrupt", [False, True, "lost_checkpoint", "same_boot", "changed_unit"])
+@pytest.mark.parametrize(
+    "interrupt",
+    [
+        False,
+        True,
+        "lost_checkpoint",
+        "same_boot",
+        "changed_unit",
+        "assertion",
+        "security",
+        "infrastructure",
+        "cleanup",
+        "failed_cleanup",
+        "lost_stop",
+        "lost_failure_receipt",
+        "lost_launch",
+        "progress_error",
+        "base_failure",
+        "last_failure",
+    ],
+)
 def test_complete_campaign_orchestration_and_resume_with_synthetic_transport(
     monkeypatch, tmp_path, interrupt
 ):
@@ -410,7 +430,40 @@ def test_complete_campaign_orchestration_and_resume_with_synthetic_transport(
 
     h.image_tool = image_tool
     h.retire_unit = lambda r: None
-    h.retain_disk = lambda destination: os.rename(state / "run", destination / "guest-state")
+    failed = SCENARIOS[-1] if interrupt == "last_failure" else SCENARIOS[2]
+    cleanup_calls = []
+
+    def retain(destination):
+        if destination.name == failed:
+            cleanup_calls.append(destination.name)
+            if interrupt in ("cleanup", "failed_cleanup") and len(cleanup_calls) == 1:
+                raise OSError("fixture disk retention failed")
+        os.rename(state / "run", destination / "guest-state")
+
+    h.retain_disk = retain
+
+    original_save = campaign.save_new
+
+    def save(path, value):
+        if interrupt == "progress_error" and path.name == "progress-3.json" and not cut:
+            cut.append(True)
+            raise OSError("fixture progress unavailable")
+        original_save(path, value)
+
+    monkeypatch.setattr(campaign, "save_new", save)
+    cut = []
+    append = Journal.append
+
+    def checkpoint(self, event, stage, *args, **kwargs):
+        append(self, event, stage, *args, **kwargs)
+        if not cut and (
+            (interrupt == "lost_stop" and stage == "campaign_stop" and event == "INTENT")
+            or (interrupt == "lost_failure_receipt" and stage == failed and event == "COMMITTED")
+        ):
+            cut.append(True)
+            raise PowerCut()
+
+    monkeypatch.setattr(Journal, "append", checkpoint)
 
     def vm(manifest, scenario, base, target, before_launch, known_units):
         calls.append(scenario)
@@ -432,7 +485,11 @@ def test_complete_campaign_orchestration_and_resume_with_synthetic_transport(
         )
         (work / "guest.qcow2").write_bytes(b"synthetic guest")
 
+        if scenario == failed and interrupt == "infrastructure":
+            raise OSError("fixture prelaunch failure")
         before_launch(descriptor)
+        if scenario == failed and interrupt == "lost_launch":
+            raise PowerCut()
         if interrupt is True and scenario == SCENARIOS[0]:
             raise RuntimeError("simulated collector process interruption")
         events = []
@@ -488,6 +545,23 @@ def test_complete_campaign_orchestration_and_resume_with_synthetic_transport(
                 proof["second_boot"] = proof["first_boot"]
             if interrupt == "changed_unit":
                 proof["unit_sha256"] = "b" * 64
+        status = "PREPARED" if scenario == "image_preparation" else "PASS"
+        if scenario == "image_preparation" and interrupt == "base_failure":
+            status = "BLOCKED"
+        if scenario == failed:
+            if interrupt in (
+                "assertion",
+                "failed_cleanup",
+                "lost_stop",
+                "lost_failure_receipt",
+                "last_failure",
+            ):
+                events[0]["passed"] = False
+                events[-1].update(status="BLOCKED", error="fixture assertion failed")
+                status = "BLOCKED"
+            if interrupt == "security":
+                # A purported PASS cannot override the independent serial check.
+                events[-1]["guardian_stopped"] = False
         (target / "serial.raw").write_bytes(b"".join(io.frame(e) for e in events))
         io.save_new(target / "started-unit.json", {"InvocationID": run})
         io.save_new(target / "terminal-unit.json", {"InvocationID": run})
@@ -497,7 +571,7 @@ def test_complete_campaign_orchestration_and_resume_with_synthetic_transport(
                 "source": "fixture",
                 "run_id": run,
                 "scenario": scenario,
-                "status": "PREPARED" if scenario == "image_preparation" else "PASS",
+                "status": status,
                 "events": events,
             },
         )
@@ -508,25 +582,97 @@ def test_complete_campaign_orchestration_and_resume_with_synthetic_transport(
     h.run_vm = vm
     first = campaign.install(h, directory, digest)
     assert first["status"] == ("BLOCKED" if interrupt else "PASS")
-    if interrupt in ("same_boot", "changed_unit"):
-        assert "guest_reconstruction_not_proven" in io.read_json(Path(first["report"]))["error"]
-        assert calls == ["image_preparation"]
-        return
+    report = io.read_json(Path(first["report"]))
+    if interrupt in ("cleanup", "failed_cleanup"):
+        assert cleanup_calls == [failed]
+        assert report["cleanup_pending"] is True
+        assert (state / "run/guest.qcow2").exists()
+        pending = campaign.open_journal(h.ROOT, campaign.identity(value, digest))
+        try:
+            assert pending.stage("campaign_stop")["event"] == "INTENT"
+        finally:
+            pending.close()
+    if interrupt == "progress_error":
+        assert not Path(first["report"]).with_name("progress-3.json").exists()
     original_calls = calls.copy()
     second = campaign.install(h, directory, digest)
-    assert second["status"] == ("BLOCKED" if interrupt is True else "PASS")
-    if interrupt == "lost_checkpoint":
+    assert first["report"] != second["report"]
+    if not interrupt or interrupt == "lost_checkpoint":
+        assert second["status"] == "PASS"
         assert all(calls.count(s) == 1 for s in SCENARIOS)
         assert io.read_json(Path(second["report"]))["coverage"]["passed"] == 21
-    elif interrupt:
-        assert calls.count(SCENARIOS[0]) == 1  # uncertain execution was never repeated
-        assert all(calls.count(s) == 1 for s in SCENARIOS[1:])
-        assert io.read_json(Path(second["report"]))["coverage"]["passed"] == 20
-    else:
-        assert calls == original_calls  # fully completed campaign is read-only reuse
-        assert io.read_json(Path(second["report"]))["coverage"]["passed"] == 21
-    assert calls.count("image_preparation") == 1 and calls.count("convert") == 1
-    assert first["report"] != second["report"]
+        assert calls.count("image_preparation") == 1 and calls.count("convert") == 1
+        if not interrupt:
+            assert calls == original_calls
+        return
+
+    third = campaign.install(h, directory, digest)
+    assert calls == original_calls
+    assert second["status"] == third["status"] == "BLOCKED"
+    assert io.read_json(Path(first["report"])) == report
+    tx = Path(report["transaction"])
+    if interrupt in ("same_boot", "changed_unit", "base_failure"):
+        if interrupt != "base_failure":
+            assert "guest_reconstruction_not_proven" in report["error"]
+        assert calls == ["image_preparation"]
+        assert report["base_preparation"]["status"] == "BLOCKED"
+        assert all(row["status"] == "NOT_RUN" for row in report["coverage"]["scenarios"])
+        return
+
+    if interrupt is True:
+        failed = SCENARIOS[0]
+    index = SCENARIOS.index(failed)
+    assert calls == ["image_preparation", "convert", "compare", *SCENARIOS[: index + 1]]
+    assert not (state / "run").exists()
+    assert (tx / failed / "guest-state/guest.qcow2").read_bytes() == b"synthetic guest"
+    assert all(not (tx / name).exists() for name in SCENARIOS[index + 1 :])
+    for attempt in (first, second, third):
+        if attempt == first and cut and interrupt != "progress_error":
+            continue  # simulated power loss, only the recovered report is complete
+        if attempt == first and interrupt == "lost_launch":
+            continue
+        path = Path(attempt["report"])
+        data = io.read_json(path)
+        assert data["first_failure"]["scenario"] == failed
+        assert data["coverage"]["passed"] == index
+        assert [r["status"] for r in data["coverage"]["scenarios"]] == (
+            ["PASS"] * index + ["BLOCKED"] + ["NOT_RUN"] * (20 - index)
+        )
+        assert path.with_suffix(".html").read_text().count("NOT_RUN") == 20 - index
+        assert data["results"][-1]["evidence_directory"] == str(tx / failed)
+        assert len(data["results"]) == index + 1
+    j = campaign.open_journal(h.ROOT, campaign.identity(value, digest))
+    try:
+        assert j.stage("campaign_stop")["event"] == "COMMITTED"
+        assert all(j.stage(name) is None for name in SCENARIOS[index + 1 :])
+        with pytest.raises(RuntimeError, match="campaign_permanently_stopped"):
+            campaign.run_stage(h, value, j, tx, "another_guest", None, "hash")
+    finally:
+        j.close()
+    if interrupt in (
+        "assertion",
+        "lost_stop",
+        "lost_failure_receipt",
+        "last_failure",
+        "failed_cleanup",
+    ):
+        original = io.read_json(tx / failed / "report.json")
+        assert original["events"][0]["passed"] is False
+        assert io.frame(original["events"][0]) in (tx / failed / "serial.raw").read_bytes()
+        if interrupt != "failed_cleanup":
+            assert (
+                io.read_json(Path(second["report"]))["results"][-1]["events"] == original["events"]
+            )
+    if interrupt == "security":
+        assert "required_scenario_assertions_missing" in report["error"]
+        assert io.read_json(tx / failed / "report.json")["events"][-1]["guardian_stopped"] is False
+    if interrupt == "infrastructure":
+        assert "fixture prelaunch failure" in report["error"]
+        assert not (tx / f"launch-{failed}.json").exists()
+    if interrupt in ("cleanup", "failed_cleanup"):
+        assert "fixture disk retention failed" in report["error"]
+    if interrupt == "progress_error":
+        assert "fixture progress unavailable" in report["error"]
 
 
 class PowerCut(BaseException):
