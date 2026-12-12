@@ -222,9 +222,6 @@ def identity(key_id):
 
 
 def unit(name, state, expected=None, overrides=()):
-    props = dict(
-        line.split("=", 1) for line in systemctl("show", name).stdout.splitlines() if "=" in line
-    )
     target = {
         "LoadState": "loaded",
         "ActiveState": state,
@@ -232,6 +229,13 @@ def unit(name, state, expected=None, overrides=()):
         "DropInPaths": " ".join(str(SYSTEM / (name + ".d") / n) for n in overrides),
         **(expected or {}),
     }
+    # systemctl omits empty properties by default. Require an explicit empty
+    # DropInPaths and never treat a missing field as evidence of an empty list.
+    fields = [*target]
+    if name == CONTROLLER:
+        fields.append("Environment")
+    lines = systemctl("show", "--all", "--property=" + ",".join(fields), name).stdout.splitlines()
+    props = dict(line.split("=", 1) for line in lines if "=" in line)
     for field, value in target.items():
         require(props.get(field) == value, f"unit_mismatch:{name}:{field}:{props.get(field)}")
     return props
@@ -274,7 +278,12 @@ def verify_peers(guardian):
         "guardian_peer",
     )
     reply = owner("ipc", {"version": 1, "action": "improvement_status", "limit": 50, "offset": 0})
-    require(reply.get("ok") is True and reply["result"]["offers"] == [], "operator_peer")
+    require(
+        reply.get("ok") is True
+        and reply["result"]
+        == {"version": 1, "protocol": "bounded-improvement-v1", "offers": [], "work": []},
+        "operator_peer",
+    )
     require(
         stopped(guardian) == generation and not calls() and not tasks(),
         "journal_not_empty_or_state_changed",

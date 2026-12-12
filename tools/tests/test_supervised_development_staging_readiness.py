@@ -322,3 +322,58 @@ def test_two_launch_checkpoint_cannot_be_replayed_or_replaced(tmp_path, bad):
             recovery.runtime_history(journal, tmp_path, {"prior": 1}, frozen)
     else:
         assert recovery.runtime_history(journal, tmp_path, {"prior": 1}, frozen)["base"] == digest
+
+
+def test_systemctl_must_return_explicit_empty_dropins(monkeypatch):
+    name = "jarvis-autonomy-guardian.service"
+    output = f"LoadState=loaded\nFragmentPath={ready.SYSTEM / name}\nActiveState=active\n"
+    command = MagicMock(return_value=NS(stdout=output))
+    monkeypatch.setattr(ready, "systemctl", command)
+    with pytest.raises(RuntimeError, match="DropInPaths"):
+        ready.unit(name, "active")
+    args = command.call_args.args
+    assert "--all" in args and any(
+        arg.startswith("--property=") and "DropInPaths" in arg for arg in args
+    )
+    command.return_value.stdout = output + "DropInPaths=\n"
+    assert ready.unit(name, "active")["DropInPaths"] == ""
+
+
+@pytest.mark.parametrize(
+    "bad", [None, "guardian", "operator", "work", "task", "call", "generation"]
+)
+def test_read_only_peer_gate(monkeypatch, bad):
+    monkeypatch.setattr(
+        ready,
+        "stopped",
+        MagicMock(side_effect=["generation", "changed" if bad == "generation" else "generation"]),
+    )
+    monkeypatch.setattr(ready, "tasks", lambda: [1] if bad == "task" else [])
+    monkeypatch.setattr(ready, "calls", lambda: [1] if bad == "call" else [])
+
+    def owner(action, body):
+        if action == "guardian":
+            assert body == {}
+            return {"state": "STOPPED", "trusted": bad != "guardian", "generation": "generation"}
+        assert action == "ipc" and body == {
+            "version": 1,
+            "action": "improvement_status",
+            "limit": 50,
+            "offset": 0,
+        }
+        return {
+            "ok": bad != "operator",
+            "result": {
+                "version": 1,
+                "protocol": "bounded-improvement-v1",
+                "offers": [],
+                "work": [1] if bad == "work" else [],
+            },
+        }
+
+    monkeypatch.setattr(ready, "owner", owner)
+    if bad:
+        with pytest.raises(RuntimeError):
+            ready.verify_peers(None)
+    else:
+        assert ready.verify_peers(None) == "generation"

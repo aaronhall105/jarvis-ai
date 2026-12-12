@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import base64
 import copy
+from contextlib import closing
 import hashlib
 import json
 import os
@@ -121,7 +122,7 @@ def systemctl(*args):
 
 
 def rows(path, query, parameters=()):
-    with sqlite3.connect(f"file:{path}?mode=ro", uri=True) as db:
+    with closing(sqlite3.connect(f"file:{path}?mode=ro", uri=True)) as db:
         db.row_factory = sqlite3.Row
         db.execute("PRAGMA query_only=ON")
         db.execute("PRAGMA trusted_schema=OFF")
@@ -793,6 +794,8 @@ class Driver:
             self.check(
                 self.readiness["run_id"] == self.manifest["run_id"]
                 and self.readiness["source"] == self.manifest["harness_source"]
+                and self.readiness["scenario"] == self.scenario
+                and self.readiness["production_authority"] is False
                 and self.readiness["status"] == "PASS",
                 "runtime_infrastructure_verified",
                 self.readiness,
