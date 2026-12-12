@@ -66,7 +66,7 @@ def require(condition, reason):
 def command(args, *, timeout=60, output=None):
     if output is not None:
         with output.open("xb") as f:
-            p = subprocess.run(
+            binary = subprocess.run(
                 args,
                 stdin=subprocess.DEVNULL,
                 stdout=f,
@@ -74,7 +74,7 @@ def command(args, *, timeout=60, output=None):
                 timeout=timeout,
                 env=ENV,
             )
-        require(p.returncode == 0, "command_failed:" + args[0] + ":" + str(p.returncode))
+        require(binary.returncode == 0, "command_failed:" + args[0] + ":" + str(binary.returncode))
         return ""
     p = subprocess.run(
         args, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=timeout, env=ENV
@@ -273,7 +273,7 @@ def host_preflight(value=None, directory=None):
     require(Path("/sys/fs/cgroup/cgroup.controllers").exists(), "cgroup_v2_required")
     require(memory["MemAvailable"] >= 12 * 1024**3, "insufficient_available_ram")
     require(shutil.disk_usage("/var/lib").free >= 100 * 1024**3, "insufficient_staging_disk")
-    require(os.cpu_count() >= 4, "insufficient_cpus")
+    require((os.cpu_count() or 0) >= 4, "insufficient_cpus")
     research = subprocess.run(
         ["systemctl", "--user", "is-active", "jarvis-developer.service"],
         capture_output=True,
@@ -284,9 +284,14 @@ def host_preflight(value=None, directory=None):
             "XDG_RUNTIME_DIR": "/run/user/1000",
             "DBUS_SESSION_BUS_ADDRESS": "unix:path=/run/user/1000/bus",
         },
-        **({"user": 1000, "group": 1000, "extra_groups": []} if os.geteuid() == 0 else {}),
+        user=1000 if os.geteuid() == 0 else None,
+        group=1000 if os.geteuid() == 0 else None,
+        extra_groups=[] if os.geteuid() == 0 else None,
     )
-    require(research.stdout.strip() == "active", "production_research_not_active")
+    require(
+        research.returncode == 0 and research.stdout.strip() == "active",
+        "production_research_not_active",
+    )
     return {
         "research_service": research.stdout.strip(),
         "available_memory_bytes": memory["MemAvailable"],
@@ -321,6 +326,8 @@ def protected_guardian():
             "production_guardian_source_untrusted",
         )
     spec = importlib.util.spec_from_file_location("installed_readonly_guardian", path)
+    if spec is None or spec.loader is None:
+        raise RuntimeError("guardian_loader_missing")
     module = importlib.util.module_from_spec(spec)
     previous = sys.dont_write_bytecode
     try:
@@ -507,7 +514,7 @@ def seed(value, run_id, scenario, target):
 
 
 def seed_config(bootstrap, run, scenario):
-    config = {
+    config: dict = {
         "users": [],
         "disable_root": True,
         "ssh_pwauth": False,
@@ -878,6 +885,9 @@ def propagate_status(result):
         )
     if result["status"] == "BLOCKED":
         result["exit_status"] = 1
+        final: dict = next((e for e in result["events"] if e.get("event") == "final"), {})
+        if final.get("error"):
+            result["error"] = "\n".join(filter(None, [result.get("error"), str(final["error"])]))
         if not result.get("error"):
             result["error"] = "Guest did not meet the required checks"
 

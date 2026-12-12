@@ -149,8 +149,10 @@ def prepare(inputs: Path, destination: Path, *, continue_predecessor=False):
 
     for module in MODULES:
         name = "tools/" + module + ".py"
-        expected = subprocess.check_output(["git", "show", CANDIDATE_SOURCE + ":" + name], cwd=ROOT)
-        if (ROOT / name).read_bytes() != expected:
+        expected_payload = subprocess.check_output(
+            ["git", "show", CANDIDATE_SOURCE + ":" + name], cwd=ROOT
+        )
+        if (ROOT / name).read_bytes() != expected_payload:
             raise RuntimeError("production_payload_differs_from_candidate:" + name)
     destination.mkdir(mode=0o700)
     media = destination / "media"
@@ -266,7 +268,7 @@ def prepare(inputs: Path, destination: Path, *, continue_predecessor=False):
             target = evidence / original.name
             if not target.exists():
                 shutil.copyfile(original, target)
-    trees = {}
+    trees: dict[str, dict] = {}
     for name, root in (("python", PYTHON_ROOT), ("mobile", MOBILE_ROOT)):
         # Verify the protected inventory before exporting the public dependency
         # files. Neither export includes a provider key or an operator identity.
@@ -421,6 +423,7 @@ def prepare(inputs: Path, destination: Path, *, continue_predecessor=False):
         from tools.supervised_development_staging_recovery import (
             OFFLINE_FAILURE,
             RUNTIME_FAILURE,
+            DRIVER_FAILURE,
             PREDECESSOR,
             RETAINED,
         )
@@ -429,6 +432,7 @@ def prepare(inputs: Path, destination: Path, *, continue_predecessor=False):
         value["retained_campaign"] = RETAINED
         value["offline_failure"] = OFFLINE_FAILURE
         value["runtime_failure"] = RUNTIME_FAILURE
+        value["driver_failure"] = DRIVER_FAILURE
     asset_hashes = {
         "verified_base_image": sha_file(destination / IMAGE),
         "signed_package_inventory": sha_file(evidence / "authenticated-inputs-v1.json"),

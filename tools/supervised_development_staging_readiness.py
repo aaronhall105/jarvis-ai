@@ -296,7 +296,7 @@ def validate_runtime(key_id):
 
     value = guest_gate(root=True)
     require(value["scenario"] in SCENARIOS, "unknown_runtime_scenario")
-    checks = {}
+    checks: dict[str, object] = {}
     proof = {
         "source": value["harness_source"],
         "run_id": value["run_id"],

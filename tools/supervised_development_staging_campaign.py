@@ -646,7 +646,7 @@ def install(host, directory, digest):
             "host": before,
         },
     )
-    results = []
+    results: list[dict] = []
     result = {"status": "BLOCKED", "source": value["harness_source"], "results": results}
     try:
 

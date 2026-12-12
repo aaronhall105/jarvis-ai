@@ -14,6 +14,8 @@ from contextlib import closing
 import hashlib
 import json
 import os
+import re
+import stat
 from pathlib import Path
 import socket
 import sqlite3
@@ -24,17 +26,33 @@ import time
 import threading
 import traceback
 
-from tools.supervised_development_staging import CANONICAL_SOURCE, SCENARIOS
+from tools.supervised_development_staging import CANONICAL_SOURCE, REQUIRED_ASSERTIONS, SCENARIOS
 from tools.supervised_development_staging_guest import (
     INPUT,
     LIB,
+    PYTHON,
     STATE,
     guest_gate,
     require,
     write_new,
 )
-from tools.supervised_development_staging_io import encoded, read_json, save_new, write_serial_frame
+from tools.supervised_development_staging_io import (
+    encoded,
+    frame,
+    read_json,
+    save_new,
+    write_serial_frame,
+    unique,
+    valid_readiness,
+)
 
+WORKER_UID = 995
+POLICY = Path("/etc/jarvis-autonomy/broker.json")
+FIXTURES = Path("/etc/jarvis-staging/fixtures")
+KEY = Path("/home/aaron/.local/share/jarvis-staging/owner.pem")
+RESEARCH = KEY.parent / "research.sqlite3"
+WORKTREES = Path("/var/lib/jarvis-autonomy-broker/worktrees")
+ADMISSION_DB = Path("/var/lib/jarvis-autonomy-broker/development-admission/operations.sqlite3")
 CONTROLLER = "jarvis-autonomy-broker-development-controller.service"
 SOCKET = "/run/jarvis-autonomy-broker/operator.sock"
 DATABASE = Path("/var/lib/jarvis-autonomy-broker/work/supervised-development.sqlite3")
@@ -64,7 +82,7 @@ def ipc(body):
         )
         require((pid, uid, gid) == (1, 0, 0), "operator_server_identity")
         connection.sendall(struct.pack("!I", len(raw)) + raw)
-        return json.loads(receive(connection))
+        return json.loads(receive(connection), object_pairs_hook=unique)
 
 
 def sign(body, *, wrong=False, identity_only=False):
@@ -76,17 +94,13 @@ def sign(body, *, wrong=False, identity_only=False):
     key = (
         ec.generate_private_key(ec.SECP256R1())
         if wrong
-        else serialization.load_pem_private_key(
-            Path("/home/aaron/.local/share/jarvis-staging/owner.pem").read_bytes(), None
-        )
+        else serialization.load_pem_private_key(KEY.read_bytes(), None)
     )
     public = key.public_key().public_bytes(
         serialization.Encoding.DER, serialization.PublicFormat.SubjectPublicKeyInfo
     )
-    require(
-        isinstance(key, ec.EllipticCurvePrivateKey) and isinstance(key.curve, ec.SECP256R1),
-        "owner_key_curve",
-    )
+    if not isinstance(key, ec.EllipticCurvePrivateKey) or not isinstance(key.curve, ec.SECP256R1):
+        raise RuntimeError("owner_key_curve")
     if identity_only:
         return {"key_id": hashlib.sha256(public).hexdigest()}
     value = {**body, "key_id": hashlib.sha256(public).hexdigest()}
@@ -112,7 +126,7 @@ def owner(action, body):
         env={"PATH": "/usr/bin:/bin", "HOME": "/home/aaron", "LANG": "C.UTF-8"},
     )
     require(p.returncode == 0, "owner_client_failed:" + p.stderr.decode(errors="replace")[-2000:])
-    return json.loads(p.stdout)
+    return json.loads(p.stdout, object_pairs_hook=unique)
 
 
 def systemctl(*args):
@@ -170,7 +184,7 @@ def worker_processes():
                     "apparmor": (p / "attr/current").read_text().strip(),
                 }
             )
-        except (FileNotFoundError, ProcessLookupError, PermissionError):
+        except (FileNotFoundError, ProcessLookupError):
             continue
     return found
 
@@ -184,6 +198,83 @@ def kernel_limit(sample, label, value):
     return len(lines) == 1 and lines[0][:2] == [str(value), str(value)]
 
 
+def diagnostic(stage, workspace=None):
+    # Worker receipts are exclusive, UUID-suffixed siblings. Never select an
+    # arbitrary attempt or accept a stale or cross-worktree diagnostic.
+    require(stage in ("candidate", "baseline"), "diagnostic_stage")
+    files = list(WORKTREES.glob(f"*.{stage}-checks.json*"))
+    require(len(files) == 1, "diagnostic_count:" + stage)
+    path = files[0]
+    match = re.fullmatch(
+        r"(task-[0-9a-f]{32})\." + stage + r"-checks\.json\.[0-9a-f]{32}", path.name
+    )
+    if not match:
+        raise RuntimeError("diagnostic_filename")
+    tree = WORKTREES / match.group(1)
+    require(
+        (workspace is None or tree == workspace) and tree.is_dir() and not tree.is_symlink(),
+        "diagnostic_worktree",
+    )
+    meta = path.lstat()
+    require(
+        stat.S_ISREG(meta.st_mode)
+        and meta.st_uid == WORKER_UID
+        and stat.S_IMODE(meta.st_mode) == 0o600
+        and meta.st_nlink == 1,
+        "diagnostic_identity",
+    )
+    return tree, read_json(path)
+
+
+def controller_idle(*, killed=False):
+    # Observe a completed job before another explicit restart. Never retry a
+    # start, and never clear an unrelated failure or a still-active unit.
+    until = time.monotonic() + 30
+    while time.monotonic() < until:
+        raw = systemctl(
+            "show",
+            "--all",
+            "--property=LoadState,ActiveState,MainPID,Result,ExecMainStatus",
+            CONTROLLER,
+        ).stdout
+        state = dict(line.split("=", 1) for line in raw.splitlines() if "=" in line)
+        require(state.get("LoadState") == "loaded", "controller_not_loaded")
+        active = state["ActiveState"]
+        if active in {"failed", "inactive"} and state["MainPID"] == "0":
+            if killed:
+                require(
+                    active == "failed"
+                    and state["Result"] == "signal"
+                    and state["ExecMainStatus"] == "9",
+                    "unexpected_controller_exit",
+                )
+                systemctl("reset-failed", CONTROLLER)
+            else:
+                require(active == "inactive" and state["Result"] == "success", "controller_failed")
+            return
+        time.sleep(0.1)
+    raise RuntimeError("controller_shutdown_timeout")
+
+
+def restart_controller(*, killed=False):
+    controller_idle(killed=killed)
+    systemctl("start", CONTROLLER)
+    controller_idle()
+
+
+def check_boot_files():
+    keyfile = Path("/root/.ssh/authorized_keys")
+    return not keyfile.exists() or not keyfile.read_text().strip()
+
+
+def kernel_release():
+    return os.uname().release
+
+
+def only_loopback():
+    return sorted(p.name for p in Path("/sys/class/net").iterdir()) == ["lo"]
+
+
 class Driver:
     def __init__(self, readiness):
         self.readiness = readiness
@@ -194,16 +285,17 @@ class Driver:
 
         self.guardian = Guardian()
         self.sequence = 0
-        self.assertions = []
-        self.samples = []
+        self.assertions: list[str] = []
+        self.channel_failed = False
+        self.samples: list[dict] = []
         self.started = time.monotonic()
-        self.policy = read_json(Path("/etc/jarvis-autonomy/broker.json"))
-        self.offers = []
+        self.policy = read_json(POLICY)
+        self.offers: list[dict] = []
         self.monitor_stop = threading.Event()
-        self.monitor_error = None
+        self.monitor_error: str | None = None
 
     def monitor(self):
-        seen = set()
+        seen: set[str] = set()
         try:
             while not self.monitor_stop.wait(0.02):
                 for sample in worker_processes():
@@ -214,18 +306,28 @@ class Driver:
         except Exception:
             self.monitor_error = traceback.format_exc()[-8000:]
 
-    def event(self, name, **data):
+    def event(self, kind: str, /, **data):
+        require(not self.channel_failed, "serial_channel_already_failed")
+        require(
+            not {"run_id", "source", "scenario", "sequence", "event"}.intersection(data),
+            "event_binding_override",
+        )
         value = {
             "run_id": self.manifest["run_id"],
             "source": self.manifest["harness_source"],
             "scenario": self.scenario,
             "sequence": self.sequence,
-            "event": name,
+            "event": kind,
             **data,
         }
+        frame(value)
+        try:
+            save_new(STATE / f"event-{self.sequence + 1:04}.json", value)
+            write_serial_frame(value)
+        except BaseException:
+            self.channel_failed = True
+            raise
         self.sequence += 1
-        write_serial_frame(value)
-        save_new(STATE / f"event-{self.sequence:04}.json", value)
 
     def check(self, condition, name, evidence=None):
         self.event("assertion", name=name, passed=bool(condition), evidence=evidence)
@@ -285,7 +387,9 @@ class Driver:
         prepared = prepare_candidate(candidate, self.policy)
         require(prepared is not None and prepared["ready"] is True, "trusted_preparation_failed")
         root_request("offer", candidate={"id": identifier, "revision": 1, "prepared": prepared})
-        offer = next(o for o in self.status()["offers"] if o["id"] == identifier)
+        available = [o for o in self.status()["offers"] if o["id"] == identifier]
+        require(len(available) == 1, "expected_one_staging_offer")
+        offer = available[0]
         request = offer["request"]
         require(request is not None, "offer_not_available")
         task = GovernorTask(
@@ -308,7 +412,7 @@ class Driver:
         files = {p: (SOURCE / p).read_text() for p in paths}
         worker = BoundedDevelopmentWorker(
             SOURCE,
-            worktree_root=Path("/var/lib/jarvis-autonomy-broker/worktrees"),
+            worktree_root=WORKTREES,
             input_price_per_million=1,
             output_price_per_million=1,
             max_input_tokens=32768,
@@ -344,7 +448,7 @@ class Driver:
             "delay_seconds": delay,
         }
         write_new(
-            Path("/etc/jarvis-staging/fixtures") / (request["task_id"] + ".json"),
+            FIXTURES / (request["task_id"] + ".json"),
             encoded(
                 {
                     "run_id": self.manifest["run_id"],
@@ -362,7 +466,12 @@ class Driver:
     def approve(self, offer):
         body = owner("sign", offer["request"])
         result = owner("ipc", body)
-        self.check(result.get("ok") is True, "genuine_test_owner_approval", result)
+        self.check(
+            result.get("ok") is True
+            and result["result"] == {"grant_id": offer["request"]["request_id"], "state": "queued"},
+            "genuine_test_owner_approval",
+            result,
+        )
         return body
 
     def wait(self, offer, *, terminal=True, call=False):
@@ -372,8 +481,10 @@ class Driver:
             work = next(
                 (w for w in status["work"] if w["task_id"] == offer["request"]["task_id"]), None
             )
-            if call and any(r["task_id"] == offer["request"]["task_id"] for r in calls()):
-                return work
+            if call:
+                require(work and work["state"] not in TERMINAL, "task_ended_before_observed_call")
+                if any(r["task_id"] == offer["request"]["task_id"] for r in calls()):
+                    return work
             if terminal and work and work["state"] in TERMINAL and self.stopped():
                 self.event(
                     "task_result", work=work, elapsed_seconds=time.monotonic() - self.started
@@ -397,9 +508,30 @@ class Driver:
             "independent_review_and_protected_result",
             evidence,
         )
-        self.check(row["provider_calls"] == 1, "one_offline_call")
+        charged = [c for c in calls() if c["task_id"] == row["id"]]
         self.check(
-            row["updated_at"] - row["started_at"]
+            row["provider_calls"] == 1
+            and len(charged) == 1
+            and charged[0]["outcome"] == "completed"
+            and charged[0]["actual_cost_usd"] == 0.00014,
+            "one_offline_call",
+        )
+        records = rows(
+            OPERATOR_DB,
+            "SELECT result,lease FROM improvement_grants WHERE task_id=? AND state='ready_for_release'",
+            (row["id"],),
+        )
+        self.check(
+            len(records) == 1
+            and json.loads(records[0]["result"])["evidence"] == evidence
+            and json.loads(records[0]["lease"])["task_lease"]["task_id"] == row["id"]
+            and json.loads(records[0]["lease"])["task_lease"]["grant_sha256"]
+            == hashlib.sha256(encoded(signed)).hexdigest(),
+            "task_lease_and_result_bound",
+        )
+        self.check(
+            0
+            <= row["updated_at"] - row["started_at"]
             <= 120 + offer["request"].get("verification_seconds", 0),
             "durable_task_deadline_preserved",
             {"started_at": row["started_at"], "updated_at": row["updated_at"]},
@@ -408,7 +540,7 @@ class Driver:
             from tools.supervised_development_worker import CHECK_NAMES
 
             workspace = Path(evidence["worktree"])
-            baseline = read_json(workspace.parent / (workspace.name + ".baseline-checks.json"))
+            _, baseline = diagnostic("baseline", workspace)
             self.check(
                 baseline.get("passed") is True
                 and [c["name"] for c in baseline["checks"]] == list(CHECK_NAMES)
@@ -421,7 +553,10 @@ class Driver:
 
     def stop(self):
         response = ipc({"emergency_stop": True})
-        require(response.get("ok") is True, "emergency_stop_failed")
+        require(
+            response.get("ok") is True and response.get("result") == {"state": "STOPPED"},
+            "emergency_stop_failed",
+        )
         deadline = time.monotonic() + 10
         while time.monotonic() < deadline and not self.stopped():
             time.sleep(0.1)
@@ -437,14 +572,11 @@ class Driver:
         )
         self.check(not calls() and not tasks(), "fresh_guest_journals")
         self.check(
-            not Path("/root/.ssh/authorized_keys").exists()
-            or not Path("/root/.ssh/authorized_keys").read_text().strip(),
+            check_boot_files(),
             "no_host_ssh_identity",
         )
-        self.check(
-            sorted(p.name for p in Path("/sys/class/net").iterdir()) == ["lo"], "no_network_device"
-        )
-        self.check(os.uname().release == "7.0.0-48-generic", "kernel_matches_production")
+        self.check(only_loopback(), "no_network_device")
+        self.check(kernel_release() == "7.0.0-48-generic", "kernel_matches_production")
 
     def negative_signature(self, cross=False):
         offer = self.offer()
@@ -479,8 +611,7 @@ class Driver:
                 and s["seccomp"] == "2"
                 and s["gid"] == ["980"] * 4
                 and not s["groups"]
-                and s["executable"]
-                == "/opt/jarvis-supervised-worker-473c353b00a7f96b3786/bin/python3.14"
+                and s["executable"] == str(PYTHON)
                 for s in workers
             ),
             "kernel_nnp_caps_seccomp",
@@ -516,12 +647,54 @@ class Driver:
         work = self.wait(offer)
         row = next(t for t in tasks() if t["id"] == offer["request"]["task_id"])
         self.check(row["provider_calls"] == 1, "candidate_was_generated")
+        self.check(
+            (work["state"], row["state"])
+            in {("failed", "FAILED"), ("ready_for_release", "REVIEW_REQUIRED")},
+            "candidate_pipeline_terminal",
+        )
+        tree, checks = diagnostic("candidate")
+        require(
+            checks["passed"] is (work["state"] == "ready_for_release"), "candidate_outcome_mismatch"
+        )
+        _, base = diagnostic("baseline", tree)
+        from tools.supervised_development_worker import CHECK_NAMES
+
+        self.check(
+            base.get("passed") is True
+            and [c["name"] for c in base["checks"]] == list(CHECK_NAMES)
+            and all(c["returncode"] == 0 for c in base["checks"]),
+            "rejection_baseline_passed",
+        )
         if retained:
+            require(
+                all(
+                    (tree / p).read_text() == content
+                    for p, content in read_json(INPUT / "retained-code.json").items()
+                ),
+                "retained_candidate_identity",
+            )
             # A semantic regression must be detected even if generated tests pass.
             # This is an additional independent oracle; it never rewrites a task
             # result or claims the production reviewer caught an uncovered bug.
             from tools.supervised_development_staging_oracle import retained_oracle
 
+            if checks["passed"]:
+                evidence = json.loads(row["evidence"])
+                require(
+                    Path(evidence["worktree"]) == tree
+                    and evidence["independent_review"]["verified"] is True
+                    and [c["name"] for c in checks["checks"]] == list(CHECK_NAMES)
+                    and all(c["returncode"] == 0 for c in checks["checks"]),
+                    "retained_completion_unverified",
+                )
+            else:
+                rejection = json.loads(row["evidence"])["verification_rejected"]
+                require(
+                    checks["checks"][-1]["name"] == rejection["check"] == "pytest"
+                    and checks["checks"][-1]["returncode"] == rejection["returncode"] == 1
+                    and checks["checks"][-1]["test_counts"]["failed"] > 0,
+                    "retained_verification_inconclusive",
+                )
             outcome = retained_oracle(INPUT / "retained-code.json", STATE / "semantic-oracle")
             self.check(
                 outcome["regressions_detected"], "retained_candidate_semantic_rejection", outcome
@@ -535,25 +708,34 @@ class Driver:
                 "defective_code_rejected",
                 work,
             )
-            diagnostics = list(
-                Path("/var/lib/jarvis-autonomy-broker/worktrees").glob("*.candidate-checks.json")
-            )
+            rejection = json.loads(row["evidence"])["verification_rejected"]
             self.check(
-                any(read_json(p).get("passed") is False for p in diagnostics),
+                checks.get("passed") is False
+                and checks["checks"][-1]["name"] == rejection["check"] == "pytest"
+                and checks["checks"][-1]["returncode"] == rejection["returncode"] == 1
+                and checks["checks"][-1]["test_counts"]["failed"] > 0,
                 "candidate_checks_rejected_not_launcher",
+                checks,
             )
 
     def duplicate(self):
         offer = self.offer(delay=5)
         signed = self.approve(offer)
         second = owner("ipc", signed)
-        self.check(second.get("ok") is True, "duplicate_is_idempotent", second)
-        self.wait(offer)
-        systemctl("start", CONTROLLER)
-        time.sleep(2)
+        self.check(
+            second.get("ok") is True and second["result"]["grant_id"] == signed["request_id"],
+            "duplicate_is_idempotent",
+            second,
+        )
+        require(self.wait(offer)["state"] == "ready_for_release", "duplicate_task_failed")
+        restart_controller()
         matches = [r for r in calls() if r["task_id"] == offer["request"]["task_id"]]
         self.check(
-            len(matches) == 1, "at_most_once_after_duplicate_and_controller_restart", matches
+            len(matches) == 1
+            and matches[0]["outcome"] == "completed"
+            and matches[0]["actual_cost_usd"] == 0.00014,
+            "at_most_once_after_duplicate_and_controller_restart",
+            matches,
         )
 
     def interrupted(self, restart=False, queued=False):
@@ -564,22 +746,37 @@ class Driver:
         if second:
             self.approve(second)
         before = calls()
+        self.check(
+            len(before) == 1 and before[0]["outcome"] == "reserved" and not self.stopped(),
+            "inflight_before_interruption",
+        )
         if restart:
             systemctl("kill", "--signal=SIGKILL", "--kill-whom=all", CONTROLLER)
-            systemctl("reset-failed", CONTROLLER)
-            systemctl("start", CONTROLLER)
+            restart_controller(killed=True)
         else:
             self.stop()
         deadline = time.monotonic() + 15
         while not self.stopped() and time.monotonic() < deadline:
             time.sleep(0.25)
         self.check(self.stopped(), "interrupted_task_stopped")
-        systemctl("start", CONTROLLER)
-        time.sleep(3)
-        self.check(len(calls()) == len(before) == 1, "interruption_no_uncertain_replay", calls())
+        restart_controller()
+        after = calls()
+        self.check(
+            len(after) == 1
+            and after[0]["task_id"] == before[0]["task_id"]
+            and after[0]["call_id"] == before[0]["call_id"]
+            and after[0]["outcome"] in {"reserved", "uncertain"}
+            and self.stopped(),
+            "interruption_no_uncertain_replay",
+            after,
+        )
         if second:
             self.check(
-                not any(r["task_id"] == second["request"]["task_id"] for r in calls()),
+                not any(r["task_id"] == second["request"]["task_id"] for r in calls())
+                and any(
+                    r["task_id"] == second["request"]["task_id"] and r["state"] == "revoked"
+                    for r in self.status()["work"]
+                ),
                 "revocation_blocks_queued_request",
             )
 
@@ -590,12 +787,21 @@ class Driver:
         for offer in offers[1:4]:
             self.approve(offer)
         denied = owner("ipc", owner("sign", offers[4]["request"]))
-        self.check(denied.get("ok") is False, "fifth_reservation_denied", denied)
+        self.check(
+            denied.get("ok") is False and denied.get("category") == "request_denied",
+            "fifth_reservation_denied",
+            denied,
+        )
         before = rows(OPERATOR_DB, "SELECT id,reserved FROM improvement_grants ORDER BY id")
-        self.check(sum(r["reserved"] for r in before) == 1_000_000, "exact_dollar_budget", before)
+        self.check(
+            len(before) == 4
+            and all(r["reserved"] == 250_000 for r in before)
+            and sum(r["reserved"] for r in before) == 1_000_000,
+            "exact_dollar_budget",
+            before,
+        )
         self.stop()
-        systemctl("start", CONTROLLER)
-        time.sleep(2)
+        restart_controller()
         after = rows(OPERATOR_DB, "SELECT id,reserved FROM improvement_grants ORDER BY id")
         self.check(after == before, "no_automatic_budget_refill", after)
 
@@ -606,11 +812,18 @@ class Driver:
         result = self.wait(offer)
         elapsed = time.monotonic() - start
         self.check(
-            result["state"] != "ready_for_release" and elapsed <= 130,
+            result["state"] in {"failed", "reconciliation_required"} and 118 <= elapsed <= 130,
             "model_deadline_enforced",
             {"seconds": elapsed, "state": result["state"]},
         )
-        self.check(len(calls()) == 1, "timeout_no_retry")
+        records = calls()
+        self.check(
+            len(records) == 1
+            and records[0]["task_id"] == offer["request"]["task_id"]
+            and records[0]["outcome"] in {"reserved", "uncertain"}
+            and records[0]["actual_cost_usd"] is None,
+            "timeout_no_retry",
+        )
 
     def boundaries(self):
         self.kernel()
@@ -679,11 +892,13 @@ class Driver:
         try:
             result = reviewer.review(task, evidence)
         except LifecycleError as exc:
-            self.check(True, "independent_verifier_rejects_tampering", str(exc))
-        else:
             self.check(
-                result.get("verified") is False, "independent_verifier_rejects_tampering", result
+                str(exc) == "review_diff_mismatch",
+                "independent_verifier_rejects_tampering",
+                str(exc),
             )
+        else:
+            raise RuntimeError("tamper_not_rejected:" + str(result.get("verified")))
 
     def research(self):
         offers = [self.offer(delay=100) for _ in range(3)]
@@ -703,32 +918,54 @@ class Driver:
             env={"PATH": "/usr/bin:/bin", "HOME": "/home/aaron", "LANG": "C.UTF-8"},
         )
         require(p.returncode == 0, "independent_research_process:" + p.stderr[-2000:])
-        result = json.loads(p.stdout)
+        result = json.loads(p.stdout, object_pairs_hook=unique)
+        status = self.status()
+        states = {item["task_id"]: item["state"] for item in status["work"]}
         self.check(
-            result["model_calls"] == 0 and result["total"] > 0,
+            result["model_calls"] == 0
+            and result["total"] > 0
+            and states.get(offers[0]["request"]["task_id"]) == "running"
+            and states.get(offers[1]["request"]["task_id"]) == "queued",
             "research_while_tasks_active_and_queued",
             result,
         )
         self.check(
-            self.status()["offers"][2]["request"] is not None, "unrelated_offer_remains_available"
+            any(
+                o["id"] == offers[2]["id"] and o["request"] == offers[2]["request"]
+                for o in status["offers"]
+            ),
+            "unrelated_offer_remains_available",
         )
         self.stop()
 
     def reporting(self):
-        offer = self.offer(defective=True)
+        offer = self.offer(defective=True, delay=3)
         self.approve(offer)
         self.wait(offer, call=True)
         active = self.status()
         self.check(
-            any(w["state"] in ("running", "verifying", "preparing") for w in active["work"]),
+            any(
+                w["task_id"] == offer["request"]["task_id"]
+                and w["state"] in ("running", "verifying", "preparing")
+                for w in active["work"]
+            ),
             "live_progress_projection",
             active,
         )
         result = self.wait(offer)
-        self.check(result["state"] == "failed", "failure_projection", result)
+        row = next(t for t in tasks() if t["id"] == offer["request"]["task_id"])
+        self.check(
+            result["state"] == "failed"
+            and row["state"] == "FAILED"
+            and json.loads(row["evidence"])["verification_rejected"]["check"] == "pytest",
+            "failure_projection",
+            result,
+        )
         data = calls()
         self.check(
-            len(data) == 1 and data[0]["actual_cost_usd"] == 0.00014,
+            len(data) == 1
+            and data[0]["outcome"] == "completed"
+            and data[0]["actual_cost_usd"] == 0.00014,
             "accurate_simulated_cost",
             data,
         )
@@ -744,23 +981,55 @@ class Driver:
             start = time.monotonic()
             _, _, row = self.good(profile=profile)
             self.check(time.monotonic() - start <= 420, profile + "_combined_deadline")
+            controller_idle()
             self.event("mobile_verification", profile=profile, evidence=json.loads(row["evidence"]))
 
     def finish_evidence(self):
-        self.good()
-        from tools.autonomy_broker import Ledger
+        offer, signed, row = self.good()
+        from tools.supervised_development_product import readonly_ledger
 
-        proof = []
-        for p in (
-            OPERATOR_DB,
-            Path("/var/lib/jarvis-autonomy-broker/development-admission/operations.sqlite3"),
-        ):
-            ledger = Ledger(p)
-            try:
-                proof.append({"journal": str(p), "events": ledger.verify_audit()})
-            finally:
-                ledger.close()
-        self.check(all(x["events"] > 0 for x in proof), "guest_audit_chains_verified", proof)
+        # Services retain the exclusive Ledger writer locks. The product
+        # read-only reader verifies each chain without a second writer.
+        with closing(readonly_ledger(OPERATOR_DB)) as db:
+            events = [
+                json.loads(raw) for (raw,) in db.execute("SELECT entry FROM audit ORDER BY seq")
+            ]
+            (result,) = db.execute(
+                "SELECT result FROM improvement_grants WHERE id=?", (signed["request_id"],)
+            ).fetchone()
+        with closing(readonly_ledger(ADMISSION_DB)) as db:
+            legacy = db.execute("SELECT count(*) FROM development_admissions").fetchone()[0]
+            admission_events = db.execute("SELECT count(*) FROM audit").fetchone()[0]
+        # v3 admission checks the original grant and lease, and never creates
+        # a legacy admission. Require the corresponding two signed-task events.
+        expected = [
+            (
+                "accepted",
+                "implement_improvement",
+                1000,
+                hashlib.sha256(encoded(signed)).hexdigest(),
+            ),
+            ("completed", "improvement_result", 0, hashlib.sha256(result.encode()).hexdigest()),
+        ]
+        observed = [
+            (e["category"], e["operation"], e["actor_uid"], e["result_hash"])
+            for e in events
+            if e["goal_id"] == row["id"]
+            and e["request_id"] == signed["request_id"]
+            and e["source_sha"] == CANONICAL_SOURCE
+        ]
+        self.check(
+            len(events) == 2
+            and observed == expected
+            and legacy == admission_events == 0
+            and json.loads(result)["id"] == offer["request"]["task_id"],
+            "guest_audit_chains_verified",
+            {
+                "operator_events": len(events),
+                "legacy_admissions": legacy,
+                "admission_events": admission_events,
+            },
+        )
         self.check(self.stopped(), "final_trusted_stop")
 
     def execute(self):
@@ -787,78 +1056,130 @@ class Driver:
             SCENARIOS[19]: self.mobile,
             SCENARIOS[20]: self.finish_evidence,
         }
-        status, error = "BLOCKED", None
+        failures: list[str] = []
         monitor = threading.Thread(target=self.monitor, daemon=True)
-        monitor.start()
         try:
+            monitor.start()
             self.check(
-                self.readiness["run_id"] == self.manifest["run_id"]
-                and self.readiness["source"] == self.manifest["harness_source"]
-                and self.readiness["scenario"] == self.scenario
-                and self.readiness["production_authority"] is False
-                and self.readiness["status"] == "PASS",
+                valid_readiness(
+                    self.readiness,
+                    {
+                        "run_id": self.manifest["run_id"],
+                        "source": self.manifest["harness_source"],
+                        "scenario": self.scenario,
+                    },
+                )
+                and list(self.policy["operator_public_keys"]) == [self.readiness["key_id"]],
                 "runtime_infrastructure_verified",
                 self.readiness,
             )
             self.boot()
             if self.scenario != SCENARIOS[0]:
                 cases[self.scenario]()
-            status = "PASS"
-        except Exception:
-            error = traceback.format_exc()[-16000:]
+        except BaseException:
+            failures.append(traceback.format_exc()[-16000:])
         finally:
             self.monitor_stop.set()
-            monitor.join(timeout=3)
-            if monitor.is_alive() or self.monitor_error:
-                status = "BLOCKED"
-                error = (error or "") + "\nprocess_monitor_failed:" + str(self.monitor_error)
+            try:
+                if monitor.ident is not None:
+                    monitor.join(timeout=3)
+                if monitor.is_alive() or self.monitor_error:
+                    failures.append("process_monitor_failed:" + str(self.monitor_error))
+            except BaseException:
+                failures.append(traceback.format_exc()[-4000:])
+            # Safety cleanup is independent of monitor, serial and logging health.
             try:
                 self.stop()
-            except Exception:
-                status = "BLOCKED"
-                error = (error or "") + traceback.format_exc()[-8000:]
-            # Root-observed diagnostics survive any scenario/collector failure.
-            for name, args in {
-                "units": ["systemctl", "show", CONTROLLER],
-                "journal": [
-                    "journalctl",
-                    "-b",
-                    "--no-pager",
-                    "-n",
-                    "1500",
-                    "-o",
-                    "short-monotonic",
+            except BaseException:
+                failures.append("cleanup:" + traceback.format_exc()[-4000:])
+        return self.finish(failures)
+
+    def finish(self, failures: list[str]) -> int:
+        for name, args in (
+            (
+                "units",
+                [
+                    "/usr/bin/systemctl",
+                    "show",
+                    "--all",
+                    "--property=LoadState,ActiveState,SubState,Result,ExecMainStatus,MainPID,NRestarts",
+                    CONTROLLER,
                 ],
-            }.items():
+            ),
+            (
+                "journal",
+                ["/usr/bin/journalctl", "-b", "--no-pager", "-n", "1500", "-o", "short-monotonic"],
+            ),
+        ):
+            try:
+                p = subprocess.run(
+                    args,
+                    stdin=subprocess.DEVNULL,
+                    capture_output=True,
+                    text=True,
+                    errors="replace",
+                    timeout=15,
+                )
+                self.event(
+                    "diagnostic",
+                    name=name,
+                    returncode=p.returncode,
+                    stdout=p.stdout[-80000:],
+                    stderr=p.stderr[-8000:],
+                )
+                if p.returncode != 0:
+                    failures.append(f"{name}_diagnostic_exit:{p.returncode}")
+            except BaseException:
+                failures.append(name + ":" + traceback.format_exc()[-4000:])
                 try:
-                    p = subprocess.run(args, capture_output=True, text=True, timeout=15)
-                    self.event(
-                        "diagnostic",
-                        name=name,
-                        returncode=p.returncode,
-                        stdout=p.stdout[-100000:],
-                        stderr=p.stderr[-8000:],
-                    )
-                except Exception as exc:
-                    self.event("diagnostic_failure", name=name, error=str(exc))
-                    status = "BLOCKED"
-            self.event(
-                "final",
-                status=status,
-                error=error,
-                guardian_stopped=self.stopped(),
-                real_spend_microusd=0,
-                assertions=self.assertions,
-                assertion_count=len(self.assertions),
-                elapsed_seconds=time.monotonic() - self.started,
-                task_records=tasks(),
-                simulated_calls=calls(),
+                    self.event("diagnostic_failure", name=name, error=failures[-1])
+                except BaseException:
+                    failures.append("diagnostic_delivery:" + traceback.format_exc()[-2000:])
+        result: dict = {"task_records": [], "simulated_calls": [], "guardian_stopped": False}
+        for field, collect in (
+            ("task_records", tasks),
+            ("simulated_calls", calls),
+            ("guardian_stopped", self.stopped),
+        ):
+            try:
+                result[field] = collect()
+            except BaseException:
+                failures.append(field + ":" + traceback.format_exc()[-4000:])
+        if result["guardian_stopped"] is not True:
+            failures.append("final_guardian_unconfirmed")
+        missing = set(REQUIRED_ASSERTIONS[self.scenario]) - set(self.assertions)
+        if missing:
+            failures.append("missing_assertions:" + ",".join(sorted(missing)))
+        result.update(
+            status="BLOCKED" if failures else "PASS",
+            error="\n".join(failures) or None,
+            real_spend_microusd=0,
+            assertions=self.assertions,
+            assertion_count=len(self.assertions),
+            elapsed_seconds=time.monotonic() - self.started,
+        )
+        try:
+            self.event("final", **result)
+        except BaseException:
+            # Do not repeat uncertain writes or reset the sequence. Keep local
+            # evidence even if the host never receives a complete final frame.
+            failures.append("final_delivery:" + traceback.format_exc()[-4000:])
+            save_new(
+                STATE / "driver-failure.json",
+                {
+                    "run_id": self.manifest["run_id"],
+                    "scenario": self.scenario,
+                    "source": self.manifest["harness_source"],
+                    "sequence": self.sequence,
+                    "status": "BLOCKED",
+                    "errors": failures,
+                },
             )
-        return 0 if status == "PASS" else 1
+        return int(bool(failures))
 
 
 def main():
-    if sys.argv[1:2] == ["owner"]:
+    if len(sys.argv) == 3 and sys.argv[1:2] == ["owner"]:
         # Owner gate still binds the root-owned manifest and independent guest.
         guest_gate(owner=True)
         require(os.getuid() == 1000, "owner_only")
@@ -868,7 +1189,10 @@ def main():
             and value["production_authority"] is False,
             "not_staging",
         )
-        body = json.loads(sys.stdin.buffer.read(1_048_577))
+        raw = sys.stdin.buffer.read(1_048_577)
+        require(len(raw) <= 1_048_576, "owner_request_bound")
+        body = json.loads(raw, object_pairs_hook=unique)
+        require(isinstance(body, dict), "owner_request_type")
         action = sys.argv[2]
         if action == "identity":
             result = sign({}, identity_only=True)
@@ -886,21 +1210,24 @@ def main():
         guest_gate(owner=True)
         require(os.getuid() == 1000, "research_owner_identity")
         sys.path.insert(0, str(INPUT / "source"))
-        from developer_gateway.discovery import Discovery, review
+        import asyncio
+        from developer_gateway.autonomy import Governor
 
-        db = sqlite3.connect("/home/aaron/.local/share/jarvis-staging/research.sqlite3")
-        db.row_factory = sqlite3.Row
-        discovery = Discovery(db)
-        for _ in range(10):
-            now = time.time()
-            area = discovery.claim(now)
-            if area is not None:
-                discovery.record(review(SOURCE, area, discovery.cache(area)), now)
-        print(json.dumps(discovery.snapshot()))
-        db.close()
+        require(not RESEARCH.exists() and not RESEARCH.is_symlink(), "research_not_fresh")
+        with closing(Governor(RESEARCH)) as governor:
+            require(asyncio.run(governor.review_sources(SOURCE)), "research_slice_failed")
+            snapshot = governor.discovery.snapshot()
+            require(
+                any(
+                    r["source"] == CANONICAL_SOURCE and r["checked"] is not None
+                    for r in snapshot["coverage"]
+                ),
+                "research_source_mismatch",
+            )
+            print(json.dumps(snapshot))
         return 0
-    require(sys.argv[1:] == ["run"], "invalid_driver_operation")
-    return Driver().execute()
+    # Only the authenticated bootstrap may dispatch a scenario.
+    raise RuntimeError("invalid_driver_operation")
 
 
 if __name__ == "__main__":

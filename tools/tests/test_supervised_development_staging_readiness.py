@@ -267,7 +267,10 @@ def test_preflight_orders_services_and_retains_first_rejection(tmp_path, monkeyp
 @pytest.mark.parametrize(
     "bad", [None, "launch", "stage", "quiescence", "receipt", "disk", "frozen"]
 )
-def test_two_launch_checkpoint_cannot_be_replayed_or_replaced(tmp_path, bad):
+@pytest.mark.parametrize(
+    "campaign", [recovery.RUNTIME_FAILURE, recovery.DRIVER_FAILURE], ids=["bootstrap", "driver"]
+)
+def test_two_launch_checkpoint_cannot_be_replayed_or_replaced(tmp_path, bad, campaign):
     first = SCENARIOS[0]
     events = []
     stages = {
@@ -290,7 +293,7 @@ def test_two_launch_checkpoint_cannot_be_replayed_or_replaced(tmp_path, bad):
             disk / "staging-owner.json",
             {
                 "scenario": "image_preparation" if stage == "base" else stage,
-                "source": recovery.RUNTIME_FAILURE["source"],
+                "source": campaign["source"],
                 "evidence": str(directory),
             },
         )
@@ -319,9 +322,14 @@ def test_two_launch_checkpoint_cannot_be_replayed_or_replaced(tmp_path, bad):
         frozen.write_bytes(b"changed")
     if bad:
         with pytest.raises(RuntimeError):
-            recovery.runtime_history(journal, tmp_path, {"prior": 1}, frozen)
+            recovery.runtime_history(journal, tmp_path, {"prior": 1}, frozen, campaign=campaign)
     else:
-        assert recovery.runtime_history(journal, tmp_path, {"prior": 1}, frozen)["base"] == digest
+        assert (
+            recovery.runtime_history(journal, tmp_path, {"prior": 1}, frozen, campaign=campaign)[
+                "base"
+            ]
+            == digest
+        )
 
 
 def test_systemctl_must_return_explicit_empty_dropins(monkeypatch):

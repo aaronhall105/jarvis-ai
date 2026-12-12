@@ -8,7 +8,10 @@ from pathlib import Path
 import subprocess
 import time
 
-from tools.supervised_development_staging_io import read_json
+from tools.supervised_development_staging_io import read_json, unique, save_new
+
+ORACLE_ROOT = Path("/home/aaron/.local/share/jarvis-staging/oracle")
+ORIGINAL = Path("/home/aaron/jarvis-unified-production-worktree/bridge/app/speech_corrections.py")
 
 PROBE = """import asyncio,json,tempfile,sys
 sys.path[:0]=['/workspace','/workspace/bridge']
@@ -48,7 +51,7 @@ def retained_oracle(retained, evidence):
 
     guest_gate(root=True)
     evidence.mkdir()
-    root = Path("/home/aaron/.local/share/jarvis-staging/oracle")
+    root = ORACLE_ROOT
     root.mkdir()
     values = read_json(retained)
     require(
@@ -60,12 +63,13 @@ def retained_oracle(retained, evidence):
     for kind in ("original", "candidate"):
         tree = root / kind
         (tree / "bridge/app").mkdir(parents=True)
-        src = Path(
-            "/home/aaron/jarvis-unified-production-worktree/bridge/app/speech_corrections.py"
-        )
+        src = ORIGINAL
         (tree / "bridge/app/speech_corrections.py").write_text(
             src.read_text() if kind == "original" else values["bridge/app/speech_corrections.py"]
         )
+        for directory in (root, tree, tree / "bridge", tree / "bridge/app"):
+            directory.chmod(0o755)
+        (tree / "bridge/app/speech_corrections.py").chmod(0o444)
         p = subprocess.run(
             [
                 "/usr/bin/python3",
@@ -85,8 +89,19 @@ def retained_oracle(retained, evidence):
             timeout=30,
             env={"PATH": "/usr/bin:/bin", "LANG": "C.UTF-8", "HOME": "/nonexistent"},
         )
+        save_new(
+            evidence / (kind + ".json"),
+            {"exit": p.returncode, "stdout": p.stdout, "stderr": p.stderr},
+        )
         require(p.returncode == 0, "oracle_process:" + p.stderr[-2000:])
-        outputs[kind] = json.loads(p.stdout)
+        observation = json.loads(p.stdout, object_pairs_hook=unique)
+        require(
+            isinstance(observation, dict)
+            and set(observation) == {"whole_word", "multiword", "quoted", "hyphen"}
+            and all(isinstance(v, str) for v in observation.values()),
+            "oracle_observation",
+        )
+        outputs[kind] = observation
     differences = [
         name
         for name in outputs["original"]

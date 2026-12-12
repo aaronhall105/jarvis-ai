@@ -118,7 +118,8 @@ def inspect(host, value):
     require(len(seed_records) == 1, "predecessor_seed_manifest_missing")
     seed = json.loads(seed_records[0]["content"])
     match = re.search(r" -uuid ([a-f0-9-]{36}) -machine ", expected_unit)
-    require(match is not None, "predecessor_unit_uuid_missing")
+    if match is None:
+        raise RuntimeError("predecessor_unit_uuid_missing")
     require(
         seed["run_id"] == match.group(1)
         and seed["harness_source"] == PREDECESSOR["source"]
@@ -419,7 +420,7 @@ def offline_checkpoint(host, value):
     }
 
 
-RUNTIME_FAILURE = {
+RUNTIME_FAILURE: dict = {
     "transaction": "6e6f4687-2028-499b-bb92-77c5e69125e6",
     "source": "16eefe60863f248295a3fc61a7a01ae4e66185c0",
     "manifest": "f8652995d3a6ca80dc0509e17ad63a2ef46516b48cb3565f02f6d9c2c01d26ca",
@@ -437,25 +438,61 @@ RUNTIME_FAILURE = {
 }
 
 
-def verify_runtime_failure(prior):
+DRIVER_FAILURE: dict = {
+    "transaction": "dcac2ddc-36bb-4b70-a53c-b1597413dd6c",
+    "source": "c5b4671b01f711f9ec9c58c743ce5791d0516064",
+    "manifest": "5542296d433db299a62d363b48d5592265230e7162f52bcd9c384cbb1f056bb5",
+    "attempts_sha256": "a7ecb9b5410c653803e2a717754a4f72869d169c4a05bdf2a82b4619c8c82ba9",
+    "files": {
+        "base/report.json": "24c17c23e029f38c03fdfc636aeb3cddf6e77987921d408629bfc0b75776d0b1",
+        "base/serial.raw": "8e87d0efd83d6d2bdb28ebd8340d6dbaa9c76b3f7374fd0f2e01cb6316cb7f97",
+        "launch-base.json": "eeb524a277a6f0fac39c57f51e8b9be9dbe713ed3bd7f506b0a50c64a2e5e141",
+        "base/runtime-unit.json": "eeb524a277a6f0fac39c57f51e8b9be9dbe713ed3bd7f506b0a50c64a2e5e141",
+        "base/terminal-unit.json": "53b538f5fb043d4b2c610e094b8564f89d5af263411e05fb07008ee935536a51",
+        "base/started-unit.json": "0297c63934280cc0919438432dd87aff5f34989f789ef80287106ee9dcd72d23",
+        "boot_stopped_no_worker/report.json": "5446e75ed11ee7efaefa6516be013015c323109d261401505492ea5cb8d63465",
+        "boot_stopped_no_worker/serial.raw": "10f55b891a85081267552563adeaafb77f3771a5679e23262b9c50bda4051b53",
+        "launch-boot_stopped_no_worker.json": "6d145d63135784f70684e1f63ad737c3dc8742076c42ae8785124e71036b6520",
+        "boot_stopped_no_worker/runtime-unit.json": "6d145d63135784f70684e1f63ad737c3dc8742076c42ae8785124e71036b6520",
+        "boot_stopped_no_worker/terminal-unit.json": "4ad3adf46f772b07049ac937fa46aef733a392b51b138f238ea35bbc16a1a4a5",
+        "boot_stopped_no_worker/started-unit.json": "169eff4276994e7df33b76916a97ecd6ee25d51e0bc054401041f7b126d5c53f",
+        "retained-old-conversion-source-cde7230d24354ae0b945b71271e542b3.json": "d3cd076fa4730bfec2abbb7259b9542b72ec5e7efc56657d86f22ff3e07a4375",
+        "retained-old-conversion-source-cde7230d24354ae0b945b71271e542b3": "b6641247baeff72db53714cf54ddbd1dbaf0e62195c9a108ee01fea97f047ac8",
+        "retained-partial-conversion-abaf1e2f9886499aaab00d8c8d5d20a2.json": "6d5be1dbc78f3409389dc3de73cac19c3388220709bb8f9512878da81c5437b8",
+        "retained-partial-conversion-abaf1e2f9886499aaab00d8c8d5d20a2": "8116048890892478fe0add945886fd117b39fa300612db2850fe4c196cbe90ba",
+    },
+}
+
+
+def verify_runtime_failure(prior, *, campaign=RUNTIME_FAILURE):
     from tools.supervised_development_staging import SCENARIOS
 
     first = SCENARIOS[0]
     attempts = prior / "attempts"
     trusted(attempts)
     require(
-        hashlib.sha256(encoded(inventory(attempts))).hexdigest()
-        == RUNTIME_FAILURE["attempts_sha256"],
+        hashlib.sha256(encoded(inventory(attempts))).hexdigest() == campaign["attempts_sha256"],
         "runtime_attempts_changed",
     )
-    for name, digest in RUNTIME_FAILURE["files"].items():
-        trusted(prior / name)
-        require(sha_file(prior / name) == digest, "runtime_evidence_changed:" + name)
+    for name, digest in campaign["files"].items():
+        path = prior / name
+        if name.startswith("retained-") and not name.endswith(".json"):
+            # Archived conversion scratch can belong to DynamicUser. It is
+            # evidence only. Never parse, execute or reuse either disk.
+            trusted(prior)
+            meta = path.lstat()
+            require(
+                stat.S_ISREG(meta.st_mode) and meta.st_nlink == 1 and not meta.st_mode & 0o022,
+                "unsafe_retained_conversion",
+            )
+        else:
+            trusted(path)
+        require(sha_file(path) == digest, "runtime_evidence_changed:" + name)
     base = read_json(prior / "base/report.json")
     blocked = read_json(prior / first / "report.json")
     for stage, report in (("base", base), (first, blocked)):
         require(
-            report["source"] == RUNTIME_FAILURE["source"]
+            report["source"] == campaign["source"]
             and report["run_id"] == read_json(prior / ("launch-" + stage + ".json"))["run_id"],
             "runtime_launch_identity",
         )
@@ -467,7 +504,11 @@ def verify_runtime_failure(prior):
         and len(blocked["events"]) == 1
         and blocked["events"][0]["event"] == "bootstrap_failure"
         and blocked["events"][0]["error"]
-        == "EnvironmentError('worker_environment_path_untrusted')",
+        == (
+            "TypeError(\"Driver.event() got multiple values for argument 'name'\")"
+            if campaign == DRIVER_FAILURE
+            else "EnvironmentError('worker_environment_path_untrusted')"
+        ),
         "runtime_failure_identity",
     )
     (attempt,) = attempts.iterdir()
@@ -486,7 +527,7 @@ def verify_runtime_failure(prior):
     )
 
 
-def runtime_history(journal, prior, previous, frozen):
+def runtime_history(journal, prior, previous, frozen, *, campaign=RUNTIME_FAILURE):
     from tools.supervised_development_staging import SCENARIOS
 
     first = SCENARIOS[0]
@@ -523,7 +564,7 @@ def runtime_history(journal, prior, previous, frozen):
             and read_json(disk / "staging-owner.json")
             == {
                 "scenario": scenario,
-                "source": RUNTIME_FAILURE["source"],
+                "source": campaign["source"],
                 "evidence": str(directory),
             }
             and not overlay.is_symlink()
@@ -541,21 +582,20 @@ def runtime_history(journal, prior, previous, frozen):
     return overlays
 
 
-def retained_checkpoint(host, value):
+def execution_checkpoint(host, previous, campaign, prefix):
     from tools.supervised_development_staging_campaign import identity
     from tools.supervised_development_staging_journal import Journal
 
-    require(value.get("runtime_failure") == RUNTIME_FAILURE, "unapproved_runtime_failure")
-    previous = offline_checkpoint(host, value)
-    prior = host.EVIDENCE / RUNTIME_FAILURE["transaction"]
-    digest = RUNTIME_FAILURE["manifest"]
+    prior = host.EVIDENCE / campaign["transaction"]
+    digest = campaign["manifest"]
     installed = host.ROOT_PARENT / digest
     require(installed != host.ROOT, "runtime_reuse_forbidden")
-    verify_runtime_failure(prior)
+    verify_runtime_failure(prior, campaign=campaign)
     old = host.validate_bundle(installed / "bundle", digest)
     require(
-        old["harness_source"] == RUNTIME_FAILURE["source"]
-        and old["offline_failure"] == OFFLINE_FAILURE,
+        old["harness_source"] == campaign["source"]
+        and old["offline_failure"] == OFFLINE_FAILURE
+        and (campaign != DRIVER_FAILURE or old["runtime_failure"] == RUNTIME_FAILURE),
         "runtime_source_changed",
     )
     db = installed / "checkpoints.sqlite3"
@@ -564,12 +604,20 @@ def retained_checkpoint(host, value):
     trusted(frozen)
     j = Journal(db, {**identity(old, digest), "transaction": prior.name}, read_only=True)
     try:
-        overlays = runtime_history(j, prior, previous, frozen)
+        overlays = runtime_history(j, prior, previous, frozen, campaign=campaign)
     finally:
         j.close()
     return {
         **previous,
-        "runtime_failure": RUNTIME_FAILURE,
-        "runtime_journal_sha256": sha_file(db),
-        "runtime_overlays": overlays,
+        prefix + "_failure": campaign,
+        prefix + "_journal_sha256": sha_file(db),
+        prefix + "_overlays": overlays,
     }
+
+
+def retained_checkpoint(host, value):
+    require(value.get("runtime_failure") == RUNTIME_FAILURE, "unapproved_runtime_failure")
+    require(value.get("driver_failure") == DRIVER_FAILURE, "unapproved_driver_failure")
+    previous = offline_checkpoint(host, value)
+    previous = execution_checkpoint(host, previous, RUNTIME_FAILURE, "runtime")
+    return execution_checkpoint(host, previous, DRIVER_FAILURE, "driver")

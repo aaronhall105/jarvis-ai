@@ -1,0 +1,969 @@
+"""Disposable driver contracts. Never a qualification receipt or a host command."""
+
+import ast
+import inspect
+import base64
+import hashlib
+import json
+import os
+from pathlib import Path
+import shutil
+import sqlite3
+import subprocess
+import time
+from types import SimpleNamespace as NS
+import uuid
+from unittest.mock import create_autospec
+
+import pytest
+from cryptography.hazmat.primitives import serialization
+from cryptography.hazmat.primitives.asymmetric import ec
+
+from tools import autonomy_guardian
+from tools.autonomy_broker import Denied, Ledger
+from tools import supervised_development_staging as staging
+from tools import supervised_development_staging_scenarios as driver
+from tools import supervised_development_staging_io as wire
+from tools import supervised_development_staging_host as host
+from tools import supervised_development_staging_report as report
+from tools import supervised_development_staging_oracle as oracle
+from tools import supervised_development_runtime as runtime
+from tools import supervised_development_product as product
+from tools import supervised_development_controller as controller
+from tools import supervised_development_improvement_service as service
+from tools.supervised_development_broker import DevelopmentAdmissionBroker
+from tools.supervised_development_grant_runtime import task_from_grant
+from tools.supervised_development_grants import digest
+from tools.supervised_development_profiles import MOBILE_PATHS
+from tools.supervised_development_worker import BoundedDevelopmentWorker, PYTEST_BOOTSTRAP
+from tools import supervised_development_mobile as mobile
+from tools.supervised_development_review import TrustedReviewRunner
+
+real_owner = driver.owner
+real_oracle = oracle.retained_oracle
+ROOT = Path(__file__).resolve().parents[2]
+
+
+def uid():
+    return str(uuid.uuid4())
+
+
+def source_tree(root):
+    root.mkdir()
+    paths = [
+        "android/jarvis-voice-client/app/src/main/java/com/aaron/jarvisvoice/AutonomyActivity.java",
+        driver.SPEECH,
+        "bridge/tests/test_speech_corrections.py",
+        "tools/verify_product_baseline.py",
+    ]
+    for files in MOBILE_PATHS.values():
+        paths.extend(p for p in files if p.endswith(".xml"))
+    for path in paths:
+        (root / path).parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(ROOT / path, root / path)
+
+    def git(*args):
+        return subprocess.check_output(
+            ["git", *args],
+            cwd=root,
+            env={"PATH": "/usr/bin:/bin", "HOME": "/nonexistent", "GIT_CONFIG_NOSYSTEM": "1"},
+            text=True,
+        ).strip()
+
+    git("init", "-q")
+    git("add", ".")
+    git(
+        "-c",
+        "user.name=Offline",
+        "-c",
+        "user.email=offline@example.invalid",
+        "commit",
+        "-qm",
+        "disposable driver contract",
+    )
+    return git("rev-parse", "HEAD")
+
+
+class Realm:
+    """Real disposable SQLite grants, admission, worker, git and receipt review.
+    Kernel, systemd, verification commands, IPC and time are simulated.
+    """
+
+    def __init__(self, tmp, patch):
+        self.patch = patch
+        self.now = 0.0
+        self.wire = bytearray()
+        self.stops = 0
+        self.starts = 0
+        self.killed = False
+        self.current = None
+        self.progress = 0
+        self.pending = False
+        self.state = {
+            "trusted": True,
+            "generation": uid(),
+            "revocation_epoch": uid(),
+            "state": "STOPPED",
+        }
+        self.manifest = {
+            "run_id": uid(),
+            "harness_source": "f" * 40,
+            "scenario": staging.SCENARIOS[0],
+        }
+        for name in (
+            "SOURCE",
+            "WORKTREES",
+            "STATE",
+            "FIXTURES",
+            "INPUT",
+            "POLICY",
+            "KEY",
+            "DATABASE",
+            "ADMISSION_DB",
+            "OPERATOR_DB",
+            "RESEARCH",
+        ):
+            patch.setattr(driver, name, tmp / name)
+        for directory in (driver.STATE, driver.FIXTURES, driver.WORKTREES, driver.INPUT):
+            directory.mkdir()
+        patch.setattr(driver, "CANONICAL_SOURCE", source_tree(driver.SOURCE))
+        patch.setattr(driver, "WORKER_UID", os.getuid())
+        self.operator = Ledger(driver.OPERATOR_DB, owner_uid=os.getuid())
+        self.admission = Ledger(driver.ADMISSION_DB, owner_uid=os.getuid())
+        self.controller = controller.SupervisedDevelopmentController(driver.DATABASE)
+        key = ec.generate_private_key(ec.SECP256R1())
+        driver.KEY.write_bytes(
+            key.private_bytes(
+                serialization.Encoding.PEM,
+                serialization.PrivateFormat.PKCS8,
+                serialization.NoEncryption(),
+            )
+        )
+        keybytes = key.public_key().public_bytes(
+            serialization.Encoding.DER, serialization.PublicFormat.SubjectPublicKeyInfo
+        )
+        kid = hashlib.sha256(keybytes).hexdigest()
+        self.kid = kid
+        policy = {
+            "version": 1,
+            "operator_uid": 1000,
+            "autonomy_uid": 995,
+            "autonomy_gid": 980,
+            "operator_public_keys": {kid: base64.b64encode(keybytes).decode()},
+            "bounded_improvements": {
+                "version": 1,
+                "provider": "openai",
+                "model": "gpt-5.3-codex",
+                "max_calls": 1,
+                "budget_microusd": 1000000,
+                "max_input_tokens": 32768,
+                "max_output_tokens": 4000,
+                "max_cost_microusd": 250000,
+                "deadline_seconds": 120,
+                "mobile_verification_seconds": 300,
+            },
+        }
+        wire.save_new(driver.POLICY, policy)
+        wire.save_new(
+            driver.INPUT / "host-parity.json",
+            {"controller_properties": {"MemoryMax": "4294967296"}},
+        )
+        wire.save_new(
+            driver.INPUT / "retained-code.json",
+            {
+                p: (driver.SOURCE / p).read_text() + "\n# Simulated retained edit\n"
+                for p in (driver.SPEECH, "bridge/tests/test_speech_corrections.py")
+            },
+        )
+        self.broker = service.ProtectedImprovementService(self.operator, policy, self)
+        self.broker.product.notify = self.notify
+        self.grants = self.broker.grants
+        admission = DevelopmentAdmissionBroker(
+            self.admission,
+            relay_uid=0,
+            worker_uid=995,
+            public_keys={kid: keybytes},
+            guardian=self.status,
+            bounded_admission=lambda req, actor: self.grants.admit(req, actor=actor),
+        )
+        patch.setattr(
+            controller, "_request_protected_admission", lambda req: admission.admit(req, 995)
+        )
+        patch.setattr(autonomy_guardian, "Guardian", lambda: self)
+        patch.setattr(product, "readonly_ledger", self.readonly)
+        patch.setattr(
+            service,
+            "root_request",
+            lambda command, **body: self.broker.root_dispatch(
+                {"action": "bounded_coordinator", "command": command, **body}, 0
+            ),
+        )
+        patch.setattr(
+            runtime, "_execution_readiness", lambda task, source, trees: {"simulated": True}
+        )
+        patch.setattr(driver, "os", NS(getuid=lambda: 1000))
+        patch.setattr(driver, "guest_gate", lambda **kw: self.manifest)
+        patch.setattr(
+            driver, "time", NS(monotonic=lambda: self.now, sleep=self.sleep, time=time.time)
+        )
+        patch.setattr(staging, "time", NS(sleep=self.sleep))
+        patch.setattr(
+            driver, "write_serial_frame", lambda value: self.wire.extend(wire.frame(value))
+        )
+        patch.setattr(driver, "kernel_release", lambda: "7.0.0-48-generic")
+        patch.setattr(driver, "only_loopback", lambda: True)
+        patch.setattr(driver, "check_boot_files", lambda: True)
+        patch.setattr(driver, "worker_processes", lambda: [])
+        patch.setattr(driver, "owner", self.owner)
+        patch.setattr(driver, "ipc", self.stop)
+        patch.setattr(driver, "systemctl", self.systemctl)
+        patch.setattr(
+            driver,
+            "subprocess",
+            NS(
+                run=create_autospec(subprocess.run, side_effect=self.command),
+                DEVNULL=subprocess.DEVNULL,
+            ),
+        )
+        patch.setattr(
+            oracle,
+            "retained_oracle",
+            create_autospec(
+                oracle.retained_oracle,
+                return_value={"regressions_detected": True, "simulated": True},
+            ),
+        )
+        patch.setattr(
+            BoundedDevelopmentWorker,
+            "_openai_call",
+            lambda *args: pytest.fail("external provider forbidden"),
+        )
+        patch.setattr(BoundedDevelopmentWorker, "_sandbox_preflight", lambda *a: None)
+        patch.setattr(
+            BoundedDevelopmentWorker,
+            "_sandbox_run",
+            create_autospec(BoundedDevelopmentWorker._sandbox_run, side_effect=self.sandbox),
+        )
+        self.mobile = mobile.SealedMobileVerifier()
+        patch.setattr(self.mobile, "preflight", lambda *args: "a" * 64)
+        patch.setattr(self.mobile, "command", lambda workspace, marker: ["fixture", marker])
+        patch.setattr(
+            mobile,
+            "subprocess",
+            NS(
+                run=self.mobile_baseline,
+                Popen=self.mobile_result,
+                DEVNULL=subprocess.DEVNULL,
+                STDOUT=subprocess.STDOUT,
+            ),
+        )
+
+    def readonly(self, path):
+        assert path in (driver.OPERATOR_DB, driver.ADMISSION_DB)
+        db = sqlite3.connect(f"file:{path}?mode=ro", uri=True)
+        reader = Ledger.__new__(Ledger)
+        reader.db = db
+        reader.verify_audit()
+        return db
+
+    def notify(self):
+        self.pending = True
+
+    def sleep(self, seconds):
+        self.now += seconds
+
+    def status(self):
+        return self.state.copy()
+
+    def stop(self, body):
+        assert body == {"emergency_stop": True}
+        self.stops += 1
+        self.state.update(state="STOPPED", generation=uid(), revocation_epoch=uid())
+        self.state.pop("task_lease", None)
+        return {"ok": True, "result": {"state": "STOPPED"}}
+
+    def systemctl(self, *args):
+        if args == ("show", driver.CONTROLLER):
+            return NS(stdout="MemoryMax=4294967296")
+        if args[0] == "show":
+            return NS(
+                stdout="LoadState=loaded\nMainPID=0\n"
+                + (
+                    "ActiveState=failed\nResult=signal\nExecMainStatus=9"
+                    if self.killed
+                    else "ActiveState=inactive\nResult=success\nExecMainStatus=0"
+                )
+            )
+        if args[0] == "kill":
+            self.killed = True
+        elif args[0] == "reset-failed":
+            assert self.killed
+            self.killed = False
+        elif args[0] == "start":
+            self.starts += 1
+            if self.current:
+                if self.state["state"] == "ACTIVE":
+                    self.stop({"emergency_stop": True})
+                self.controller.recover_after_restart(self.current)
+                self.grants.recover(actor=0, quiescent=True)
+                self.current = None
+            assert self.grants.next_queued() is None
+        else:
+            raise AssertionError(args)
+
+    def command(self, args, **kw):
+        assert kw["timeout"] in (15, 40) and kw["capture_output"]
+        if args[-1] == "research":
+            assert kw["user"] == kw["group"] == 1000 and kw["extra_groups"] == []
+            return NS(returncode=0, stdout='{"total":3,"model_calls":0}', stderr="")
+        assert args[0] in ("/usr/bin/journalctl", "/usr/bin/systemctl")
+        return NS(returncode=0, stdout="fixture", stderr="")
+
+    def owner(self, action, body):
+        if action == "guardian":
+            return {k: self.state[k] for k in ("state", "trusted", "generation")}
+        if action in ("sign", "wrong"):
+            return driver.sign(body, wrong=action == "wrong")
+        assert action == "ipc"
+        if body["action"] == "improvement_status":
+            if self.pending and self.current is None:
+                self.pending = False
+                self.begin()
+            if self.progress:
+                self.progress -= 1
+                if not self.progress:
+                    self.complete_failure()
+        try:
+            return {"ok": True, "result": self.broker.product.dispatch(body, 1000)}
+        except Denied:
+            return {"ok": False, "category": "request_denied"}
+
+    def begin(self):
+        body = self.grants.next_queued()
+        if not body:
+            return
+        task_id = body["task_id"]
+        self.current = task_id
+        self.body = body
+        grant = body["request_id"]
+        proposal = self.grants.get_proposal(body["improvement_id"], body["revision"])
+        task = task_from_grant(body, proposal["goal"])
+        c = self.controller
+        c.create_grant_task(body, task.objective)
+        self.grants.claim(grant, c.snapshot(task_id)["parameters"], actor=0)
+        self.state.update(
+            state="ACTIVE",
+            generation=uid(),
+            task_lease={
+                "task_id": task_id,
+                "grant_sha256": digest(body),
+                "expires_at": int(time.time()) + 420,
+            },
+        )
+        self.grants.bind_lease(grant, self.status(), actor=0)
+        c.start(task_id, current_base_sha=task.source_sha)
+        fixture = staging.OfflineFixture(
+            wire.read_json(driver.FIXTURES / (task_id + ".json"))["fixture"]
+        )
+        if fixture.fixture["delay_seconds"] == 100:
+            c.reserve_provider_call(task_id, call_id=uid(), reserved_cost_usd=0.036768)
+            return
+        worker = BoundedDevelopmentWorker(
+            driver.SOURCE,
+            worktree_root=driver.WORKTREES,
+            provider_call=fixture,
+            input_price_per_million=1,
+            output_price_per_million=1,
+            max_input_tokens=32768,
+            mobile_verifier=self.mobile,
+        )
+        ledger = NS(
+            deadline_monotonic=time.monotonic() + 120,
+            reserve=lambda i, v: c.reserve_provider_call(task_id, call_id=i, reserved_cost_usd=v),
+            completed=lambda i, v: c.finish_provider_call(
+                task_id, call_id=i, outcome="completed", actual_cost_usd=v
+            ),
+            uncertain=lambda i: c.finish_provider_call(task_id, call_id=i, outcome="uncertain"),
+        )
+        try:
+            evidence = worker.run(task, call_ledger=ledger)
+        except controller.VerificationRejected as exc:
+            self.rejection = exc
+            if fixture.fixture["delay_seconds"] == 3:
+                self.progress = 3
+            else:
+                self.complete_failure()
+        except TimeoutError:
+            c.recover_after_restart(task_id)
+            self.finish("reconciliation_required")
+        else:
+            runner = TrustedReviewRunner(
+                Path(evidence["worktree"]),
+                base_sha=task.source_sha,
+                allowed_paths=task.allowed_paths,
+                profile=task.profile,
+            )
+            review = runner.review(task, evidence)
+            c.record_evidence(task_id, evidence=evidence)
+            c.record_review(task_id, review=review)
+            self.finish("ready_for_release")
+
+    def complete_failure(self):
+        self.controller.record_verification_rejection(self.current, rejection=self.rejection)
+        self.finish("failed")
+
+    def finish(self, state):
+        self.state.update(state="STOPPED", generation=uid())
+        self.state.pop("task_lease")
+        result = self.controller.snapshot(self.current) if state == "ready_for_release" else None
+        self.grants.finish(self.body["request_id"], actor=0, state=state, result=result)
+        self.current = None
+
+    def sandbox(self, worker, workspace, command, deadline, *, verification=False):
+        assert verification and deadline > time.monotonic()
+        if PYTEST_BOOTSTRAP in command:
+            assert "bridge/tests/test_speech_corrections.py" in command
+            marker = command[command.index(PYTEST_BOOTSTRAP) + 1]
+            bad = (
+                "return text, ()" in (workspace / driver.SPEECH).read_text().split("def apply(")[-1]
+            )
+            return int(bad), marker + json.dumps(
+                {"executed": 4, "failed": int(bad), "collected": 4, "skipped": 0}
+            )
+        assert any(term in " ".join(command) for term in ("ruff", "bandit", "ast.parse"))
+        return 0, "simulated"
+
+    def mobile_baseline(self, command, **options):
+        assert command[-1] == "--skip-ref" and options["timeout"] > 0
+        return NS(returncode=0)
+
+    def mobile_result(self, command, **options):
+        assert command[0] == "fixture" and options["start_new_session"] is True
+        record = {
+            "returncode": 0,
+            "lint": {"app": True, "wear": True},
+            "unsigned": {"app": True, "wear": True},
+            "counts": {
+                module: {"tests": 4, "failures": 0, "errors": 0, "skipped": 0}
+                for module in ("app", "wear", "wearprotocol")
+            },
+        }
+        options["stdout"].write((command[-1] + json.dumps(record)).encode())
+        return NS(returncode=0, wait=lambda timeout: 0)
+
+    def execute(self, index):
+        self.manifest["scenario"] = staging.SCENARIOS[index]
+        proof = {
+            "source": self.manifest["harness_source"],
+            "run_id": self.manifest["run_id"],
+            "scenario": self.manifest["scenario"],
+            "status": "PASS",
+            "production_authority": False,
+            "worker": 995,
+            "key_id": self.kid,
+            "checks": {k: self.kid for k in wire.READINESS_CHECKS},
+        }
+        d = driver.Driver(proof)
+        if index in (4, 15):
+            sample = {
+                "nnp": "1",
+                "gid": ["980"] * 4,
+                "groups": [],
+                "seccomp": "2",
+                "capabilities": "0",
+                "command": "entry.py development-worker fixture",
+                "cgroup": driver.CONTROLLER,
+                "executable": str(driver.PYTHON),
+                "user_namespace": "a",
+                "net_namespace": "b",
+                "limits": "Max file size 1048576 1048576 bytes",
+            }
+            d.samples = [
+                sample,
+                {
+                    **sample,
+                    "command": "verification fixture",
+                    "user_namespace": "c",
+                    "net_namespace": "d",
+                    "limits": "Max file size 2097152 2097152 bytes\nMax open files 128 128 files",
+                },
+            ]
+        result = d.execute()
+        stream = wire.EvidenceStream(
+            run_id=proof["run_id"], source=proof["source"], scenario=d.scenario
+        )
+        for i in range(0, len(self.wire), 257):
+            stream.feed(self.wire[i : i + 257])
+        outcome = stream.result(0)
+        host.propagate_status(outcome)
+        outcome["scenario"] = d.scenario
+        return result, outcome
+
+
+@pytest.fixture
+def realm(tmp_path, monkeypatch):
+    tmp_path.chmod(0o700)
+    r = Realm(tmp_path, monkeypatch)
+    try:
+        yield r
+    finally:
+        r.controller.close()
+        r.admission.close()
+        r.operator.close()
+
+
+@pytest.mark.parametrize("index", range(21), ids=staging.SCENARIOS)
+def test_complete_driver_contract(realm, index):
+    code, outcome = realm.execute(index)
+    assert code == 0 and outcome["status"] == "PASS", outcome.get("error")
+    assert realm.stops >= 1 and realm.state["state"] == "STOPPED"
+    assert report.summary([outcome])["passed"] == 1
+    assert [wire.read_json(p) for p in sorted(driver.STATE.glob("event-*.json"))] == outcome[
+        "events"
+    ]
+
+
+def test_driver_call_sites_bind_against_actual_signatures():
+    tree = ast.parse(inspect.getsource(driver.Driver))
+    events = set()
+    for call in ast.walk(tree):
+        if not (
+            isinstance(call, ast.Call)
+            and isinstance(call.func, ast.Attribute)
+            and isinstance(call.func.value, ast.Name)
+            and call.func.value.id == "self"
+        ):
+            continue
+        name = call.func.attr
+        method = getattr(driver.Driver, name)
+        args = [None] * (1 + len(call.args))
+        kwargs = {kw.arg: None for kw in call.keywords if kw.arg}
+        inspect.signature(method).bind(*args, **kwargs)
+        if name == "event":
+            assert not {"sequence", "event", "source", "scenario", "run_id"}.intersection(kwargs)
+            events.add(ast.literal_eval(call.args[0]))
+    assert events == {
+        "assertion",
+        "offer",
+        "task_result",
+        "reporting",
+        "mobile_verification",
+        "coverage_gap",
+        "diagnostic",
+        "diagnostic_failure",
+        "final",
+    }
+
+
+@pytest.mark.parametrize("index", range(21), ids=staging.SCENARIOS)
+def test_each_scenario_blocks_on_late_diagnostic_failure(realm, index):
+    def diagnostic_failure(args, **kw):
+        result = realm.command(args, **kw)
+        if args[0] == "/usr/bin/journalctl":
+            result.returncode = 4
+            result.stderr = "journal incomplete"
+        return result
+
+    driver.subprocess.run.side_effect = diagnostic_failure
+    code, value = realm.execute(index)
+    assert (
+        code == 1
+        and value["status"] == "BLOCKED"
+        and value["exit_status"] == 1
+        and value["vm_exit_status"] == 0
+    )
+    assert "journal_diagnostic_exit:4" in value["error"] and "Traceback" not in value["error"]
+    assert value["events"][-2]["stderr"] == "journal incomplete"
+    summary = report.summary([value])
+    assert summary["passed"] == 0 and all(
+        v["status"] == "NOT_RUN" for v in summary["scenarios"][index + 1 :]
+    )
+    assert realm.state["state"] == "STOPPED"
+
+
+def fail(*args, **kwargs):
+    raise RuntimeError("injected_failure")
+
+
+@pytest.mark.parametrize(
+    "fault",
+    [
+        "check",
+        "stop",
+        "monitor",
+        "journal",
+        "timeout",
+        "startup",
+        "guardian",
+        "monitor_join",
+        "task_records",
+        "keyboard",
+    ],
+)
+def test_unexpected_failure_is_preserved(realm, monkeypatch, fault):
+    def timeout(*a, **kw):
+        raise subprocess.TimeoutExpired("diagnostic", 15)
+
+    if fault == "check":
+        monkeypatch.setattr(driver, "only_loopback", lambda: False)
+    elif fault == "stop":
+        monkeypatch.setattr(driver, "ipc", fail)
+    elif fault == "monitor":
+        monkeypatch.setattr(
+            driver.Driver, "monitor", lambda d: setattr(d, "monitor_error", "injected_failure")
+        )
+    elif fault == "journal":
+        driver.subprocess.run.side_effect = fail
+    elif fault == "timeout":
+        driver.subprocess.run.side_effect = timeout
+    elif fault in ("startup", "monitor_join"):
+        monkeypatch.setattr(
+            driver.threading.Thread, "start" if fault == "startup" else "join", fail
+        )
+    elif fault == "guardian":
+        realm.state["trusted"] = False
+    elif fault == "task_records":
+        monkeypatch.setattr(driver, "tasks", fail)
+    elif fault == "keyboard":
+
+        def interrupt():
+            raise KeyboardInterrupt()
+
+        monkeypatch.setattr(driver, "check_boot_files", interrupt)
+    code, value = realm.execute(0)
+    assert code == 1 and value["status"] == "BLOCKED"
+    assert value["events"][-1]["status"] == "BLOCKED" and value["error"]
+    assert realm.stops == int(fault != "stop")
+    if fault in ("timeout", "journal"):
+        assert [v["name"] for v in value["events"] if v["event"] == "diagnostic_failure"] == [
+            "units",
+            "journal",
+        ]
+
+
+def test_diagnostics_do_not_mask_original_assertion_or_cleanup_failure(realm, monkeypatch):
+    monkeypatch.setattr(driver, "only_loopback", lambda: False)
+    monkeypatch.setattr(driver, "ipc", fail)
+    driver.subprocess.run.side_effect = fail
+    _, value = realm.execute(0)
+    assert all(
+        key in value["error"] for key in ("no_network_device", "cleanup:", "units:", "journal:")
+    )
+    assert "TypeError" not in value["error"] and value["status"] == "BLOCKED"
+
+
+@pytest.mark.parametrize("kind", ["assertion", "diagnostic", "final"])
+def test_serial_write_is_never_retried(realm, monkeypatch, kind):
+    sent = []
+
+    def transmit(value):
+        sent.append(value["event"])
+        if sent[-1] == kind:
+            raise OSError("partial write")
+        realm.wire.extend(wire.frame(value))
+
+    monkeypatch.setattr(driver, "write_serial_frame", transmit)
+    code, value = realm.execute(0)
+    assert code == 1 and value["status"] == "BLOCKED" and realm.stops == 1
+    assert sent.count(kind) == 1 and sent[-1] == kind
+    local = wire.read_json(driver.STATE / "driver-failure.json")
+    assert local["sequence"] == len(sent) - 1 and "partial write" in str(local["errors"])
+
+
+@pytest.mark.parametrize(
+    "fault", ["stale", "symlink", "duplicate", "wrongtree", "permissions", "hardlink", "owner"]
+)
+def test_worker_diagnostic_not_selected_by_guessing(realm, monkeypatch, fault):
+    tree = driver.WORKTREES / ("task-" + uuid.uuid4().hex)
+    tree.mkdir()
+    path = tree.with_suffix(".candidate-checks.json." + uuid.uuid4().hex)
+    wire.save_new(path, {"passed": True})
+    assert driver.diagnostic("candidate", tree) == (tree, {"passed": True})
+    other = tree.parent / "other"
+    if fault == "stale":
+        path.rename(tree.with_suffix(".candidate-checks.json"))
+    elif fault == "symlink":
+        path.rename(other)
+        path.symlink_to(other)
+    elif fault == "duplicate":
+        wire.save_new(tree.with_suffix(".candidate-checks.json." + uuid.uuid4().hex), {})
+    elif fault == "wrongtree":
+        tree = other
+    elif fault == "permissions":
+        path.chmod(0o666)
+    elif fault == "hardlink":
+        os.link(path, other)
+    elif fault == "owner":
+        monkeypatch.setattr(driver, "WORKER_UID", os.getuid() + 1)
+    with pytest.raises(RuntimeError, match="diagnostic_"):
+        driver.diagnostic("candidate", tree)
+
+
+@pytest.mark.parametrize("reply", ["malformed", "duplicate", "exit", "timeout"])
+def test_owner_process_failure(realm, reply):
+    def command(args, **opts):
+        assert (
+            opts["timeout"] == 15
+            and opts["user"] == opts["group"] == 1000
+            and opts["extra_groups"] == []
+        )
+        assert opts["input"] == b"{}" and args[-2:] == ["owner", "guardian"]
+        if reply == "timeout":
+            raise subprocess.TimeoutExpired(args, 15)
+        return NS(
+            returncode=int(reply == "exit"),
+            stdout=b"bad" if reply == "malformed" else b'{"ok":true,"ok":false}',
+            stderr=b"fixture",
+        )
+
+    driver.subprocess.run.side_effect = command
+    with pytest.raises((ValueError, RuntimeError, subprocess.TimeoutExpired)):
+        real_owner("guardian", {})
+
+
+@pytest.mark.parametrize("state", ["active", "failed", "missing", "wrong-signal"])
+def test_controller_does_not_reset_or_start_uncertain_unit(realm, monkeypatch, state):
+    seen = []
+
+    def systemctl(*args):
+        seen.append(args[0])
+        return NS(
+            stdout=f"LoadState={'not-found' if state == 'missing' else 'loaded'}\nMainPID=0\nActiveState={'active' if state == 'active' else 'failed'}\nResult=signal\nExecMainStatus=15"
+        )
+
+    monkeypatch.setattr(driver, "systemctl", systemctl)
+    with pytest.raises(RuntimeError):
+        driver.restart_controller(killed=state == "wrong-signal")
+    assert set(seen) == {"show"} and realm.now < 31
+
+
+def test_research_subcommand_in_disposable_repository(realm, monkeypatch, capsys):
+    monkeypatch.setattr(driver.sys, "path", list(driver.sys.path))
+    monkeypatch.setattr(driver.sys, "argv", ["test", "research"])
+    assert driver.main() == 0
+    result = json.loads(capsys.readouterr().out)
+    assert result["model_calls"] == 0 and result["total"] > 0
+    monkeypatch.setattr(driver.sys, "argv", ["test", "run"])
+    with pytest.raises(RuntimeError, match="invalid_driver_operation"):
+        driver.main()
+
+
+@pytest.mark.parametrize("fault", ["none", "exit", "missing", "duplicate", "unchanged"])
+def test_oracle_subprocess_contract(realm, monkeypatch, fault):
+    from tools import supervised_development_staging_guest as guest
+
+    monkeypatch.setattr(guest, "guest_gate", driver.guest_gate)
+    monkeypatch.setattr(oracle, "ORACLE_ROOT", driver.STATE / "oracle")
+    monkeypatch.setattr(oracle, "ORIGINAL", driver.SOURCE / driver.SPEECH)
+    seen = []
+
+    def observe(args, **opts):
+        assert (
+            opts["user"] == opts["group"] == 1000
+            and opts["extra_groups"] == []
+            and opts["timeout"] == 30
+        )
+        kind = Path(args[-1]).name
+        seen.append(kind)
+        assert (Path(args[-1]) / driver.SPEECH).is_file()
+        sample = dict.fromkeys(("whole_word", "multiword", "quoted", "hyphen"), "text")
+        if kind == "candidate" and fault != "unchanged":
+            sample["quoted"] = "changed"
+        if fault == "missing":
+            del sample["quoted"]
+        return NS(
+            returncode=int(fault == "exit"),
+            stdout=json.dumps(sample) if fault != "duplicate" else '{"x":1,"x":1}',
+            stderr="stderr",
+        )
+
+    monkeypatch.setattr(oracle, "subprocess", NS(run=observe))
+    evidence = driver.STATE / "probe"
+    if fault in ("none", "unchanged"):
+        outcome = real_oracle(driver.INPUT / "retained-code.json", evidence)
+        assert seen == ["original", "candidate"] and outcome["regressions_detected"] == (
+            fault == "none"
+        )
+    else:
+        with pytest.raises((RuntimeError, ValueError)):
+            real_oracle(driver.INPUT / "retained-code.json", evidence)
+        assert seen == ["original"]
+    assert wire.read_json(evidence / "original.json")["stderr"] == "stderr"
+
+
+@pytest.mark.parametrize(
+    "fault",
+    [
+        "simulated",
+        "missing",
+        "diagnostics",
+        "failure",
+        "unknown",
+        "wrong_source",
+        "bad_time",
+        "negative_count",
+    ],
+)
+def test_host_rejects_incomplete_or_corrupt_evidence(realm, fault):
+    _, result = realm.execute(0)
+    events = result["events"]
+    proof = events[0]["evidence"]
+    if fault == "simulated":
+        proof["simulated"] = True
+    elif fault == "missing":
+        proof["checks"].pop("peer_identity")
+    elif fault == "diagnostics":
+        events[-2]["name"] = "units"
+    elif fault == "failure":
+        events[-2]["returncode"] = 1
+    elif fault == "unknown":
+        events[-3]["event"] = "ignore"
+    elif fault == "wrong_source":
+        proof["source"] = "0" * 40
+    elif fault == "bad_time":
+        events[-1]["elapsed_seconds"] = -1
+    elif fault == "negative_count":
+        events[-1]["assertion_count"] = -1
+    stream = wire.EvidenceStream(
+        run_id=realm.manifest["run_id"],
+        source=realm.manifest["harness_source"],
+        scenario=staging.SCENARIOS[0],
+    )
+    stream.feed(b"".join(wire.frame(v) for v in events))
+    assert stream.result(0)["status"] == "BLOCKED"
+
+
+@pytest.mark.parametrize("fault", ["none", "task", "run", "source", "trust"])
+def test_guest_worker_transport_binds_exact_task(realm, monkeypatch, fault):
+    from tools import supervised_development_staging_guest as guest
+
+    d = driver.Driver({})
+    task = d.offer()["request"]["task_id"]
+    path = driver.FIXTURES / (task + ".json")
+    original = wire.read_json(path)
+    seen = []
+
+    def trusted(name):
+        assert name == Path("/etc/jarvis-staging/fixtures") / path.name
+        seen.append(name)
+        if fault == "trust":
+            raise RuntimeError("trust")
+
+    def read(name, limit):
+        assert len(seen) == 2 and name == seen[0]
+        value = wire.read_json(path, limit)
+        if fault != "none":
+            value[{"task": "task_id", "run": "run_id", "source": "source"}[fault]] = uid()
+        return value
+
+    monkeypatch.setattr(guest, "guest_gate", driver.guest_gate)
+    monkeypatch.setattr(guest, "CANONICAL_SOURCE", driver.CANONICAL_SOURCE)
+    monkeypatch.setattr(guest, "read_json", read)
+    monkeypatch.setattr(autonomy_guardian, "trusted", trusted)
+    monkeypatch.setattr(autonomy_guardian, "trusted_parents", trusted)
+    if fault != "none":
+        with pytest.raises(RuntimeError, match="trust|fixture_task_binding"):
+            guest.install_transport(task)
+        return
+    from tools.supervised_development_grant_runtime import task_from_grant
+
+    request = d.offers[0]["request"]
+    proposal = realm.grants.get_proposal(request["improvement_id"], request["revision"])
+    worker_task = task_from_grant(driver.sign(request), proposal["goal"])
+    guest.install_transport(task)
+    worker = BoundedDevelopmentWorker(driver.SOURCE, worktree_root=driver.WORKTREES)
+    prompt = worker._prompt(
+        worker_task, {driver.SPEECH: (driver.SOURCE / driver.SPEECH).read_text()}
+    )
+    fixture = original["fixture"]
+    assert worker.provider_call(prompt, fixture["model"], 120) == (
+        fixture["response"],
+        fixture["usage"],
+    )
+    with pytest.raises(RuntimeError, match="already_called"):
+        worker.provider_call(prompt, fixture["model"], 120)
+
+
+@pytest.mark.parametrize("fault", ["identity", "truncated", "duplicate", "clean"])
+def test_operator_wire_identity_and_protocol(monkeypatch, fault):
+    import socket
+    import struct
+    import contextlib
+
+    sent = []
+    payload = b'{"ok":true}' if fault != "duplicate" else b'{"ok":true,"ok":true}'
+    data = bytearray(
+        struct.pack("!I", len(payload)) + (payload[:2] if fault == "truncated" else payload)
+    )
+
+    def consume(limit):
+        part = bytes(data[:limit])
+        del data[:limit]
+        return part
+
+    endpoint = NS(
+        settimeout=lambda t: None,
+        connect=lambda path: None,
+        getsockopt=lambda *a: struct.pack("3i", 2 if fault == "identity" else 1, 0, 0),
+        sendall=sent.append,
+        recv=consume,
+    )
+    monkeypatch.setattr(
+        driver,
+        "socket",
+        NS(
+            AF_UNIX=socket.AF_UNIX,
+            SOCK_STREAM=socket.SOCK_STREAM,
+            SOL_SOCKET=socket.SOL_SOCKET,
+            SO_PEERCRED=socket.SO_PEERCRED,
+            socket=lambda *a: contextlib.nullcontext(endpoint),
+        ),
+    )
+    if fault == "clean":
+        assert driver.ipc({}) == {"ok": True}
+        assert sent == [struct.pack("!I", 2) + b"{}"]
+    else:
+        with pytest.raises((Denied, ValueError, RuntimeError)):
+            driver.ipc({})
+        assert len(sent) == int(fault != "identity")
+
+
+@pytest.mark.parametrize(
+    "fault", ["stale", "delayed", "early_terminal", "untrusted_stop", "bad_ack", "binding"]
+)
+def test_driver_state_guards(realm, monkeypatch, fault):
+    d = driver.Driver({})
+    offer = d.offer()
+    if fault == "binding":
+        with pytest.raises(RuntimeError, match="event_binding_override"):
+            d.event("assertion", sequence=55)
+    elif fault == "bad_ack":
+        monkeypatch.setattr(driver, "ipc", lambda body: {"ok": True, "result": {"state": "ACTIVE"}})
+        with pytest.raises(RuntimeError, match="emergency_stop_failed"):
+            d.stop()
+    elif fault == "untrusted_stop":
+        realm.state["trusted"] = False
+        with pytest.raises(RuntimeError, match="stop_terminated_all_worker_processes"):
+            d.stop()
+    else:
+        task = offer["request"]["task_id"]
+        monkeypatch.setattr(
+            d,
+            "status",
+            lambda: {
+                "work": [
+                    {
+                        "state": "queued" if fault == "delayed" else "failed",
+                        "task_id": uid() if fault == "stale" else task,
+                    }
+                ]
+            },
+        )
+        with pytest.raises(
+            RuntimeError,
+            match="task_ended_before_observed_call"
+            if fault == "early_terminal"
+            else "real_task_deadline_exceeded",
+        ):
+            d.wait(offer, call=fault == "early_terminal")
+        assert realm.now <= 140

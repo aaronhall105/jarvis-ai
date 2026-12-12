@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 import os
+import re
 from pathlib import Path, PurePosixPath
 import stat
 import tarfile
@@ -74,7 +76,7 @@ def relative(name: str) -> PurePosixPath:
 
 def inventory(root: Path) -> dict:
     """Files and internal symlinks only; never follow a directory link."""
-    items = {}
+    items: dict[str, dict[str, Any]] = {}
     for p in sorted(root.rglob("*")):
         name = p.relative_to(root).as_posix()
         m = p.lstat()
@@ -221,7 +223,7 @@ class EvidenceStream:
         self.expected = {"run_id": run_id, "scenario": scenario, "source": source}
         self.total = 0
         self.buffer = bytearray()
-        self.events = []
+        self.events: list[dict] = []
 
     def feed(self, raw: bytes):
         self.total += len(raw)
@@ -244,9 +246,12 @@ class EvidenceStream:
             ):
                 raise ValueError("evidence_frame_integrity")
             value = json.loads(body, object_pairs_hook=unique)
-            if any(value.get(k) != v for k, v in self.expected.items()) or value.get(
-                "sequence"
-            ) != len(self.events):
+            if (
+                not isinstance(value, dict)
+                or type(value.get("sequence")) is not int
+                or any(value.get(k) != v for k, v in self.expected.items())
+                or value["sequence"] != len(self.events)
+            ):
                 raise ValueError("evidence_binding_or_sequence")
             if any(e.get("event") == "final" for e in self.events):
                 raise ValueError("evidence_after_final")
@@ -259,8 +264,10 @@ class EvidenceStream:
 
         final = self.events[-1] if self.events else {}
         passed = (
-            exit_status == 0
+            type(exit_status) is int
+            and exit_status == 0
             and not self.buffer
+            and valid_scenario_events(self.events, self.expected)
             and final.get("event") == "final"
             and final.get("status") == "PASS"
             and final.get("guardian_stopped") is True
@@ -288,3 +295,100 @@ class EvidenceStream:
             "incomplete_tail_bytes": len(self.buffer),
             "evidence_class": "isolated replica",
         }
+
+
+READINESS_CHECKS = (
+    "isolation",
+    "accounts",
+    "directories",
+    "installed_environment",
+    "policy_and_owner",
+    "initial_stop",
+    "systemd",
+    "peer_identity",
+)
+
+
+def valid_readiness(proof, expected):
+    return (
+        isinstance(proof, dict)
+        and proof.get("production_authority") is False
+        and proof.get("status") == "PASS"
+        and "simulated" not in proof
+        and proof.get("worker") == 995
+        and isinstance(proof.get("key_id"), str)
+        and bool(re.fullmatch("[0-9a-f]{64}", proof["key_id"]))
+        and isinstance(proof.get("checks"), dict)
+        and set(proof["checks"]) == set(READINESS_CHECKS)
+        and proof["checks"]["policy_and_owner"] == proof["key_id"]
+        and all(proof["checks"].values())
+        and all(proof.get(k) == v for k, v in expected.items())
+    )
+
+
+def valid_scenario_events(events, expected):
+    """Only a complete ordered scenario stream may establish a pass."""
+    if not events:
+        return False
+    final = events[-1]
+    if (
+        final.get("event") != "final"
+        or final.get("error") is not None
+        or type(final.get("assertion_count")) is not int
+        or not isinstance(final.get("assertions"), list)
+        or not all(isinstance(n, str) and n for n in final["assertions"])
+        or not isinstance(final.get("task_records"), list)
+        or not isinstance(final.get("simulated_calls"), list)
+        or type(final.get("elapsed_seconds")) not in (int, float)
+        or not 0 <= final["elapsed_seconds"] <= 2400
+        or not math.isfinite(final["elapsed_seconds"])
+    ):
+        return False
+    first = events[0]
+    proof = first.get("evidence")
+    if (
+        first.get("event") != "assertion"
+        or first.get("name") != "runtime_infrastructure_verified"
+        or not valid_readiness(proof, expected)
+    ):
+        return False
+    diagnostics = []
+    for e in events[:-1]:
+        kind = e.get("event")
+        if kind == "diagnostic":
+            if (
+                type(e.get("returncode")) is not int
+                or e["returncode"] != 0
+                or not all(isinstance(e.get(key), str) for key in ("stdout", "stderr"))
+            ):
+                return False
+            diagnostics.append(e.get("name"))
+        elif diagnostics:
+            return False
+        elif kind == "assertion":
+            if not isinstance(e.get("name"), str) or e.get("passed") is not True:
+                return False
+        elif kind == "offer":
+            if not all(isinstance(e.get(k), str) and e[k] for k in ("id", "task_id", "profile")):
+                return False
+        elif kind == "task_result":
+            if not isinstance(e.get("work"), dict) or not isinstance(e["work"].get("state"), str):
+                return False
+        elif kind == "mobile_verification":
+            if not isinstance(e.get("evidence"), dict) or e.get("profile") not in (
+                "android-presentation-v1",
+                "watch-presentation-v1",
+            ):
+                return False
+        elif kind == "coverage_gap":
+            if (
+                not isinstance(e.get("independent_oracle"), dict)
+                or e["independent_oracle"].get("regressions_detected") is not True
+            ):
+                return False
+        elif kind == "reporting":
+            if e.get("external_spend_microusd") != 0 or e.get("simulated_spend_microusd") != 140:
+                return False
+        else:
+            return False
+    return diagnostics == ["units", "journal"]

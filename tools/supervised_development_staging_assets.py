@@ -106,7 +106,7 @@ def archive_indexes():
 
 
 def packages(directories):
-    wanted = {}
+    wanted: dict[tuple[str, ...], list[Path]] = {}
     for directory in directories:
         for path in sorted(directory.glob("*.deb")):
             out = subprocess.check_output(

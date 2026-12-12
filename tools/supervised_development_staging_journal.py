@@ -87,8 +87,8 @@ class Journal:
 
     def verify(self):
         previous = "0" * 64
-        values = []
-        states = {}
+        values: list[dict] = []
+        states: dict[str, dict] = {}
         for index, (seq, raw, digest) in enumerate(
             self.db.execute("SELECT seq,payload,digest FROM events ORDER BY seq"), 1
         ):

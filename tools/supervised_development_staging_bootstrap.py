@@ -93,7 +93,7 @@ def output(args, *, binary=False):
 def command_evidence(directory):
     if directory is None:
         return {}
-    records = {"directory": str(directory)}
+    records: dict = {"directory": str(directory)}
     for name in ("stdout", "stderr"):
         path = directory / name
         if path.is_file():
@@ -317,8 +317,8 @@ def changes(before, pins):
 
 
 def verify_plan(text, expected):
-    seen = {}
-    configured = {}
+    seen: dict[str, str] = {}
+    configured: dict[str, str] = {}
     for line in text.splitlines():
         if line.startswith(("Remv ", "Purg ")):
             raise RuntimeError("unexpected_guest_package_removal")
@@ -665,8 +665,8 @@ def qualify():
     proof = provision()
     from tools.supervised_development_staging_scenarios import Driver
 
-    code = Driver(proof).execute()
     checked(["/usr/bin/systemctl", "disable", UNIT])
+    code = Driver(proof).execute()
     checked(["/usr/bin/systemctl", "poweroff"])
     return code
 

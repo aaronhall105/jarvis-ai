@@ -61,7 +61,9 @@ def guest_gate(*, root=False, owner=False):
         "not_staging_manifest",
     )
     require(str(uuid.UUID(value["run_id"])) == value["run_id"], "invalid_run_id")
-    observed = subprocess.check_output(["/usr/bin/systemd-detect-virt", "--vm"], text=True).strip()
+    observed = subprocess.check_output(
+        ["/usr/bin/systemd-detect-virt", "--vm"], text=True, timeout=5
+    ).strip()
     require(observed in ("kvm", "qemu"), "independent_vm_required")
     require(
         Path("/sys/class/dmi/id/sys_vendor").read_text().strip() == "QEMU", "unexpected_vm_vendor"
@@ -114,7 +116,7 @@ def install_transport(task_id: str):
 
     # This wrapper is installed ONLY in the independent guest, with its own
     # explicit payload fingerprint. No authorization/readiness/reviewer override.
-    BoundedDevelopmentWorker._openai_call = offline
+    setattr(BoundedDevelopmentWorker, "_openai_call", offline)
 
 
 ENTRY = """import sys
@@ -244,7 +246,7 @@ def provision():
     }
     for path, original in status_files.items():
         write_new(path, original.read_bytes())
-    for p, mode in [
+    for directory, mode in [
         ("/var/lib/jarvis-autonomy", 0o755),
         ("/var/lib/jarvis-autonomy/work", 0o700),
         ("/var/lib/jarvis-autonomy-guardian", 0o755),
@@ -256,15 +258,15 @@ def provision():
         ("/var/lib/jarvis-autonomy-broker/work", 0o770),
         ("/var/lib/jarvis-autonomy-broker/worktrees", 0o770),
     ]:
-        path = Path(p)
+        path = Path(directory)
         path.mkdir(parents=True, exist_ok=True)
         path.chmod(mode)
-    for p in [
+    for directory in [
         "/var/lib/jarvis-autonomy/work",
         "/var/lib/jarvis-autonomy-broker/work",
         "/var/lib/jarvis-autonomy-broker/worktrees",
     ]:
-        os.chown(p, 995, 980)
+        os.chown(directory, 995, 980)
     from cryptography.hazmat.primitives.asymmetric import ec
     from cryptography.hazmat.primitives import serialization
 

@@ -529,9 +529,32 @@ def test_complete_campaign_orchestration_and_resume_with_synthetic_transport(
             ]
             for name in names:
                 emit({"event": "assertion", "name": name, "passed": True})
+            events[0]["evidence"] = {
+                "run_id": run,
+                "scenario": scenario,
+                "source": "fixture",
+                "status": "PASS",
+                "production_authority": False,
+                "worker": 995,
+                "key_id": "b" * 64,
+                "checks": {k: "b" * 64 for k in io.READINESS_CHECKS},
+            }
+            for name in ("units", "journal"):
+                emit(
+                    {
+                        "event": "diagnostic",
+                        "name": name,
+                        "returncode": 0,
+                        "stdout": "",
+                        "stderr": "",
+                    }
+                )
             emit(
                 {
                     "event": "final",
+                    "elapsed_seconds": 1,
+                    "task_records": [],
+                    "simulated_calls": [],
                     "status": "PASS",
                     "guardian_stopped": True,
                     "real_spend_microusd": 0,

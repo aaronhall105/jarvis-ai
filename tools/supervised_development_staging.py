@@ -135,8 +135,33 @@ REQUIRED_ASSERTIONS = dict(
 )
 
 REQUIRED_ASSERTIONS = {
-    scenario: ("runtime_infrastructure_verified", *checks)
-    for scenario, checks in REQUIRED_ASSERTIONS.items()
+    scenario: tuple(
+        dict.fromkeys(
+            (
+                "runtime_infrastructure_verified",
+                *REQUIRED_ASSERTIONS[SCENARIOS[0]],
+                *checks,
+                "stop_terminated_all_worker_processes",
+                *(
+                    (
+                        "task_lease_and_result_bound",
+                        "one_offline_call",
+                        "durable_task_deadline_preserved",
+                        "guardian_stopped_after_task",
+                    )
+                    if index in (3, 4, 5, 6, 15, 16, 19, 20)
+                    else ()
+                ),
+                *(
+                    ("candidate_pipeline_terminal", "rejection_baseline_passed")
+                    if index in (7, 8)
+                    else ()
+                ),
+                *(("inflight_before_interruption",) if index in (10, 11, 12) else ()),
+            )
+        )
+    )
+    for index, (scenario, checks) in enumerate(REQUIRED_ASSERTIONS.items())
 }
 
 

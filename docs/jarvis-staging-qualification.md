@@ -558,3 +558,90 @@ base, the single blocked scenario, both launch descriptors, the read-only
 checkpoint chain and the terminal stop. The failed guest is never rebooted.
 Private disks are fingerprinted during protected preflight. Public evidence
 and non-privileged tests alone cannot certify private state or a new VM run.
+
+## Runtime audit after the blocked driver launch
+
+The retained first scenario for dcac2ddc-36bb-4b70-a53c-b1597413dd6c
+reported a duplicate keyword in the event recorder. An assertion, a diagnostic
+and its exception handler all passed a payload field named `name` to a
+method whose positional argument already used that name. The final exception
+obscured earlier failures. The previous guest passed preparation and reached
+driver dispatch. No scenario or successful emergency stop can be inferred
+from that traceback. Keep both launch witnesses and the blocked result.
+
+The event kind is positional only. Each frame binds the run, scenario, source
+and sequence. Success requires the eight readiness checks, a bound staging
+owner fingerprint, successful assertions, both ordered diagnostics, consistent
+counts, a final trusted STOP and zero external spend. Failure handling attempts
+STOP independently of collection. It retains the primary failure, cleanup and
+diagnostic errors. After a partial write it never resumes that stream. The
+guest retains exclusive local failure evidence if the filesystem permits it.
+The host treats missing or inconsistent evidence as blocking even on VM exit 0.
+
+The driver consumes UUID-suffixed diagnostic files from the worker, checks the
+worktree and file identity, and distinguishes failed tests from missing test
+execution. Task results are checked against signed grant, lease, cost and
+review records. The final audit uses the existing read-only chain verifier
+while the broker owns the writer locks. Bounded admission does not create a
+legacy grant. The isolated research child creates a fresh Governor journal,
+takes one real scheduled slice and verifies its source. It never points to a
+production journal. An explicit restart waits for controller quiescence. Only
+the deliberate kill scenario can clear an observed signal-9 failure.
+
+### Repeatable unprivileged checks
+
+Run the staging pytest modules, including the driver contract and the synthetic
+campaign recovery matrix. Also run Ruff and
+`mypy --explicit-package-bases --check-untyped-defs --follow-imports=silent --ignore-missing-imports --no-incremental tools/supervised_development_staging*.py`.
+The contract statically binds every direct driver method call, dispatches all
+21 scenarios and injects diagnostic failure in each. It exercises temporary
+Git trees, fresh test keys, signed grants, SQLite, test target selection, edit
+application, verifier output parsing, receipt review, serial framing and
+host reporting. Service, privilege, IPC, kernel, verification command and
+clock substitutes cannot establish VM execution, semantic correctness,
+actual timings or the absence of production effects. Never import test
+outputs into a campaign journal.
+
+## Proposed bounded guest diagnostics (not enabled)
+
+This is a design for a separately reviewed mode. The present launcher has
+no diagnostic execution authority. No authentication is requested now.
+
+* Bind one approval and one local authentication to a single-use campaign
+  identifier, exact source, input hashes, launcher, ordered probe inventory,
+  resource ceilings and evidence schema. Expire the grant 60 minutes after
+  authentication. Allow at most one fresh base preparation with one guest
+  reboot and four sequential, disposable guest overlays, each used once.
+  Never reboot or update the host. Stop on the earlier of a per-probe limit
+  or the campaign deadline.
+* Limit the base to 15 minutes. Use a 5-minute overlay for installed imports,
+  paths, UID/GID, permissions, AppArmor, namespaces, sockets and service
+  properties. Use a 10-minute overlay for test-key signatures, broker framing,
+  STOP and revocation. Use a 10-minute overlay for offline Python checks,
+  diagnostic transport, rejection and protected result reading. Use a
+  20-minute overlay for the sealed mobile toolchain, unsigned builds and
+  evidence handling. Reserve no extra execution time for tasks. Keep the
+  120/300/420-second ceilings and all existing resource and file limits.
+* Use 8 GiB guest memory, four vCPUs, 10 GiB host ceiling and worker limits
+  of 4 GiB, zero swap, four CPU equivalents and 512 tasks. Preserve 128 Python
+  verifier descriptors, 1 MiB development and patch limits, and the 2 MiB
+  Python verification allowance. Preserve the sealed mobile profile. Use a
+  fresh guest-only identity per overlay, one deterministic substitute call
+  per test task and the existing simulated reservation caps. No provider
+  connections or real spending, network adapter, shared host directory,
+  production key, credential, journal, approval or publication authority.
+* Enumerate expected negative tests in advance. Collect independent passive
+  observations in one bounded snapshot. No interactive privileged shell,
+  runtime edits or arbitrary new probes. Record intent before each effect
+  and record stdout, stderr, traceback, timing, process identity, systemd
+  results, journal hashes, final STOP and cleanup proof. Retain raw evidence
+  alongside a readable report. Stop on the first unexpected result, missing
+  evidence, security failure, timeout or uncertain effect. Mark later probes
+  NOT_RUN. Never repeat a probe, recover an uncertain launch by re-executing
+  it or continue with different code under the same approval.
+* Isolate this evidence from normal qualification. Diagnostic success cannot
+  credit any of the 21 scenarios. Any corrected package needs new review and
+  explicit approval for formal qualification. Real private disk and journal
+  integrity, KVM, guest service reconstruction, kernel enforcement, live
+  peer identity, process termination and actual verification deadlines remain
+  protected checks.

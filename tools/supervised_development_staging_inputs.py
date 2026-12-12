@@ -45,6 +45,8 @@ def python_closure(packages, source, evidence):
         with subprocess.Popen(
             ["dpkg-deb", "--fsys-tarfile", str(package)], stdout=subprocess.PIPE
         ) as child:
+            if child.stdout is None:
+                raise ValueError("guest_archive_pipe")
             with tarfile.open(fileobj=child.stdout, mode="r|") as archive:
                 for item in archive:
                     name = item.name.removeprefix("./")
@@ -66,9 +68,14 @@ def python_closure(packages, source, evidence):
                     if item.issym():
                         links[name] = item.linkname
                     elif item.isfile():
-                        files[name] = hashlib.file_digest(
-                            archive.extractfile(item), "sha256"
-                        ).hexdigest()
+                        stream = archive.extractfile(item)
+                        if stream is None:
+                            raise ValueError("guest_python_missing_member:" + name)
+                        with stream:
+                            digest = hashlib.sha256()
+                            while chunk := stream.read(65536):
+                                digest.update(chunk)
+                        files[name] = digest.hexdigest()
                     else:
                         raise ValueError("guest_python_package_type:" + name)
             while child.stdout.read(65536):

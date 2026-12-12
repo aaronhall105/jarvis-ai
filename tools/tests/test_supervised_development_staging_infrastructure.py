@@ -41,10 +41,25 @@ def successful():
         event(i, event="assertion", name=REQUIRED_ASSERTIONS[SCENARIOS[0]][i], passed=True)
         for i in range(count)
     ]
+    values[0]["evidence"] = {
+        **stream().expected,
+        "production_authority": False,
+        "status": "PASS",
+        "worker": 995,
+        "key_id": "b" * 64,
+        "checks": {k: "b" * 64 for k in artifacts.READINESS_CHECKS},
+    }
+    for name in ("units", "journal"):
+        values.append(
+            event(len(values), event="diagnostic", name=name, returncode=0, stdout="", stderr="")
+        )
     values.append(
         event(
-            count,
+            len(values),
             event="final",
+            task_records=[],
+            simulated_calls=[],
+            elapsed_seconds=1,
             status="PASS",
             guardian_stopped=True,
             real_spend_microusd=0,
