@@ -6,12 +6,19 @@ before a new approved source-bound run. Insufficient evidence blocks continuatio
 """
 
 import os
+import hashlib
 import stat
 import json
 import re
 from pathlib import Path
 
-from tools.supervised_development_staging_io import inventory, read_json, save_new, sha_file
+from tools.supervised_development_staging_io import (
+    encoded,
+    inventory,
+    read_json,
+    save_new,
+    sha_file,
+)
 
 PREDECESSOR = {
     "transaction": "75913a7c-77a3-427f-a56c-8975de2c9e63",
@@ -198,7 +205,20 @@ RETAINED = {
 }
 
 
-def verify_stopped_history(journal, prior):
+# The offline seed failed before APT. Both authenticated reports identify
+# the same stopped launch. No new campaign may adopt that base.
+OFFLINE_FAILURE = {
+    "transaction": "14394c4f-651d-4179-a7b7-49d0fa67bfe6",
+    "source": "f2467be2f5f26d38ce369f6eb13e1bd7f28a5c57",
+    "manifest": "06c2c70edf2592dc510553524677ebb17ceb02a349e7ecc984750ba50e507eb9",
+    "attempts_sha256": "cd7d2d028282d25fa70bbc081c196042ae2368b19c170b24d002bbb39b75c59e",
+    "base": "df2b522f0cbf7ed8402a09ee9db5cb7dcbd4df79b1271f7e17ce7a7f88de3438",
+    "serial": "7a811f0074f66e09b95bc1cace54425307c001b7240225f6a6e91f384a5a0eb7",
+    "launch": "20bf6267276e50044ff7d3d0ef69322fa3a5ecea1f76ee1131338bd99031075c",
+}
+
+
+def verify_stopped_history(journal, prior, *, campaign=RETAINED, preservation=None):
     from tools.supervised_development_staging import SCENARIOS
 
     events, states = journal.verify()
@@ -214,14 +234,16 @@ def verify_stopped_history(journal, prior):
         and stop["result"] == {"quiescent": True},
         "retained_stop_not_proven",
     )
-    require(
-        states["base"]["result"] == {"report_sha256": RETAINED["base"]}
-        and states["legacy_preservation"]["result"]
-        == {
+    if preservation is None:
+        require(campaign == RETAINED, "missing_prior_preservation")
+        preservation = {
             "required": True,
             "receipt_sha256": RETAINED["receipt"],
             "observation_sha256": RETAINED["observation"],
-        },
+        }
+    require(
+        states["base"]["result"] == {"report_sha256": campaign["base"]}
+        and states["legacy_preservation"]["result"] == preservation,
         "retained_receipt_changed",
     )
     launches = [e for e in events if e["event"] == "LAUNCH_INTENT"]
@@ -235,7 +257,7 @@ def verify_stopped_history(journal, prior):
     )
 
 
-def retained_checkpoint(host, value):
+def original_checkpoint(host, value):
     from tools.supervised_development_staging_campaign import identity
     from tools.supervised_development_staging_journal import Journal
 
@@ -305,4 +327,93 @@ def retained_checkpoint(host, value):
         "retained_campaign": RETAINED,
         "journal_sha256": sha_file(db),
         "overlay_sha256": overlay_sha256,
+    }
+
+
+def verify_offline_failure(prior):
+    """Verify the two attempt reports and the single failed launch they describe."""
+    attempts = prior / "attempts"
+    trusted(attempts)
+    require(
+        hashlib.sha256(encoded(inventory(attempts))).hexdigest()
+        == OFFLINE_FAILURE["attempts_sha256"],
+        "offline_attempts_changed",
+    )
+    for name, key in (
+        ("base/report.json", "base"),
+        ("base/serial.raw", "serial"),
+        ("launch-base.json", "launch"),
+    ):
+        trusted(prior / name)
+        require(sha_file(prior / name) == OFFLINE_FAILURE[key], "offline_evidence_changed:" + key)
+    base = read_json(prior / "base/report.json")
+    require(
+        base["status"] == "BLOCKED"
+        and base["source"] == OFFLINE_FAILURE["source"]
+        and base["run_id"] == read_json(prior / "launch-base.json")["run_id"]
+        and base["bootstrap_exit_status"] == 2
+        and base["scenario"] == "image_preparation",
+        "offline_failure_identity_changed",
+    )
+    for attempt in attempts.iterdir():
+        report = read_json(attempt / "report.json")
+        require(
+            report["base_preparation"] == {**base, "evidence_directory": str(prior / "base")}
+            and report["status"] == "BLOCKED"
+            and report["results"] == []
+            and report["actual_provider_spend_usd"] == 0
+            and report["production_authority"] is False
+            and len(report["coverage"]["scenarios"]) == 21
+            and all(r["status"] == "NOT_RUN" for r in report["coverage"]["scenarios"]),
+            "offline_execution_not_excluded",
+        )
+
+
+def retained_checkpoint(host, value):
+    from tools.supervised_development_staging_campaign import identity
+    from tools.supervised_development_staging_journal import Journal
+
+    require(value.get("offline_failure") == OFFLINE_FAILURE, "unapproved_offline_failure")
+    previous = original_checkpoint(host, value)
+    prior = host.EVIDENCE / OFFLINE_FAILURE["transaction"]
+    digest = OFFLINE_FAILURE["manifest"]
+    installed = host.ROOT_PARENT / digest
+    require(installed != host.ROOT, "failed_base_reuse_forbidden")
+    verify_offline_failure(prior)
+    old = host.validate_bundle(installed / "bundle", digest)
+    require(
+        old["harness_source"] == OFFLINE_FAILURE["source"] and old["retained_campaign"] == RETAINED,
+        "offline_source_changed",
+    )
+    db = installed / "checkpoints.sqlite3"
+    trusted(db)
+    expected = {**identity(old, digest), "transaction": prior.name}
+    j = Journal(db, expected, read_only=True)
+    try:
+        verify_stopped_history(j, prior, campaign=OFFLINE_FAILURE, preservation=previous)
+    finally:
+        j.close()
+    disk = prior / "base/guest-state"
+    require(
+        not disk.is_symlink()
+        and read_json(disk / "staging-owner.json")
+        == {
+            "scenario": "image_preparation",
+            "source": OFFLINE_FAILURE["source"],
+            "evidence": str(prior / "base"),
+        },
+        "offline_guest_identity_changed",
+    )
+    overlay = disk / "guest.qcow2"
+    require(
+        not overlay.is_symlink() and overlay.is_file() and overlay.stat().st_nlink == 1,
+        "offline_overlay_missing",
+    )
+    # This disk is private. Record its first protected fingerprint, recheck on
+    # continuation, and never mount, boot or use it to provision another guest.
+    return {
+        **previous,
+        "offline_failure": OFFLINE_FAILURE,
+        "offline_journal_sha256": sha_file(db),
+        "offline_overlay_sha256": sha_file(overlay),
     }

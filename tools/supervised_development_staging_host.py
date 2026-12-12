@@ -469,6 +469,18 @@ def vm_unit(run_id):
     )
 
 
+# Explicitly optional loopback lets Netplan generate its native wait-online
+# condition. No network device is attached and no address is requested.
+OFFLINE_NETWORK = """version: 2
+ethernets:
+  lo:
+    optional: true
+    dhcp4: false
+    dhcp6: false
+    link-local: []
+"""
+
+
 def seed(value, run_id, scenario, target):
     target.mkdir()
     run = {
@@ -491,7 +503,7 @@ def seed(value, run_id, scenario, target):
     (target / "meta-data").write_text(
         json.dumps({"instance-id": run_id, "local-hostname": "jarvis-staging"})
     )
-    (target / "network-config").write_text("version: 2\nethernets: {}\n")
+    (target / "network-config").write_text(OFFLINE_NETWORK)
 
 
 def seed_config(bootstrap, run, scenario):
@@ -522,10 +534,16 @@ def seed_config(bootstrap, run, scenario):
                 "permissions": "0644",
                 "content": "datasource_list: [ NoCloud ]\nnetwork: {config: disabled}\n",
             },
+            # Ubuntu cloud-init treats *any* bootcmd as network-dependent.
+            # Disable periodic APT during init, before timers.target, including
+            # on the base reboot when per-instance runcmd will not run again.
+            {
+                "path": "/etc/apt/apt.conf.d/99-jarvis-offline",
+                "permissions": "0644",
+                "owner": "root:root",
+                "content": 'APT::Periodic::Enable "0";\n',
+            },
         ],
-        # Guest only. Prevent new scheduled transactions, never kill package
-        # operations, remove locks or wait for cloud-final from inside itself.
-        "bootcmd": [["/usr/bin/systemctl", "stop", "apt-daily.timer", "apt-daily-upgrade.timer"]],
         "runcmd": [
             ["/usr/bin/systemctl", "start", "--no-block", "jarvis-staging-qualification.service"]
         ],

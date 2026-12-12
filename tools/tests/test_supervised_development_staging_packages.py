@@ -35,11 +35,136 @@ def test_cloud_final_does_not_wait_for_its_own_successor(tmp_path, monkeypatch):
     assert "After=local-fs.target cloud-final.service" in unit
     assert "Restart=no" in unit and "prepare\n" in unit
     assert "network" not in config
-    assert (tmp_path / "seed/network-config").read_text() == "version: 2\nethernets: {}\n"
-    assert config["bootcmd"] == [
-        ["/usr/bin/systemctl", "stop", "apt-daily.timer", "apt-daily-upgrade.timer"]
-    ]
+    assert (tmp_path / "seed/network-config").read_text() == host.OFFLINE_NETWORK
+    assert "bootcmd" not in config
     assert "WantedBy=multi-user.target" not in Path(boot.__file__).read_text()
+
+
+def completed_cloud():
+    return {
+        "status": "done",
+        "extended_status": "done",
+        "stage": None,
+        "datasource": "nocloud",
+        "boot_status_code": "enabled-by-generator",
+        "errors": [],
+        "recoverable_errors": {},
+        **{
+            name: {"start": i, "finished": i + 0.5, "errors": [], "recoverable_errors": {}}
+            for i, name in enumerate(("init-local", "init", "modules-config", "modules-final"))
+        },
+    }
+
+
+@pytest.mark.parametrize("scenario", ["image_preparation", "fixture"])
+def test_no_network_required_for_cloud_init(scenario):
+    cfg = host.seed_config("# bootstrap", {}, scenario)
+    assert not {"bootcmd", "mounts", "random_seed", "network"} & set(cfg)
+    assert all("source" not in item for item in cfg["write_files"])
+    files = {item["path"]: item["content"] for item in cfg["write_files"]}
+    assert files["/etc/apt/apt.conf.d/99-jarvis-offline"] == 'APT::Periodic::Enable "0";\n'
+    assert host.OFFLINE_NETWORK.splitlines() == [
+        "version: 2",
+        "ethernets:",
+        "  lo:",
+        "    optional: true",
+        "    dhcp4: false",
+        "    dhcp6: false",
+        "    link-local: []",
+    ]
+
+
+@pytest.mark.parametrize(
+    "field,wrong",
+    [
+        ("status", "running"),
+        ("extended_status", "degraded done"),
+        ("stage", "init"),
+        ("errors", ["error"]),
+        ("recoverable_errors", {"ERROR": ["network timeout"]}),
+        ("datasource", "ec2"),
+        ("boot_status_code", "disabled-by-kernel-command-line"),
+    ],
+)
+def test_cloud_summary_is_required_and_clean(field, wrong):
+    cloud = completed_cloud()
+    del cloud[field]
+    with pytest.raises(RuntimeError):
+        boot.validate_cloud_status(json.dumps(cloud))
+    with pytest.raises(RuntimeError):
+        boot.validate_cloud_status(json.dumps({**cloud, field: wrong}))
+
+
+@pytest.mark.parametrize("stage", ["init-local", "init", "modules-config", "modules-final"])
+@pytest.mark.parametrize(
+    "fault",
+    [
+        {"start": -1},
+        {"finished": None},
+        {"start": True},
+        {"finished": float("nan")},
+        {"errors": ["fault"]},
+        {"recoverable_errors": {"WARNING": ["bad schema"]}},
+    ],
+)
+def test_nested_stage_failure_blocks_even_with_clean_summary(stage, fault):
+    cloud = completed_cloud()
+    cloud[stage].update(fault)
+    with pytest.raises(RuntimeError, match=stage):
+        boot.validate_cloud_status(json.dumps(cloud))
+
+
+def test_duplicate_status_fields_cannot_mask_failure():
+    with pytest.raises(RuntimeError, match="duplicate_cloud"):
+        boot.validate_cloud_status('{"errors":["failed"],' + json.dumps(completed_cloud())[1:])
+
+
+@pytest.mark.parametrize("code", [0, 1, 2])
+def test_cloud_degraded_done_always_blocks_and_preserves_evidence(tmp_path, monkeypatch, code):
+    cloud = completed_cloud()
+    issue = "Failed to wait for network: systemd-networkd-wait-online.service"
+    cloud.update(extended_status="degraded done", recoverable_errors={"ERROR": [issue, issue]})
+    for stage in ("init", "modules-config"):
+        cloud[stage]["recoverable_errors"] = {"ERROR": [issue]}
+    raw = json.dumps(cloud).encode()
+    monkeypatch.setattr(boot, "LOG", tmp_path / "log")
+
+    def run(args, stdout, stderr, **kwargs):
+        if "cloud-final.service" in args:
+            stdout.write(b"active")
+            return subprocess.CompletedProcess(args, 0)
+        assert args == ["/usr/bin/cloud-init", "status", "--wait", "--format", "json"]
+        stdout.write(raw)
+        stderr.write(b"diagnostic")
+        return subprocess.CompletedProcess(args, code)
+
+    monkeypatch.setattr(boot.subprocess, "run", run)
+    with pytest.raises(subprocess.CalledProcessError if code else RuntimeError) as caught:
+        boot.ready()
+    if code:
+        assert caught.value.returncode == code
+    evidence = boot.command_evidence(boot.LAST_COMMAND)
+    assert base64.b64decode(evidence["stdout"]["base64"]) == raw
+    assert base64.b64decode(evidence["stderr"]["base64"]) == b"diagnostic"
+
+
+@pytest.mark.parametrize("fault", ["nic", "no_lo", "enabled", "absent", None])
+def test_only_loopback_and_no_periodic_apt(monkeypatch, tmp_path, fault):
+    if fault != "no_lo":
+        (tmp_path / "lo").mkdir()
+    if fault == "nic":
+        (tmp_path / "eth0").mkdir()
+    monkeypatch.setattr(boot, "Path", lambda p: tmp_path)
+    monkeypatch.setattr(
+        boot,
+        "output",
+        lambda args: {"enabled": "Periodic='1'", "absent": ""}.get(fault, "Periodic='0'"),
+    )
+    if fault:
+        with pytest.raises(RuntimeError):
+            boot.offline_guest()
+    else:
+        boot.offline_guest()
 
 
 @pytest.mark.parametrize("fault", ["final", "running", "errors", "timer", "service", "audit", None])
@@ -53,16 +178,19 @@ def test_guest_readiness(monkeypatch, fault):
         if "status" in args:
             return json.dumps(
                 {
+                    **completed_cloud(),
                     "status": "running" if fault == "running" else "done",
                     "errors": ["error"] if fault == "errors" else [],
-                    "recoverable_errors": {},
                 }
             )
         if "--audit" in args:
             return "broken" if fault == "audit" else ""
-        return "active" if fault and args[2].endswith("." + fault) else "inactive"
+        return "LoadState=loaded\nActiveState=" + (
+            "active" if fault and args[2].endswith("." + fault) else "inactive"
+        )
 
     monkeypatch.setattr(boot, "output", query)
+    monkeypatch.setattr(boot, "offline_guest", lambda: None)
     monkeypatch.setattr(boot, "require_idle_locks", lambda paths: None)
     if fault:
         with pytest.raises(RuntimeError):
@@ -478,3 +606,94 @@ def test_apt_gate_never_disables_native_locks_or_requests_debug_install():
     assert "DPkg::Lock::Timeout=0" in cmd
     assert "Acquire::Retries=0" in cmd
     assert all("http" not in arg for arg in cmd)
+
+
+@pytest.mark.parametrize(
+    "fault", [None, "attempt", "base", "serial", "launch", "progress", "other_guest"]
+)
+def test_failed_offline_guest_is_bound_to_both_reports(tmp_path, monkeypatch, fault):
+    from tools.supervised_development_staging_io import inventory, encoded, sha_file
+
+    base = tmp_path / "base"
+    base.mkdir()
+    row = {
+        "status": "BLOCKED",
+        "scenario": "image_preparation",
+        "source": "a" * 40,
+        "run_id": "run",
+        "bootstrap_exit_status": 2,
+    }
+    save_new(base / "report.json", row)
+    (base / "serial.raw").write_bytes(b"failed")
+    save_new(tmp_path / "launch-base.json", {"run_id": "run"})
+    for i in range(2):
+        attempt = tmp_path / "attempts" / str(i)
+        attempt.mkdir(parents=True)
+        report = {
+            "status": "BLOCKED",
+            "base_preparation": {**row, "evidence_directory": str(base)},
+            "results": [],
+            "actual_provider_spend_usd": 0,
+            "production_authority": False,
+            "coverage": {"scenarios": [{"status": "NOT_RUN"} for _ in range(21)]},
+        }
+        if fault == "progress" and i:
+            report["coverage"]["scenarios"][0]["status"] = "PASS"
+        if fault == "other_guest" and i:
+            report["base_preparation"]["run_id"] = "different"
+        save_new(attempt / "report.json", report)
+    files = {
+        "base": base / "report.json",
+        "serial": base / "serial.raw",
+        "launch": tmp_path / "launch-base.json",
+    }
+    pins = {key: sha_file(path) for key, path in files.items()}
+    pins.update(
+        source=row["source"],
+        attempts_sha256=hashlib.sha256(encoded(inventory(tmp_path / "attempts"))).hexdigest(),
+    )
+    monkeypatch.setattr(recovery, "OFFLINE_FAILURE", pins)
+    monkeypatch.setattr(recovery, "trusted", lambda p: None)
+    if fault in files:
+        files[fault].write_bytes(b"changed")
+    if fault == "attempt":
+        (tmp_path / "attempts/0/report.json").write_bytes(b"changed")
+    if fault:
+        with pytest.raises(RuntimeError, match="offline_"):
+            recovery.verify_offline_failure(tmp_path)
+    else:
+        recovery.verify_offline_failure(tmp_path)
+
+
+def test_new_stopped_journal_requires_original_checkpoint_and_one_launch(tmp_path):
+    prior = {
+        "required": True,
+        "retained_campaign": recovery.RETAINED,
+        "journal_sha256": "a" * 64,
+        "overlay_sha256": recovery.RETAINED["overlay"],
+    }
+    campaign = recovery.OFFLINE_FAILURE
+    descriptor = {"run_id": str(uuid.uuid4())}
+    (tmp_path / "base").mkdir()
+    save_new(tmp_path / "launch-base.json", descriptor)
+    save_new(tmp_path / "base/runtime-unit.json", descriptor)
+    j = Journal(tmp_path / "checkpoint", {}, create=True)
+    try:
+        j.session(str(uuid.uuid4()), actor_uid=1000)
+        j.perform("bundle", {}, lambda: {}, lambda r: None)
+        j.perform("legacy_preservation", {}, lambda: prior, lambda r: None)
+        j.append("INTENT", "base", {})
+        j.append("LAUNCH_INTENT", "base", {}, descriptor)
+        j.append("COMMITTED", "base", {}, {"report_sha256": campaign["base"]})
+        stop = {"stage": "base", "scenario": "image_preparation", "error": None}
+        j.perform("campaign_stop", stop, lambda: {"quiescent": True}, lambda r: None)
+        j.session(str(uuid.uuid4()), actor_uid=1000)
+        recovery.verify_stopped_history(j, tmp_path, campaign=campaign, preservation=prior)
+        with pytest.raises(RuntimeError, match="retained_receipt_changed"):
+            recovery.verify_stopped_history(
+                j, tmp_path, campaign=campaign, preservation={**prior, "journal_sha256": "b" * 64}
+            )
+        with pytest.raises(RuntimeError, match="missing_prior"):
+            recovery.verify_stopped_history(j, tmp_path, campaign=campaign)
+    finally:
+        j.close()

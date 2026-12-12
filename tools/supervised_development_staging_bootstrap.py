@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import base64
 import fcntl
+import math
 import hashlib
 import shutil
 import uuid
@@ -352,7 +353,7 @@ def require_idle_locks(paths):
 
 def stop_guest_timers():
     gate()
-    # Timers can be queued after bootcmd. Do not stop any running package job.
+    # Do not stop any running package job. Periodic APT is disabled from init.
     checked(["/usr/bin/systemctl", "stop", "apt-daily.timer", "apt-daily-upgrade.timer"])
 
 
@@ -394,6 +395,53 @@ def cloud_quiescence():
         time.sleep(1)
 
 
+def unique_status(pairs):
+    result = dict(pairs)
+    if len(result) != len(pairs):
+        raise RuntimeError("duplicate_cloud_status_field")
+    return result
+
+
+def validate_cloud_status(raw):
+    cloud = json.loads(raw, object_pairs_hook=unique_status)
+    if (
+        not isinstance(cloud, dict)
+        or cloud.get("datasource") != "nocloud"
+        or cloud.get("boot_status_code") != "enabled-by-generator"
+        or cloud.get("status") != "done"
+        or cloud.get("extended_status") != "done"
+        or cloud.get("stage", "missing") is not None
+        or cloud.get("errors") != []
+        or cloud.get("recoverable_errors") != {}
+    ):
+        raise RuntimeError("cloud_init_not_ready")
+    previous = 0
+    for stage in ("init-local", "init", "modules-config", "modules-final"):
+        entry = cloud.get(stage)
+        if (
+            not isinstance(entry, dict)
+            or entry.get("errors") != []
+            or entry.get("recoverable_errors") != {}
+            or not all(
+                type(entry.get(k)) in (int, float) and math.isfinite(entry[k])
+                for k in ("start", "finished")
+            )
+            or not previous <= entry["start"] <= entry["finished"]
+        ):
+            raise RuntimeError("cloud_init_stage_incomplete:" + stage)
+        previous = entry["finished"]
+
+
+def offline_guest():
+    if sorted(p.name for p in Path("/sys/class/net").iterdir()) != ["lo"]:
+        raise RuntimeError("unexpected_guest_network_device")
+    if (
+        output(["/usr/bin/apt-config", "shell", "Periodic", "APT::Periodic::Enable"]).strip()
+        != "Periodic='0'"
+    ):
+        raise RuntimeError("periodic_apt_not_disabled")
+
+
 def ready():
     # Never wait for cloud-init inside its own runcmd. This unit runs after final.
     if (
@@ -403,24 +451,22 @@ def ready():
         != "active"
     ):
         raise RuntimeError("cloud_final_incomplete")
-    cloud = json.loads(output(["/usr/bin/cloud-init", "status", "--wait", "--format", "json"]))
-    if (
-        cloud.get("status") != "done"
-        or cloud.get("errors") != []
-        or cloud.get("recoverable_errors") != {}
-    ):
-        raise RuntimeError("cloud_init_not_ready")
+    # output() retains both streams and rejects every nonzero status, including
+    # degraded completion (2). No special case for a network timeout.
+    validate_cloud_status(output(["/usr/bin/cloud-init", "status", "--wait", "--format", "json"]))
     cloud_quiescence()
+    offline_guest()
     for unit in (
         "apt-daily.timer",
         "apt-daily-upgrade.timer",
         "apt-daily.service",
         "apt-daily-upgrade.service",
     ):
-        if (
-            output(["/usr/bin/systemctl", "show", unit, "-p", "ActiveState", "--value"]).strip()
-            != "inactive"
-        ):
+        if set(
+            output(
+                ["/usr/bin/systemctl", "show", unit, "-p", "LoadState", "-p", "ActiveState"]
+            ).splitlines()
+        ) != {"LoadState=loaded", "ActiveState=inactive"}:
             raise RuntimeError("guest_apt_unit_not_idle:" + unit)
     require_idle_locks(
         (

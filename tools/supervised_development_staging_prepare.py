@@ -74,6 +74,7 @@ def offline_guest_closure(image, digest, packages, evidence):
             "/usr/bin/deb-systemd-invoke",
             "/usr/bin/perl",
             "/usr/bin/cloud-init",
+            "/usr/bin/apt-config",
             "/usr/bin/systemd-sysusers",
             "/etc/kernel/postinst.d/dracut",
             "/etc/kernel/postinst.d/zz-update-grub",
@@ -409,10 +410,15 @@ def prepare(inputs: Path, destination: Path, *, continue_predecessor=False):
     )
     value = contract()
     if continue_predecessor:
-        from tools.supervised_development_staging_recovery import PREDECESSOR, RETAINED
+        from tools.supervised_development_staging_recovery import (
+            OFFLINE_FAILURE,
+            PREDECESSOR,
+            RETAINED,
+        )
 
         value["continuation"] = PREDECESSOR
         value["retained_campaign"] = RETAINED
+        value["offline_failure"] = OFFLINE_FAILURE
     asset_hashes = {
         "verified_base_image": sha_file(destination / IMAGE),
         "signed_package_inventory": sha_file(evidence / "authenticated-inputs-v1.json"),

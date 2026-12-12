@@ -469,7 +469,7 @@ transport shutdown only. None of the 21 qualification scenarios ran.
 The revised seed queues a separate oneshot service without waiting in
 cloud-init. Preparation and qualification both run after cloud-final. The
 post-kernel-boot service is wanted by cloud-final itself, avoiding an ordering
-cycle with multi-user.target. Guest-only boot commands stop APT timers.
+cycle with multi-user.target. The guest stops APT timers before checking readiness.
 Readiness checks cloud-init completion, timer and service inactivity, advisory
 locks and the dpkg audit. APT still takes its own locks. No process is killed
 to free a lock and no package manager lock is deleted. The package intent is
@@ -493,3 +493,31 @@ A new manifest must authenticate the previously stopped campaign, its
 read-only journal, the original archive and the old launch and failure
 receipts. It reuses the preserved archive in place. It never attaches the
 failed overlay, restarts the old realm or replays its package operation.
+
+### Offline network readiness
+
+The base launched from `f2467be2f5` stopped before package installation.
+Its 2,609-byte cloud-init status recorded `degraded done` with no active
+stage. Both recorded recoverable messages describe the same failed
+systemd-networkd-wait-online invocation. Ubuntu cloud-init 26.2 treats
+every nonempty bootcmd as a reason to wait for a network. The old seed used
+bootcmd to stop timers on a machine with no network adapter. The network
+stage lasted 121.6 seconds. Cloud-init returned 2 and the gate correctly
+blocked all scenarios. Two authentication reports refer to one launch.
+
+Both seeds now use inline files. The init stage disables periodic APT
+before timers.target. The guest also stops the timers, checks the effective
+configuration, confirms service inactivity and probes the native locks.
+The loopback interface is optional in Netplan. DHCP and link-local address
+assignment are disabled. QEMU still attaches no network adapter. Any other
+interface blocks package work. The builder tests both seeds and a bootcmd
+control with the image's cloud-init decision code, Netplan renderer and
+generator in a private network namespace using host support libraries.
+
+Every nonzero status blocks the run. Successful status must still identify
+NoCloud, completed stages in order and no errors, including stage-local
+recoverable errors. The original failure's serial data and both reports
+are pinned. Protected preflight verifies the stopped journal and ownership
+marker and records the first digest of the private failed overlay. It never
+opens that overlay as a guest filesystem. A fresh, separately approved VM
+is necessary to verify live service ordering and actual package installation.
