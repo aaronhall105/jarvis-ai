@@ -439,11 +439,31 @@ transport alongside real subprocess termination and user manager tests.
 
 ### Guest package readiness and failure evidence
 
-The first guest under the fail-fast harness stopped during image preparation.
-Its serial frame contained APT exit 100 and a Python traceback. It did not
-contain APT's error stream. The seed ran preparation inside cloud-final.
-Shutdown could therefore overlap cloud-init's remaining work. This timing
-alone cannot establish a package lock conflict. The clean QEMU exit records
+The retained bootstrap log from commit `1a745bfe7b` records APT exit 100
+with `Pathname to install is not absolute 'libc-dev-bin_2.43-2ubuntu2.8_amd64.deb'`.
+Although every argument used an absolute ISO path, APT skipped acquisition
+under `--no-download` and the archive cache lacked the named file. The image's
+APT binaries reproduced this error during conversion of the resolved plan to
+dpkg arguments. Ordinary simulation had passed because it ends before that step.
+Preloading a dedicated verified cache eliminated the error with downloads still
+disabled. Both the dpkg log and status database matched the initial image exactly.
+Cloud-init received SIGTERM during shutdown after the package failure.
+
+The builder checks the signed image's actual user-data schema. Network settings
+stay in the NoCloud network configuration and guest cloud.cfg.d file. The
+user-data schema rejects a top-level network key. The guest has no network
+adapter. Both the final service and cloud-init's single-process service must
+finish before the package transaction starts.
+
+The builder extracts apt-get and both APT libraries from the authenticated
+image into a network-isolated sandbox. APT simulation must match every target
+version. A second trace prints the would-be dpkg vectors with no working dpkg
+binary present. Every changed archive must appear exactly once by its absolute
+cache path, followed by pending configuration. The sandbox uses host support
+libraries and no guest hooks. Only a live guest can exercise maintainer scripts.
+The real guest retains native package locks and never uses APT debug mode.
+It verifies each archive digest after copying from authenticated media and
+again immediately before installing. Cache reuse and extra files are errors. The clean QEMU exit records
 transport shutdown only. None of the 21 qualification scenarios ran.
 
 The revised seed queues a separate oneshot service without waiting in

@@ -486,6 +486,15 @@ def seed(value, run_id, scenario, target):
     bootstrap = (
         ROOT / "bundle/media/source/tools/supervised_development_staging_bootstrap.py"
     ).read_text()
+    config = seed_config(bootstrap, run, scenario)
+    (target / "user-data").write_text("#cloud-config\n" + json.dumps(config))
+    (target / "meta-data").write_text(
+        json.dumps({"instance-id": run_id, "local-hostname": "jarvis-staging"})
+    )
+    (target / "network-config").write_text("version: 2\nethernets: {}\n")
+
+
+def seed_config(bootstrap, run, scenario):
     config = {
         "users": [],
         "disable_root": True,
@@ -493,7 +502,8 @@ def seed(value, run_id, scenario, target):
         "ssh_deletekeys": True,
         "package_update": False,
         "package_upgrade": False,
-        "network": {"config": "disabled"},
+        # Network configuration belongs in NoCloud network-config and the guest
+        # cloud.cfg.d file. The user-data schema rejects a top-level network key.
         "write_files": [
             {
                 "path": "/etc/jarvis-staging/run.json",
@@ -538,11 +548,7 @@ def seed(value, run_id, scenario, target):
             ["/usr/bin/systemctl", "daemon-reload"],
             ["/usr/bin/systemctl", "start", "--no-block", unit],
         ]
-    (target / "user-data").write_text("#cloud-config\n" + json.dumps(config))
-    (target / "meta-data").write_text(
-        json.dumps({"instance-id": run_id, "local-hostname": "jarvis-staging"})
-    )
-    (target / "network-config").write_text("version: 2\nethernets: {}\n")
+    return config
 
 
 def image_tool(args, evidence):

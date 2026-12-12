@@ -34,6 +34,8 @@ def test_cloud_final_does_not_wait_for_its_own_successor(tmp_path, monkeypatch):
     ]
     assert "After=local-fs.target cloud-final.service" in unit
     assert "Restart=no" in unit and "prepare\n" in unit
+    assert "network" not in config
+    assert (tmp_path / "seed/network-config").read_text() == "version: 2\nethernets: {}\n"
     assert config["bootcmd"] == [
         ["/usr/bin/systemctl", "stop", "apt-daily.timer", "apt-daily-upgrade.timer"]
     ]
@@ -44,6 +46,8 @@ def test_cloud_final_does_not_wait_for_its_own_successor(tmp_path, monkeypatch):
 def test_guest_readiness(monkeypatch, fault):
     def query(args):
         assert "install" not in args
+        if "cloud-init-main.service" in args:
+            return "LoadState=loaded\nActiveState=inactive\nMainPID=0\nResult=success"
         if "cloud-final.service" in args:
             return "activating" if fault == "final" else "active"
         if "status" in args:
@@ -102,8 +106,9 @@ def test_plan_checks_exact_versions_including_downgrade_and_no_repo():
     assert {
         "--no-remove",
         "--no-download",
-        "Dir::Etc::sourceparts=-",
-        "Dir::Etc::sourcelist=/dev/null",
+        "Dir::Etc::sourceparts=/var/cache/jarvis-staging-apt/sources.list.d",
+        "Dir::Etc::sourcelist=/var/cache/jarvis-staging-apt/sources.list",
+        "Dir::Cache::archives=/var/cache/jarvis-staging-apt/archives/",
         "Acquire::Retries=0",
         "DPkg::Lock::Timeout=0",
     } <= set(cmd)
@@ -149,8 +154,11 @@ def test_install_boundaries_no_retry(tmp_path, monkeypatch, fault):
         "changes": {"x": "2"},
         "pins": {"x": "2"},
         "required_tools": ["/bin/sh"],
+        "archives": {"x.deb": hashlib.sha256(b"fake").hexdigest()},
     }
     calls = []
+    monkeypatch.setattr(boot, "APT_ROOT", tmp_path / "cache")
+    (tmp_path / "x.deb").write_bytes(b"fake")
     monkeypatch.setattr(
         boot,
         "package_state",
@@ -195,9 +203,9 @@ def test_install_boundaries_no_retry(tmp_path, monkeypatch, fault):
     monkeypatch.setattr(boot, "Path", path)
     if fault:
         with pytest.raises((RuntimeError, subprocess.CalledProcessError)):
-            boot.install_inputs(["/x.deb"], plan)
+            boot.install_inputs([str(tmp_path / "x.deb")], plan)
     else:
-        boot.install_inputs(["/x.deb"], plan)
+        boot.install_inputs([str(tmp_path / "x.deb")], plan)
     assert calls.count("apt") == int(fault in ("apt", "audit", "kernel", None))
     if not fault:
         assert calls == ["apt", "audit", "verified"]
@@ -316,6 +324,7 @@ def test_prior_campaign_must_already_be_stopped(tmp_path, fault):
 def test_package_intent_consumed_before_install(monkeypatch, tmp_path):
     monkeypatch.setattr(boot, "gate", lambda: {"scenario": "image_preparation"})
     monkeypatch.setattr(boot, "media", lambda v: None)
+    monkeypatch.setattr(boot, "stop_guest_timers", lambda: None)
     monkeypatch.setattr(boot, "ready", lambda: None)
     monkeypatch.setattr(boot, "INPUT", tmp_path)
     monkeypatch.setattr(boot, "Path", lambda s: tmp_path / Path(s).name)
@@ -370,3 +379,102 @@ def test_clean_transport_cannot_override_failed_guest():
     host.propagate_status(report)
     assert report["vm_exit_status"] == 0 and report["status"] == "BLOCKED"
     assert report["bootstrap_exit_status"] == 100 and report["exit_status"] != 0
+
+
+@pytest.mark.parametrize(
+    "damage",
+    ["changed", "missing", "link", "extra", "sources", "fragment", "partial", "repeat", None],
+)
+def test_private_archive_cache_exact_and_exclusive(tmp_path, damage):
+    name = "bsdutils_1%3a2.41.3-3ubuntu2.4_amd64.deb"
+    src = tmp_path / name
+    src.write_bytes(b"pinned")
+    manifest = {name: boot.digest(src)}
+    root = tmp_path / "private"
+    boot.cache_inputs([src], manifest, root)
+    disk = root / "archives" / name
+    assert disk.read_bytes() == src.read_bytes()
+    if damage == "changed":
+        disk.write_bytes(b"forged")
+    elif damage == "missing":
+        disk.unlink()
+    elif damage == "link":
+        disk.unlink()
+        disk.symlink_to(src)
+    elif damage == "extra":
+        (disk.parent / "other.deb").touch()
+    elif damage == "sources":
+        (root / "sources.list").write_text("deb https://invalid.invalid/ stable main")
+    elif damage == "fragment":
+        (root / "sources.list.d/network.list").touch()
+    elif damage == "partial":
+        (disk.parent / "partial/old").touch()
+    elif damage == "repeat":
+        with pytest.raises(FileExistsError):
+            boot.cache_inputs([src], manifest, root)
+        return
+    if damage:
+        with pytest.raises(RuntimeError):
+            boot.verify_cache(manifest, root)
+    else:
+        boot.verify_cache(manifest, root)
+
+
+@pytest.mark.parametrize(
+    "change",
+    ["none", "relative", "other_root", "repeat", "mismatch", "recursive", "warning", "valid"],
+)
+def test_exact_guest_dpkg_handoff(change):
+    from tools.supervised_development_staging_apt import verify_handoff
+
+    name = "libc-dev-bin_2.43-2ubuntu2.8_amd64.deb"
+    path = str(boot.APT_ROOT / "archives" / name)
+    vector = "/usr/bin/dpkg --status-fd 12 --no-triggers --unpack --auto-deconfigure "
+    trace = {
+        "none": "",
+        "relative": vector + name,
+        "other_root": vector + "/tmp/" + name,
+        "repeat": vector + path + " " + path,
+        "mismatch": vector + path.replace("2.8", "2.7"),
+        "recursive": vector + "--recursive /tmp/folder",
+        "warning": "W: lock missing\n" + vector + path,
+        "valid": vector + path + "\n/usr/bin/dpkg --configure --pending",
+    }[change]
+    if change == "valid":
+        assert verify_handoff(trace, [name]) == [path]
+    else:
+        with pytest.raises(RuntimeError):
+            verify_handoff(trace, [name])
+
+
+@pytest.mark.parametrize("state", ["failed", "unloaded", "still_running", "timeout", "finishes"])
+def test_cloud_init_single_process_must_finish(monkeypatch, state):
+    busy = "LoadState=loaded\nActiveState=active\nMainPID=877\nResult=success"
+    good = "LoadState=loaded\nActiveState=inactive\nMainPID=0\nResult=success"
+    samples = iter(
+        {
+            "failed": [good.replace("success", "exit-code")],
+            "unloaded": [good.replace("loaded", "not-found")],
+            "still_running": [good.replace("PID=0", "PID=877")],
+            "timeout": [busy],
+            "finishes": [busy, good],
+        }[state]
+    )
+    times = iter([0, 61 if state == "timeout" else 1])
+    monkeypatch.setattr(boot.time, "monotonic", lambda: next(times))
+    monkeypatch.setattr(boot.time, "sleep", lambda seconds: None)
+    monkeypatch.setattr(boot, "output", lambda args: next(samples))
+    if state == "finishes":
+        boot.cloud_quiescence()
+    else:
+        with pytest.raises(RuntimeError, match="not_quiescent"):
+            boot.cloud_quiescence()
+
+
+def test_apt_gate_never_disables_native_locks_or_requests_debug_install():
+    cmd = boot.apt_command(["/mnt/jarvis-input/guest-debs/pkg.deb"], simulate=False)
+    assert "--no-download" in cmd and "--no-remove" in cmd
+    assert "--simulate" not in cmd and "Debug::" not in " ".join(cmd)
+    assert "DPkg::Lock::Timeout=0" in cmd
+    assert "Acquire::Retries=0" in cmd
+    assert all("http" not in arg for arg in cmd)

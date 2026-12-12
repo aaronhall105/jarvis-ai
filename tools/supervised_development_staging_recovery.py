@@ -187,6 +187,7 @@ def preserve(host, observation, transaction):
 RETAINED = {
     "transaction": "fb6a93cb-ebdd-4b58-9458-7b70b299a5ce",
     "attempt": "eece9e79c9624c128349d4c0fefb346a",
+    "overlay": "1dd14c9940ac5a155402f16460f71ffece183b2dc8012fbd9b33ad9604a869ec",
     "source": "1a745bfe7b91bd374ab56c15877fd554811a80a7",
     "manifest": "9f28d792fe6f9943ebfed85c99fa11d4af4d39063c8b2abe296ccc68b496e97f",
     "report": "a6f8917900fdf1182fc3a37913858bed807641fdfd7cba9bec30409d0e4204bf",
@@ -289,6 +290,8 @@ def retained_checkpoint(host, value):
         overlay.is_file() and not overlay.is_symlink() and overlay.stat().st_nlink == 1,
         "retained_overlay_missing",
     )
+    overlay_sha256 = sha_file(overlay)
+    require(overlay_sha256 == RETAINED["overlay"], "inspected_guest_disk_changed")
     db = installed / "checkpoints.sqlite3"
     trusted(db)
     expected = {**identity(old, RETAINED["manifest"]), "transaction": RETAINED["transaction"]}
@@ -301,5 +304,5 @@ def retained_checkpoint(host, value):
         "required": True,
         "retained_campaign": RETAINED,
         "journal_sha256": sha_file(db),
-        "overlay_sha256": sha_file(overlay),
+        "overlay_sha256": overlay_sha256,
     }

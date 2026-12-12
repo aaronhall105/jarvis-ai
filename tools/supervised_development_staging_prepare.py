@@ -34,10 +34,8 @@ IMAGE = "ubuntu-26.04-server-cloudimg-amd64.img"
 def offline_guest_closure(image, digest, packages, evidence):
     from tools.supervised_development_staging_image import export_partition
     from tools.supervised_development_staging_bootstrap import (
-        apt_command,
         package_state,
         changes,
-        verify_plan,
     )
 
     with tempfile.TemporaryDirectory(prefix="jarvis-authenticated-image-") as temporary:
@@ -94,27 +92,17 @@ def offline_guest_closure(image, digest, packages, evidence):
                 raise RuntimeError("missing_guest_maintainer_requirement:" + tool)
         initial = package_state(status.read_text())
         expected = changes(initial, pins)
-        command = apt_command(packages, simulate=True, status=status)
-        simulated = subprocess.run(
-            command,
-            capture_output=True,
-            text=True,
-            timeout=120,
-            env={
-                "PATH": "/usr/sbin:/usr/bin:/sbin:/bin",
-                "LANG": "C.UTF-8",
-                "HOME": "/nonexistent",
-            },
+        from tools.supervised_development_staging_apt import check_cloud_schema, trace_closure
+
+        check_cloud_schema(partition, evidence)
+        archives, codes = trace_closure(
+            partition, status, packages, pins, expected, evidence, Path(temporary)
         )
-        (evidence / "guest-package-simulation.txt").write_text(simulated.stdout)
-        (evidence / "guest-package-simulation.stderr").write_text(simulated.stderr)
-        if simulated.returncode:
-            raise RuntimeError("offline_guest_dependency_closure_failed")
-        verify_plan(simulated.stdout, expected)
         save_new(
             evidence / "guest-plan.json",
             {
                 "initial": initial,
+                "archives": archives,
                 "pins": pins,
                 "changes": expected,
                 "required_tools": required_tools,
@@ -128,7 +116,8 @@ def offline_guest_closure(image, digest, packages, evidence):
                 "status_sha256": sha_file(status),
                 "packages": pins,
                 "repository_sources": [],
-                "simulation_exit": simulated.returncode,
+                "simulation_exit": codes["simulation"],
+                "handoff_exit": codes["handoff"],
             },
         )
         return pins

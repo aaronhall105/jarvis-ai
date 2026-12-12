@@ -20,6 +20,7 @@ import re
 import subprocess
 import sys
 import termios
+import time
 import traceback
 
 INPUT = Path("/mnt/jarvis-input")
@@ -219,6 +220,60 @@ def package_state(text):
     return state
 
 
+APT_ROOT = Path("/var/cache/jarvis-staging-apt")
+
+
+def cache_inputs(packages, archives, root):
+    """Build a fresh private APT cache from authenticated media, never reuse it."""
+    if not root.is_absolute() or not packages or len(packages) != len(archives):
+        raise RuntimeError("invalid_guest_cache_inputs")
+    root.mkdir(mode=0o700)
+    (root / "sources.list").touch(mode=0o600, exist_ok=False)
+    (root / "sources.list.d").mkdir()
+    cache = root / "archives"
+    cache.mkdir()
+    (cache / "partial").mkdir()
+    for path in map(Path, packages):
+        if (
+            not path.is_absolute()
+            or path.is_symlink()
+            or not path.is_file()
+            or path.name not in archives
+            or path.suffix != ".deb"
+        ):
+            raise RuntimeError("unexpected_guest_archive")
+        target = cache / path.name
+        with path.open("rb") as src, target.open("xb") as dst:
+            shutil.copyfileobj(src, dst)
+            dst.flush()
+            os.fsync(dst.fileno())
+    verify_cache(archives, root)
+
+
+def verify_cache(archives, root):
+    cache = root / "archives"
+    sources = root / "sources.list"
+    parts = root / "sources.list.d"
+    if (
+        any(p.is_symlink() for p in (root, cache, cache / "partial", sources, parts))
+        or not sources.is_file()
+        or sources.stat().st_size
+        or any(parts.iterdir())
+        or any((cache / "partial").iterdir())
+        or {p.name for p in cache.iterdir()} != set(archives) | {"partial"}
+    ):
+        raise RuntimeError("guest_cache_inventory_changed")
+    for name, expected in archives.items():
+        path = cache / name
+        if (
+            path.is_symlink()
+            or not path.is_file()
+            or path.stat().st_nlink != 1
+            or digest(path) != expected
+        ):
+            raise RuntimeError("guest_archive_changed:" + name)
+
+
 def apt_command(packages, *, simulate, status=None):
     args = [
         "/usr/bin/apt-get",
@@ -228,9 +283,14 @@ def apt_command(packages, *, simulate, status=None):
         "--allow-downgrades",
         "--no-install-recommends",
         "-o",
-        "Dir::Etc::sourcelist=/dev/null",
+        f"Dir::Etc::sourcelist={APT_ROOT}/sources.list",
         "-o",
-        "Dir::Etc::sourceparts=-",
+        f"Dir::Etc::sourceparts={APT_ROOT}/sources.list.d",
+        "-o",
+        f"Dir::Cache::archives={APT_ROOT}/archives/",
+        # Keep the dpkg argument vector explicit and independently checkable.
+        "-o",
+        "dpkg::install::recursive::minimum=10000",
         "-o",
         "Dir::Cache::pkgcache=",
         "-o",
@@ -290,6 +350,50 @@ def require_idle_locks(paths):
             os.close(fd)
 
 
+def stop_guest_timers():
+    gate()
+    # Timers can be queued after bootcmd. Do not stop any running package job.
+    checked(["/usr/bin/systemctl", "stop", "apt-daily.timer", "apt-daily-upgrade.timer"])
+
+
+def cloud_quiescence():
+    # Ubuntu 26.04 runs cloud-init --all-stages in a separate notify service.
+    # The cloud-final shim can finish while that process still has APT open.
+    deadline = time.monotonic() + 60
+    while True:
+        info = output(
+            [
+                "/usr/bin/systemctl",
+                "show",
+                "cloud-init-main.service",
+                "-p",
+                "LoadState",
+                "-p",
+                "ActiveState",
+                "-p",
+                "MainPID",
+                "-p",
+                "Result",
+            ]
+        )
+        state = dict(line.split("=", 1) for line in info.splitlines())
+        if state == {
+            "LoadState": "loaded",
+            "ActiveState": "inactive",
+            "MainPID": "0",
+            "Result": "success",
+        }:
+            return
+        if (
+            state.get("LoadState") != "loaded"
+            or state.get("Result") != "success"
+            or state.get("ActiveState") not in ("active", "deactivating")
+            or time.monotonic() >= deadline
+        ):
+            raise RuntimeError("cloud_init_main_not_quiescent:" + info)
+        time.sleep(1)
+
+
 def ready():
     # Never wait for cloud-init inside its own runcmd. This unit runs after final.
     if (
@@ -306,6 +410,7 @@ def ready():
         or cloud.get("recoverable_errors") != {}
     ):
         raise RuntimeError("cloud_init_not_ready")
+    cloud_quiescence()
     for unit in (
         "apt-daily.timer",
         "apt-daily-upgrade.timer",
@@ -353,7 +458,10 @@ def install_inputs(packages, plan):
         raise RuntimeError("guest_boot_mounts_incomplete")
     if shutil.disk_usage("/boot").free < 256 * 1024**2 or shutil.disk_usage("/").free < 4 * 1024**3:
         raise RuntimeError("guest_install_space_insufficient")
+    # --no-download cannot resolve local files without absolute cache entries.
+    cache_inputs(packages, plan["archives"], APT_ROOT)
     verify_plan(output(apt_command(packages, simulate=True)), plan["changes"])
+    verify_cache(plan["archives"], APT_ROOT)
     checked(apt_command(packages, simulate=False), timeout=900)
     ready()
     if package_state(Path("/var/lib/dpkg/status").read_text()) != {**before, **plan["pins"]}:
@@ -372,6 +480,7 @@ def prepare():
     marker = Path("/var/lib/jarvis-staging-packages-complete.json")
     if marker.exists():
         raise RuntimeError("package_stage_already_completed_no_replay")
+    stop_guest_timers()
     ready()
     plan = json.loads((INPUT / "guest-plan.json").read_bytes())
     if plan["pins"] != json.loads((INPUT / "guest-pins.json").read_bytes()):
@@ -451,6 +560,7 @@ def qualify():
     if os.uname().release != "7.0.0-48-generic":
         raise RuntimeError("guest_kernel_not_production_version")
     expected = json.loads((INPUT / "guest-pins.json").read_bytes())
+    stop_guest_timers()
     ready()
     verify_packages(expected)
     if Path("/proc/swaps").read_text().count("\n") != 1:
