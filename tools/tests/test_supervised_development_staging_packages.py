@@ -1,0 +1,372 @@
+"""Offline regression proofs. No VM, installation, credential or production services."""
+
+import base64
+import hashlib
+import json
+from pathlib import Path
+import sqlite3
+import subprocess
+import sys
+import uuid
+
+import pytest
+
+from tools import supervised_development_staging_bootstrap as boot
+from tools import supervised_development_staging_host as host
+from tools import supervised_development_staging_recovery as recovery
+from tools.supervised_development_staging import contract
+from tools.supervised_development_staging_io import EvidenceStream, save_new
+from tools.supervised_development_staging_journal import Journal
+
+
+def test_cloud_final_does_not_wait_for_its_own_successor(tmp_path, monkeypatch):
+    monkeypatch.setattr(host, "ROOT", tmp_path)
+    script = tmp_path / "bundle/media/source/tools/supervised_development_staging_bootstrap.py"
+    script.parent.mkdir(parents=True)
+    script.write_bytes(Path(boot.__file__).read_bytes())
+    data = {**contract(), "harness_source": "a" * 40, "media_sha256": "b" * 64}
+    host.seed(data, str(uuid.uuid4()), "image_preparation", tmp_path / "seed")
+    config = json.loads((tmp_path / "seed/user-data").read_text().split("\n", 1)[1])
+    unit = config["write_files"][-1]["content"]
+    assert config["runcmd"] == [
+        ["/usr/bin/systemctl", "daemon-reload"],
+        ["/usr/bin/systemctl", "start", "--no-block", "jarvis-staging-prepare.service"],
+    ]
+    assert "After=local-fs.target cloud-final.service" in unit
+    assert "Restart=no" in unit and "prepare\n" in unit
+    assert config["bootcmd"] == [
+        ["/usr/bin/systemctl", "stop", "apt-daily.timer", "apt-daily-upgrade.timer"]
+    ]
+    assert "WantedBy=multi-user.target" not in Path(boot.__file__).read_text()
+
+
+@pytest.mark.parametrize("fault", ["final", "running", "errors", "timer", "service", "audit", None])
+def test_guest_readiness(monkeypatch, fault):
+    def query(args):
+        assert "install" not in args
+        if "cloud-final.service" in args:
+            return "activating" if fault == "final" else "active"
+        if "status" in args:
+            return json.dumps(
+                {
+                    "status": "running" if fault == "running" else "done",
+                    "errors": ["error"] if fault == "errors" else [],
+                    "recoverable_errors": {},
+                }
+            )
+        if "--audit" in args:
+            return "broken" if fault == "audit" else ""
+        return "active" if fault and args[2].endswith("." + fault) else "inactive"
+
+    monkeypatch.setattr(boot, "output", query)
+    monkeypatch.setattr(boot, "require_idle_locks", lambda paths: None)
+    if fault:
+        with pytest.raises(RuntimeError):
+            boot.ready()
+    else:
+        boot.ready()
+
+
+def test_dpkg_lock_contention_never_removes_or_steals_lock(tmp_path):
+    lock = tmp_path / "lock-frontend"
+    lock.write_bytes(b"owner")
+    with subprocess.Popen(
+        [
+            sys.executable,
+            "-c",
+            "import fcntl,sys; f=open(sys.argv[1],'r+'); fcntl.lockf(f,fcntl.LOCK_EX); print('ready',flush=True); sys.stdin.read(1)",
+            str(lock),
+        ],
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+    ) as holder:
+        try:
+            assert holder.stdout.readline() == b"ready\n"
+            with pytest.raises(RuntimeError, match="busy"):
+                boot.require_idle_locks([lock])
+            assert lock.read_bytes() == b"owner"
+        finally:
+            holder.stdin.close()
+    boot.require_idle_locks([lock])
+
+
+def test_plan_checks_exact_versions_including_downgrade_and_no_repo():
+    state = boot.package_state("Package: systemd\nStatus: install ok installed\nVersion: 259.9\n\n")
+    expected = boot.changes(state, {"systemd": "259.5", "linux": "7.0"})
+    boot.verify_plan(
+        "Inst systemd [259.9] (259.5 local-deb)\nInst linux (7.0 local-deb)\nConf linux (7.0 local-deb)\nConf systemd (259.5 local-deb)",
+        expected,
+    )
+    cmd = boot.apt_command(["/test.deb"], simulate=False)
+    assert boot.apt_command(["/test.deb"], simulate=True) == cmd[:-2] + ["--simulate", *cmd[-2:]]
+    assert {
+        "--no-remove",
+        "--no-download",
+        "Dir::Etc::sourceparts=-",
+        "Dir::Etc::sourcelist=/dev/null",
+        "Acquire::Retries=0",
+        "DPkg::Lock::Timeout=0",
+    } <= set(cmd)
+    with pytest.raises(RuntimeError, match="simulation_status_only"):
+        boot.apt_command([], simulate=False, status="/tmp/test")
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "",
+        "Inst pkg (1 local-deb)",
+        "Conf pkg (1 local-deb)",
+        "Inst pkg (2 local-deb)",
+        "Inst pkg:i386 (1 local-deb)",
+        "Inst other (1 local-deb)",
+        "Inst pkg (1 local-deb)\nInst pkg (1 local-deb)",
+        "Inst malformed",
+        "Remv pkg",
+        "Purg pkg",
+    ],
+)
+def test_simulation_cannot_skip_configure_or_substitute(line):
+    with pytest.raises(RuntimeError):
+        boot.verify_plan(line, {"pkg": "1"})
+
+
+@pytest.mark.parametrize(
+    "status", ["deinstall ok config-files", "install ok half-installed", "hold ok installed"]
+)
+def test_incomplete_dpkg_state_blocked(status):
+    with pytest.raises(RuntimeError):
+        boot.package_state(f"Package: pkg\nStatus: {status}\nVersion: 1")
+
+
+@pytest.mark.parametrize(
+    "fault", ["state", "tool", "boot", "space", "plan", "apt", "audit", "kernel", None]
+)
+def test_install_boundaries_no_retry(tmp_path, monkeypatch, fault):
+    monkeypatch.setattr(boot, "gate", lambda: {"scenario": "image_preparation"})
+    plan = {
+        "initial": {"x": "1"},
+        "changes": {"x": "2"},
+        "pins": {"x": "2"},
+        "required_tools": ["/bin/sh"],
+    }
+    calls = []
+    monkeypatch.setattr(
+        boot,
+        "package_state",
+        lambda s: {"x": "2" if "audit" in calls else ("9" if fault == "state" else "1")},
+    )
+    monkeypatch.setattr(boot.os, "access", lambda *args: fault != "tool")
+    monkeypatch.setattr(boot.os.path, "ismount", lambda p: fault != "boot")
+    from types import SimpleNamespace
+
+    monkeypatch.setattr(
+        boot.shutil, "disk_usage", lambda p: SimpleNamespace(free=0 if fault == "space" else 10**11)
+    )
+    monkeypatch.setattr(
+        boot,
+        "output",
+        lambda args: "" if fault == "plan" else "Inst x (2 local-deb)\nConf x (2 local-deb)",
+    )
+
+    def call(args, timeout):
+        assert args[0] == "/usr/bin/apt-get" and timeout == 900
+        calls.append("apt")
+        if fault == "apt":
+            raise subprocess.CalledProcessError(100, args)
+
+    def audit():
+        calls.append("audit")
+        if fault == "audit":
+            raise RuntimeError("audit")
+
+    monkeypatch.setattr(boot, "checked", call)
+    monkeypatch.setattr(boot, "ready", audit)
+    monkeypatch.setattr(boot, "verify_packages", lambda p: calls.append("verified"))
+    (tmp_path / "status").write_text("fixture")
+    for name in ("vmlinuz", "initrd.img"):
+        (tmp_path / name).write_bytes(b"" if fault == "kernel" else b"kernel")
+
+    def path(name):
+        if name.startswith("/boot/"):
+            return tmp_path / Path(name).name.split("-")[0]
+        return tmp_path / "status" if name.endswith("/status") else Path(name)
+
+    monkeypatch.setattr(boot, "Path", path)
+    if fault:
+        with pytest.raises((RuntimeError, subprocess.CalledProcessError)):
+            boot.install_inputs(["/x.deb"], plan)
+    else:
+        boot.install_inputs(["/x.deb"], plan)
+    assert calls.count("apt") == int(fault in ("apt", "audit", "kernel", None))
+    if not fault:
+        assert calls == ["apt", "audit", "verified"]
+
+
+@pytest.mark.parametrize("mode", ["exit", "timeout", "large"])
+def test_real_subprocess_bytes_and_failed_exit_survive_clean_qemu(tmp_path, monkeypatch, mode):
+    monkeypatch.setattr(boot, "LOG", tmp_path / "log")
+    monkeypatch.setattr(boot, "LAST_COMMAND", None)
+    value = {"run_id": "test", "harness_source": "abc", "scenario": "image_preparation"}
+    monkeypatch.setattr(boot, "gate", lambda: value)
+    stream = EvidenceStream(run_id="test", scenario="image_preparation", source="abc")
+    monkeypatch.setattr(boot, "write_serial", stream.feed)
+    size = 300000 if mode == "large" else 256
+    fixture = f"import os,time;os.write(1,b'x'*{size});os.write(2,b'bad\\xff');" + (
+        "time.sleep(10)" if mode == "timeout" else "raise SystemExit(100)"
+    )
+    try:
+        boot.checked([sys.executable, "-c", fixture], timeout=1 if mode == "timeout" else 5)
+        pytest.fail("subprocess must fail")
+    except (subprocess.TimeoutExpired, subprocess.CalledProcessError) as exc:
+        commands = []
+        monkeypatch.setattr(boot.subprocess, "run", lambda args, **kw: commands.append(args))
+        boot.failure(exc)
+        assert commands == [["/usr/bin/systemctl", "poweroff"]]
+    logs = stream.events[0]["command_logs"]
+    for name, raw in [("stdout", b"x" * size), ("stderr", b"bad\xff")]:
+        assert (Path(logs["directory"]) / name).read_bytes() == raw
+        assert logs[name]["sha256"] == hashlib.sha256(raw).hexdigest()
+        if len(raw) < 131072:
+            assert base64.b64decode(logs[name]["base64"]) == raw
+    result = stream.result(0)
+    host.propagate_status(result)
+    assert (
+        result["vm_exit_status"] == 0
+        and result["exit_status"] == 1
+        and result["status"] == "BLOCKED"
+    )
+    assert result["bootstrap_exit_status"] == (None if mode == "timeout" else 100)
+    assert "bad" in result["error"]
+
+
+def test_retained_history_is_read_only_and_cannot_have_unfinished_wal(tmp_path):
+    path = tmp_path / "checkpoints.sqlite3"
+    j = Journal(path, {}, create=True)
+    j.append("INTENT", "base", {})
+    j.close()
+    original = path.read_bytes()
+    j = Journal(path, {}, read_only=True)
+    try:
+        with pytest.raises(sqlite3.OperationalError):
+            j.append("COMMITTED", "base", {})
+        with pytest.raises(RuntimeError, match="not_terminal"):
+            recovery.verify_stopped_history(j, tmp_path)
+    finally:
+        j.close()
+    assert original == path.read_bytes()
+    (tmp_path / "checkpoints.sqlite3-wal").touch()
+    with pytest.raises(RuntimeError, match="unsafe_retained"):
+        Journal(path, {}, read_only=True)
+
+
+@pytest.mark.parametrize(
+    "fault", ["pending", "new_guest", "bad_receipt", "duplicate", "descriptor", None]
+)
+def test_prior_campaign_must_already_be_stopped(tmp_path, fault):
+    j = Journal(tmp_path / "history", {}, create=True)
+    record = {"run_id": str(uuid.uuid4())}
+    (tmp_path / "base").mkdir()
+    save_new(tmp_path / "launch-base.json", record)
+    save_new(tmp_path / "base/runtime-unit.json", {} if fault == "descriptor" else record)
+    retained = recovery.RETAINED
+    j.perform("bundle", {}, lambda: {}, lambda r: None)
+    j.perform(
+        "legacy_preservation",
+        {},
+        lambda: {
+            "required": True,
+            "receipt_sha256": retained["receipt"],
+            "observation_sha256": retained["observation"],
+        },
+        lambda r: None,
+    )
+    j.append("INTENT", "base", {})
+    j.append("LAUNCH_INTENT", "base", {}, record)
+    j.append(
+        "COMMITTED",
+        "base",
+        {},
+        {"report_sha256": retained["base"] if fault != "bad_receipt" else "changed"},
+    )
+    stop = {"stage": "base", "scenario": "image_preparation", "error": None}
+    j.append("INTENT", "campaign_stop", stop)
+    if fault != "pending":
+        j.append("COMMITTED", "campaign_stop", stop, {"quiescent": True})
+    if fault == "new_guest":
+        j.append("INTENT", "other", {})
+    if fault == "duplicate":
+        monkey = j.verify
+
+        def duplicate():
+            events, states = monkey()
+            return events + [next(e for e in events if e["event"] == "LAUNCH_INTENT")], states
+
+        j.verify = duplicate
+    try:
+        if fault:
+            with pytest.raises(RuntimeError):
+                recovery.verify_stopped_history(j, tmp_path)
+        else:
+            recovery.verify_stopped_history(j, tmp_path)
+    finally:
+        j.close()
+
+
+def test_package_intent_consumed_before_install(monkeypatch, tmp_path):
+    monkeypatch.setattr(boot, "gate", lambda: {"scenario": "image_preparation"})
+    monkeypatch.setattr(boot, "media", lambda v: None)
+    monkeypatch.setattr(boot, "ready", lambda: None)
+    monkeypatch.setattr(boot, "INPUT", tmp_path)
+    monkeypatch.setattr(boot, "Path", lambda s: tmp_path / Path(s).name)
+    (tmp_path / "guest-plan.json").write_text('{"pins":{}}')
+    (tmp_path / "guest-pins.json").write_text("{}")
+    calls = []
+
+    def interrupt(*args):
+        calls.append(True)
+        raise RuntimeError("injected crash")
+
+    monkeypatch.setattr(boot, "install_inputs", interrupt)
+    with pytest.raises(RuntimeError, match="injected"):
+        boot.prepare()
+    for _ in range(2):
+        with pytest.raises(FileExistsError):
+            boot.prepare()
+    assert calls == [True]
+
+
+def test_blocked_host_cli_exits_nonzero(monkeypatch, tmp_path, capsys):
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            "host",
+            "--bundle",
+            str(tmp_path),
+            "--approved-manifest-sha256",
+            "a" * 64,
+            "--install-and-qualify",
+        ],
+    )
+    monkeypatch.setattr(host, "ROOT", tmp_path)
+    monkeypatch.setattr(host.signal, "signal", lambda *a: None)
+    monkeypatch.setattr(host.os, "geteuid", lambda: 0)
+    with (tmp_path / "lock").open("w") as f:
+        monkeypatch.setattr(host.os, "open", lambda *a: f.fileno())
+        monkeypatch.setattr(host, "install", lambda *a: {"status": "BLOCKED", "report": "kept"})
+        with pytest.raises(SystemExit) as exc:
+            host.main()
+        assert exc.value.code == 1
+    assert json.loads(capsys.readouterr().out) == {"status": "BLOCKED", "report": "kept"}
+
+
+def test_clean_transport_cannot_override_failed_guest():
+    report = {
+        "status": "PASS",
+        "exit_status": 0,
+        "events": [{"event": "bootstrap_failure", "command_exit_status": 100}],
+    }
+    host.propagate_status(report)
+    assert report["vm_exit_status"] == 0 and report["status"] == "BLOCKED"
+    assert report["bootstrap_exit_status"] == 100 and report["exit_status"] != 0

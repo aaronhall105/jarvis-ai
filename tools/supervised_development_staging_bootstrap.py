@@ -7,7 +7,11 @@ precede every mutation. Package failure retains logs and powers off the guest.
 
 from __future__ import annotations
 
+import base64
+import fcntl
 import hashlib
+import shutil
+import uuid
 import json
 import os
 from pathlib import Path
@@ -36,24 +40,76 @@ def write_serial(raw, device="/dev/ttyS1"):
             raw = raw[written:]
 
 
-def checked(args, timeout=120):
-    with LOG.open("ab") as log:
-        log.write((repr(args) + "\n").encode())
+def checked(args, timeout=120, *, allowed=(0,)):
+    # Keep both byte streams even for a timeout, non-UTF8 output or partial write.
+    global LAST_COMMAND
+    directory = LOG.parent / ("jarvis-command-" + uuid.uuid4().hex)
+    directory.mkdir(mode=0o700)
+    LAST_COMMAND = directory
+    with (
+        LOG.open("ab") as log,
+        (directory / "stdout").open("xb") as out,
+        (directory / "stderr").open("xb") as err,
+    ):
+        log.write((json.dumps([str(directory), args]) + "\n").encode())
         log.flush()
-        return subprocess.run(
-            args,
-            check=True,
-            stdin=subprocess.DEVNULL,
-            stdout=log,
-            stderr=log,
-            timeout=timeout,
-            env={
-                "PATH": "/usr/sbin:/usr/bin:/sbin:/bin",
-                "LANG": "C.UTF-8",
-                "HOME": "/root",
-                "DEBIAN_FRONTEND": "noninteractive",
-            },
-        )
+        os.fsync(log.fileno())
+        try:
+            result = subprocess.run(
+                args,
+                stdin=subprocess.DEVNULL,
+                stdout=out,
+                stderr=err,
+                timeout=timeout,
+                env={
+                    "PATH": "/usr/sbin:/usr/bin:/sbin:/bin",
+                    "LANG": "C.UTF-8",
+                    "HOME": "/root",
+                    "DEBIAN_FRONTEND": "noninteractive",
+                    "NEEDRESTART_MODE": "l",
+                },
+            )
+        finally:
+            for stream in (out, err):
+                stream.flush()
+                os.fsync(stream.fileno())
+        log.write(f"exit {result.returncode}\n".encode())
+        log.flush()
+        os.fsync(log.fileno())
+        if result.returncode not in allowed:
+            result.check_returncode()
+            raise RuntimeError("unexpected_command_success")
+    return result
+
+
+def output(args, *, binary=False):
+    checked(args)
+    data = (LAST_COMMAND / "stdout").read_bytes()
+    return data if binary else data.decode()
+
+
+def command_evidence(directory):
+    if directory is None:
+        return {}
+    records = {"directory": str(directory)}
+    for name in ("stdout", "stderr"):
+        path = directory / name
+        if path.is_file():
+            size = path.stat().st_size
+            with path.open("rb") as f:
+                f.seek(max(0, size - 8192))
+                tail = f.read()
+            records[name] = {
+                "bytes": size,
+                "sha256": digest(path),
+                "tail": tail.decode(errors="replace"),
+            }
+            if size <= 128 * 1024:
+                records[name]["base64"] = base64.b64encode(path.read_bytes()).decode()
+    return records
+
+
+LAST_COMMAND = None
 
 
 def digest(path):
@@ -148,38 +204,191 @@ def reconstruction_probe(value, *, after_reboot):
     return {"first_boot": first, "second_boot": boot, "unit_sha256": descriptor["sha256"]}
 
 
+def package_state(text):
+    state = {}
+    for section in text.strip().split("\n\n"):
+        fields = dict(
+            line.split(": ", 1)
+            for line in section.splitlines()
+            if not line.startswith((" ", "\t")) and ": " in line
+        )
+        name = fields["Package"]
+        if fields["Status"] != "install ok installed" or name in state:
+            raise RuntimeError("unexpected_guest_package_state:" + name)
+        state[name] = fields["Version"]
+    return state
+
+
+def apt_command(packages, *, simulate, status=None):
+    args = [
+        "/usr/bin/apt-get",
+        "--yes",
+        "--no-download",
+        "--no-remove",
+        "--allow-downgrades",
+        "--no-install-recommends",
+        "-o",
+        "Dir::Etc::sourcelist=/dev/null",
+        "-o",
+        "Dir::Etc::sourceparts=-",
+        "-o",
+        "Dir::Cache::pkgcache=",
+        "-o",
+        "Dir::Cache::srcpkgcache=",
+        "-o",
+        "DPkg::Lock::Timeout=0",
+        "-o",
+        "Acquire::Retries=0",
+        "-o",
+        "Dpkg::Options::=--force-confold",
+    ]
+    if simulate:
+        args.append("--simulate")
+    if status is not None:
+        if not simulate:
+            raise RuntimeError("simulation_status_only")
+        args.extend(["-o", "Dir::State::status=" + str(status)])
+    return [*args, "install", *map(str, packages)]
+
+
+def changes(before, pins):
+    return {name: version for name, version in pins.items() if before.get(name) != version}
+
+
+def verify_plan(text, expected):
+    seen = {}
+    configured = {}
+    for line in text.splitlines():
+        if line.startswith(("Remv ", "Purg ")):
+            raise RuntimeError("unexpected_guest_package_removal")
+        if line.startswith(("Inst ", "Conf ")):
+            match = re.match(r"(Inst|Conf) ([^ ]+)(?: \[[^\]]+\])? \(([^ )]+)[ )]", line)
+            if not match:
+                raise RuntimeError("invalid_package_plan:" + line)
+            op, name, version = match.groups()
+            name = name.removesuffix(":amd64")
+            bucket = seen if op == "Inst" else configured
+            if name in bucket or expected.get(name) != version:
+                raise RuntimeError("unexpected_package_action:" + line)
+            bucket[name] = version
+    if seen != expected or configured != expected:
+        raise RuntimeError("incomplete_guest_package_plan")
+
+
+def require_idle_locks(paths):
+    # Probe only. APT/dpkg still acquire their native locks for the real operation.
+    for path in paths:
+        try:
+            fd = os.open(path, os.O_RDWR | os.O_NOFOLLOW | os.O_CLOEXEC)
+        except FileNotFoundError:
+            continue
+        try:
+            fcntl.lockf(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError as exc:
+            raise RuntimeError("guest_package_manager_busy:" + str(path)) from exc
+        finally:
+            os.close(fd)
+
+
+def ready():
+    # Never wait for cloud-init inside its own runcmd. This unit runs after final.
+    if (
+        output(
+            ["/usr/bin/systemctl", "show", "cloud-final.service", "-p", "ActiveState", "--value"]
+        ).strip()
+        != "active"
+    ):
+        raise RuntimeError("cloud_final_incomplete")
+    cloud = json.loads(output(["/usr/bin/cloud-init", "status", "--wait", "--format", "json"]))
+    if (
+        cloud.get("status") != "done"
+        or cloud.get("errors") != []
+        or cloud.get("recoverable_errors") != {}
+    ):
+        raise RuntimeError("cloud_init_not_ready")
+    for unit in (
+        "apt-daily.timer",
+        "apt-daily-upgrade.timer",
+        "apt-daily.service",
+        "apt-daily-upgrade.service",
+    ):
+        if (
+            output(["/usr/bin/systemctl", "show", unit, "-p", "ActiveState", "--value"]).strip()
+            != "inactive"
+        ):
+            raise RuntimeError("guest_apt_unit_not_idle:" + unit)
+    require_idle_locks(
+        (
+            "/var/lib/dpkg/lock-frontend",
+            "/var/lib/dpkg/lock",
+            "/var/cache/apt/archives/lock",
+            "/var/lib/apt/lists/lock",
+        )
+    )
+    audit = output(["/usr/bin/dpkg", "--audit"])
+    if audit.strip():
+        raise RuntimeError("guest_dpkg_audit_failed:" + audit)
+
+
+def verify_packages(expected):
+    state = package_state(Path("/var/lib/dpkg/status").read_text())
+    for name, version in expected.items():
+        actual = output(["/usr/bin/dpkg-query", "-W", "-f=${Version}", name])
+        if state.get(name) != version or actual != version:
+            raise RuntimeError("guest_package_mismatch:" + name)
+
+
+def install_inputs(packages, plan):
+    if gate()["scenario"] != "image_preparation":
+        raise RuntimeError("base_guest_required")
+    if not packages or len(packages) != len(plan["pins"]):
+        raise RuntimeError("offline_package_set_mismatch")
+    before = package_state(Path("/var/lib/dpkg/status").read_text())
+    if before != plan["initial"] or changes(before, plan["pins"]) != plan["changes"]:
+        raise RuntimeError("guest_image_package_state_changed")
+    for tool in plan["required_tools"]:
+        if not os.access(tool, os.X_OK) or not Path(tool).is_file():
+            raise RuntimeError("guest_maintainer_tool_missing:" + tool)
+    if not os.path.ismount("/boot") or not os.path.ismount("/boot/efi"):
+        raise RuntimeError("guest_boot_mounts_incomplete")
+    if shutil.disk_usage("/boot").free < 256 * 1024**2 or shutil.disk_usage("/").free < 4 * 1024**3:
+        raise RuntimeError("guest_install_space_insufficient")
+    verify_plan(output(apt_command(packages, simulate=True)), plan["changes"])
+    checked(apt_command(packages, simulate=False), timeout=900)
+    ready()
+    if package_state(Path("/var/lib/dpkg/status").read_text()) != {**before, **plan["pins"]}:
+        raise RuntimeError("unexpected_post_install_package_state")
+    verify_packages(plan["pins"])
+    for p in ("/boot/vmlinuz-7.0.0-48-generic", "/boot/initrd.img-7.0.0-48-generic"):
+        if not Path(p).stat().st_size:
+            raise RuntimeError("guest_kernel_artifact_missing:" + p)
+
+
 def prepare():
     value = gate()
+    if value["scenario"] != "image_preparation":
+        raise RuntimeError("base_guest_required")
     media(value)
     marker = Path("/var/lib/jarvis-staging-packages-complete.json")
     if marker.exists():
         raise RuntimeError("package_stage_already_completed_no_replay")
-    # All packages are authenticated and included. No repositories, downloads,
-    # package upgrades selected by current network state, or host mounts.
+    ready()
+    plan = json.loads((INPUT / "guest-plan.json").read_bytes())
+    if plan["pins"] != json.loads((INPUT / "guest-pins.json").read_bytes()):
+        raise RuntimeError("guest_pins_changed")
+    # Even an interrupted package command consumes this particular guest.
+    intent = marker.with_name("jarvis-staging-package-intent.json")
+    with intent.open("x") as stream:
+        json.dump(value, stream)
+        stream.flush()
+        os.fsync(stream.fileno())
+    fd = os.open(intent.parent, os.O_DIRECTORY | os.O_RDONLY)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
     packages = sorted(str(p) for p in (INPUT / "guest-debs").glob("*.deb"))
-    if not packages:
-        raise RuntimeError("offline_package_set_missing")
-    checked(
-        [
-            "/usr/bin/apt-get",
-            "--yes",
-            "--no-download",
-            "--allow-downgrades",
-            "--no-install-recommends",
-            "-o",
-            "Dir::Etc::sourcelist=/dev/null",
-            "-o",
-            "Dir::Etc::sourceparts=-",
-            "-o",
-            "Dpkg::Options::=--force-confold",
-            "install",
-            *packages,
-        ],
-        timeout=900,
-    )
-    audit = subprocess.check_output(["/usr/bin/dpkg", "--audit"], text=True)
-    if audit.strip():
-        raise RuntimeError("guest_dpkg_audit_failed:" + audit)
+    install_inputs(packages, plan)
     reconstruction_probe(value, after_reboot=False)
     # The official image assigns 995 to messagebus. Reserve the exact production
     # worker UID by moving only that fresh-image account to unused UID 990.
@@ -194,10 +403,10 @@ def prepare():
     else:
         raise RuntimeError("fresh_guest_uid_990_conflict")
     checked(["/usr/bin/systemctl", "stop", "dbus.service", "dbus.socket"])
-    alive = subprocess.run(["/usr/bin/pgrep", "-u", "995"], capture_output=True)
+    alive = checked(["/usr/bin/pgrep", "-u", "995"], allowed=(0, 1))
     if alive.returncode != 1:
         raise RuntimeError("fresh_messagebus_not_quiescent")
-    owned = subprocess.check_output(["/usr/bin/find", "/", "-xdev", "-uid", "995", "-print0"])
+    owned = output(["/usr/bin/find", "/", "-xdev", "-uid", "995", "-print0"], binary=True)
     checked(["/usr/sbin/usermod", "--uid", "990", "messagebus"])
     for raw in owned.split(b"\0"):
         if raw:
@@ -216,10 +425,10 @@ def prepare():
     unit = Path("/etc/systemd/system") / UNIT
     with unit.open("x") as f:
         f.write(
-            "[Unit]\nDescription=Offline Jarvis guest qualification\nAfter=local-fs.target\n"
+            "[Unit]\nDescription=Offline Jarvis guest qualification\nAfter=local-fs.target cloud-final.service\n"
             "[Service]\nType=oneshot\nExecStart=/usr/bin/python3 -I -B /usr/local/libexec/jarvis-staging-bootstrap.py qualify\n"
             "MemoryMax=4G\nMemorySwapMax=0\nCPUQuota=400%\nTasksMax=512\nTimeoutStartSec=1200\n"
-            "StandardOutput=journal\nStandardError=journal\n[Install]\nWantedBy=multi-user.target\n"
+            "StandardOutput=journal\nStandardError=journal\n[Install]\nWantedBy=cloud-final.service\n"
         )
     marker.write_text(
         json.dumps(
@@ -242,12 +451,8 @@ def qualify():
     if os.uname().release != "7.0.0-48-generic":
         raise RuntimeError("guest_kernel_not_production_version")
     expected = json.loads((INPUT / "guest-pins.json").read_bytes())
-    for name, version in expected.items():
-        actual = subprocess.check_output(
-            ["/usr/bin/dpkg-query", "-W", "-f=${Version}", name], text=True
-        )
-        if actual != version:
-            raise RuntimeError("guest_package_mismatch:" + name)
+    ready()
+    verify_packages(expected)
     if Path("/proc/swaps").read_text().count("\n") != 1:
         raise RuntimeError("guest_swap_enabled")
     parity = json.loads((INPUT / "host-parity.json").read_bytes())
@@ -266,7 +471,7 @@ def qualify():
         "kernel.unprivileged_userns_clone",
         "kernel.apparmor_restrict_unprivileged_userns",
     ):
-        if subprocess.check_output(["/usr/sbin/sysctl", "-n", name], text=True).strip() != "1":
+        if output(["/usr/sbin/sysctl", "-n", name]).strip() != "1":
             raise RuntimeError("guest_kernel_policy_mismatch:" + name)
     if value["scenario"] == "image_preparation":
         reconstruction = reconstruction_probe(value, after_reboot=True)
@@ -328,25 +533,26 @@ def qualify():
 
 
 def failure(exc):
-    # Even provisioning/import errors emit evidence and preserve the disk. No
-    # untrusted JSON gets interpreted by the host as a command or authority.
+    value = gate()
+    record = {
+        "run_id": value["run_id"],
+        "scenario": value["scenario"],
+        "source": value["harness_source"],
+        "sequence": 0,
+        "event": "bootstrap_failure",
+        "status": "BLOCKED",
+        "error": repr(exc)[:16000],
+        "traceback": traceback.format_exc()[-16000:],
+        "command_exit_status": getattr(exc, "returncode", None),
+        "operation": sys.argv[1:],
+    }
     try:
-        value = gate()
-        raw = json.dumps(
-            {
-                "run_id": value["run_id"],
-                "scenario": value["scenario"],
-                "source": value["harness_source"],
-                "sequence": 0,
-                "event": "bootstrap_failure",
-                "status": "BLOCKED",
-                "error": repr(exc),
-                "traceback": traceback.format_exc()[-16000:],
-            },
-            sort_keys=True,
-            separators=(",", ":"),
-        ).encode()
-        message = (
+        try:
+            record["command_logs"] = command_evidence(LAST_COMMAND)
+        except Exception as error:
+            record["log_collection_error"] = repr(error)
+        raw = json.dumps(record, sort_keys=True, separators=(",", ":")).encode()
+        write_serial(
             b"JARVIS_STAGING_V1 "
             + str(len(raw)).encode()
             + b" "
@@ -355,13 +561,14 @@ def failure(exc):
             + raw
             + b"\n"
         )
-        write_serial(message)
-        with LOG.open("ab") as f:
-            f.write(traceback.format_exc().encode())
-        subprocess.run(["/usr/bin/systemctl", "poweroff"], timeout=15, check=False)
-    except Exception:
-        # The host has its own bounded timeout/console/disk evidence collector.
-        pass
+    finally:
+        try:
+            with LOG.open("ab") as f:
+                f.write(record["traceback"].encode())
+                f.flush()
+                os.fsync(f.fileno())
+        finally:
+            subprocess.run(["/usr/bin/systemctl", "poweroff"], timeout=15, check=False)
 
 
 def main():
@@ -374,7 +581,10 @@ def main():
             return qualify()
         raise RuntimeError("invalid_guest_bootstrap_operation")
     except Exception as exc:
-        failure(exc)
+        try:
+            failure(exc)
+        except Exception:
+            traceback.print_exc()
         return 1
 
 

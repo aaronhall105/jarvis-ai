@@ -513,27 +513,31 @@ def seed(value, run_id, scenario, target):
                 "content": "datasource_list: [ NoCloud ]\nnetwork: {config: disabled}\n",
             },
         ],
-        "runcmd": (
-            [
-                [
-                    "/usr/bin/python3",
-                    "-I",
-                    "-B",
-                    "/usr/local/libexec/jarvis-staging-bootstrap.py",
-                    "prepare",
-                ]
-            ]
-            if scenario == "image_preparation"
-            else [
-                [
-                    "/usr/bin/systemctl",
-                    "start",
-                    "--no-block",
-                    "jarvis-staging-qualification.service",
-                ]
-            ]
-        ),
+        # Guest only. Prevent new scheduled transactions, never kill package
+        # operations, remove locks or wait for cloud-final from inside itself.
+        "bootcmd": [["/usr/bin/systemctl", "stop", "apt-daily.timer", "apt-daily-upgrade.timer"]],
+        "runcmd": [
+            ["/usr/bin/systemctl", "start", "--no-block", "jarvis-staging-qualification.service"]
+        ],
     }
+    if scenario == "image_preparation":
+        unit = "jarvis-staging-prepare.service"
+        config["write_files"].append(
+            {
+                "path": "/etc/systemd/system/" + unit,
+                "permissions": "0644",
+                "owner": "root:root",
+                "content": (
+                    "[Unit]\nDescription=Offline Jarvis guest preparation\nAfter=local-fs.target cloud-final.service\n"
+                    "[Service]\nType=oneshot\nRestart=no\nTimeoutStartSec=1500\n"
+                    "ExecStart=/usr/bin/python3 -I -B /usr/local/libexec/jarvis-staging-bootstrap.py prepare\n"
+                ),
+            }
+        )
+        config["runcmd"] = [
+            ["/usr/bin/systemctl", "daemon-reload"],
+            ["/usr/bin/systemctl", "start", "--no-block", unit],
+        ]
     (target / "user-data").write_text("#cloud-config\n" + json.dumps(config))
     (target / "meta-data").write_text(
         json.dumps({"instance-id": run_id, "local-hostname": "jarvis-staging"})
@@ -822,8 +826,36 @@ def run_vm(value, scenario, base, evidence, *, before_launch=None, known_units=(
             and events[0].get("authority_initialized") is False
         )
         result["status"] = "PREPARED" if prepared else "BLOCKED"
+    propagate_status(result)
     save_new(evidence / "report.json", result)
     return result
+
+
+def propagate_status(result):
+    # A successful systemd/QEMU exit only proves clean transport shutdown.
+    # Keep it separate from the success of preparation or qualification.
+    result["vm_exit_status"] = result["exit_status"]
+    failure = next((e for e in result["events"] if e.get("event") == "bootstrap_failure"), None)
+    if failure is not None:
+        result["status"] = "BLOCKED"
+        code = failure.get("command_exit_status")
+        result["bootstrap_exit_status"] = code
+        label = "Guest bootstrap failed"
+        if type(code) is int:
+            label += f" (command exit {code})"
+        details = failure.get("command_logs")
+        if isinstance(details, dict):
+            for key in ("stderr", "stdout"):
+                stream = details.get(key)
+                if isinstance(stream, dict) and stream.get("tail"):
+                    label += "\n" + str(stream["tail"])[-3000:]
+        result["error"] = "\n".join(
+            filter(None, [result.get("error"), label, str(failure.get("error", ""))[:500]])
+        )
+    if result["status"] == "BLOCKED":
+        result["exit_status"] = 1
+        if not result.get("error"):
+            result["error"] = "Guest did not meet the required checks"
 
 
 def collect_diagnostics(evidence):
@@ -986,6 +1018,8 @@ def main():
             "qualification": "NOT_RUN",
         }
     print(json.dumps(result, indent=2))
+    if args.install_and_qualify and result["status"] != "PASS":
+        raise SystemExit(1)
 
 
 if __name__ == "__main__":

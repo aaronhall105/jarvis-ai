@@ -180,3 +180,126 @@ def preserve(host, observation, transaction):
         transaction / "recovery-preserved.json",
         {"path": str(destination), "predecessor": PREDECESSOR, "original_evidence_unchanged": True},
     )
+
+
+# The first recovery already preserved PREDECESSOR. This is a new campaign,
+# never a resume of its failed base, and never a second archival operation.
+RETAINED = {
+    "transaction": "fb6a93cb-ebdd-4b58-9458-7b70b299a5ce",
+    "attempt": "eece9e79c9624c128349d4c0fefb346a",
+    "source": "1a745bfe7b91bd374ab56c15877fd554811a80a7",
+    "manifest": "9f28d792fe6f9943ebfed85c99fa11d4af4d39063c8b2abe296ccc68b496e97f",
+    "report": "a6f8917900fdf1182fc3a37913858bed807641fdfd7cba9bec30409d0e4204bf",
+    "base": "f7cd8c0db0a12ae87f3c6391b55c87cf828b287d9185064c1c717968ae43f650",
+    "serial": "8a9e9e6efb9442e24a7415b75dc487ddb53ef408053d07712c572bf8d63c7027",
+    "observation": "1b56cecd1494f97395f82f6bfac6feae6548146a1dee2337967592d6405017dc",
+    "receipt": "699610c633e2f97937d1c1fd5956d1b96535b49f5c596acaeef6bd865e661269",
+}
+
+
+def verify_stopped_history(journal, prior):
+    from tools.supervised_development_staging import SCENARIOS
+
+    events, states = journal.verify()
+    require(
+        set(states) == {"bundle", "legacy_preservation", "base", "campaign_stop"}
+        and all(s["event"] == "COMMITTED" for s in states.values())
+        and not any(s in states for s in SCENARIOS),
+        "retained_campaign_not_terminal",
+    )
+    stop = states["campaign_stop"]
+    require(
+        stop["input"] == {"stage": "base", "scenario": "image_preparation", "error": None}
+        and stop["result"] == {"quiescent": True},
+        "retained_stop_not_proven",
+    )
+    require(
+        states["base"]["result"] == {"report_sha256": RETAINED["base"]}
+        and states["legacy_preservation"]["result"]
+        == {
+            "required": True,
+            "receipt_sha256": RETAINED["receipt"],
+            "observation_sha256": RETAINED["observation"],
+        },
+        "retained_receipt_changed",
+    )
+    launches = [e for e in events if e["event"] == "LAUNCH_INTENT"]
+    require(
+        len(launches) == 1
+        and launches[0]["stage"] == "base"
+        and launches[0]["result"]
+        == read_json(prior / "launch-base.json")
+        == read_json(prior / "base/runtime-unit.json"),
+        "unexpected_retained_launch",
+    )
+
+
+def retained_checkpoint(host, value):
+    from tools.supervised_development_staging_campaign import identity
+    from tools.supervised_development_staging_journal import Journal
+
+    require(
+        value["continuation"] == PREDECESSOR and value["retained_campaign"] == RETAINED,
+        "unapproved_retained_campaign",
+    )
+    prior = host.EVIDENCE / RETAINED["transaction"]
+    installed = host.ROOT_PARENT / RETAINED["manifest"]
+    require(prior.is_dir() and installed != host.ROOT, "retained_campaign_reuse_forbidden")
+    for name, key in [
+        ("attempts/" + RETAINED["attempt"] + "/report.json", "report"),
+        ("base/report.json", "base"),
+        ("base/serial.raw", "serial"),
+        ("recovery-inspection.json", "observation"),
+        ("recovery-preserved.json", "receipt"),
+    ]:
+        trusted(prior / name)
+        require(
+            sha_file(prior / name) == RETAINED[key], "retained_campaign_evidence_changed:" + key
+        )
+    old = host.validate_bundle(installed / "bundle", RETAINED["manifest"])
+    require(old["harness_source"] == RETAINED["source"], "retained_source_changed")
+    original = host.ROOT_PARENT / PREDECESSOR["manifest_sha256"]
+    host.validate_bundle(original / "bundle", PREDECESSOR["manifest_sha256"])
+    first = host.EVIDENCE / PREDECESSOR["transaction"]
+    require(
+        sha_file(original / "input.iso")
+        == read_json(first / "installed-assets.json")["input_iso_sha256"],
+        "predecessor_iso_changed",
+    )
+    saved = read_json(prior / "recovery-inspection.json", 32 * 1024**2)
+    require(
+        saved["predecessor"] == PREDECESSOR
+        and inventory(first) == saved["original_evidence"]
+        and inventory(prior / "predecessor-unbooted-state") == saved["retained_work"],
+        "predecessor_archive_changed",
+    )
+    disk = prior / "base/guest-state"
+    require(
+        not disk.is_symlink()
+        and read_json(disk / "staging-owner.json")
+        == {
+            "scenario": "image_preparation",
+            "source": RETAINED["source"],
+            "evidence": str(prior / "base"),
+        },
+        "retained_guest_identity_changed",
+    )
+    overlay = disk / "guest.qcow2"
+    require(
+        overlay.is_file() and not overlay.is_symlink() and overlay.stat().st_nlink == 1,
+        "retained_overlay_missing",
+    )
+    db = installed / "checkpoints.sqlite3"
+    trusted(db)
+    expected = {**identity(old, RETAINED["manifest"]), "transaction": RETAINED["transaction"]}
+    j = Journal(db, expected, read_only=True)
+    try:
+        verify_stopped_history(j, prior)
+    finally:
+        j.close()
+    return {
+        "required": True,
+        "retained_campaign": RETAINED,
+        "journal_sha256": sha_file(db),
+        "overlay_sha256": sha_file(overlay),
+    }

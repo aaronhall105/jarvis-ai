@@ -33,6 +33,12 @@ IMAGE = "ubuntu-26.04-server-cloudimg-amd64.img"
 
 def offline_guest_closure(image, digest, packages, evidence):
     from tools.supervised_development_staging_image import export_partition
+    from tools.supervised_development_staging_bootstrap import (
+        apt_command,
+        package_state,
+        changes,
+        verify_plan,
+    )
 
     with tempfile.TemporaryDirectory(prefix="jarvis-authenticated-image-") as temporary:
         partition = Path(temporary) / "root.raw"
@@ -60,32 +66,61 @@ def offline_guest_closure(image, digest, packages, evidence):
             if name in pins:
                 raise RuntimeError("duplicate_guest_package")
             pins[name] = version
-        command = [
-            "apt-get",
-            "--simulate",
-            "--no-download",
-            "--no-install-recommends",
-            "--allow-downgrades",
-            "-o",
-            "Dir::Etc::sourcelist=/dev/null",
-            "-o",
-            "Dir::Etc::sourceparts=-",
-            "-o",
-            "Dir::State::status=" + str(status),
-            "install",
-            *map(str, packages),
+        required_tools = [
+            "/usr/sbin/depmod",
+            "/usr/bin/dracut",
+            "/usr/sbin/update-grub",
+            "/usr/bin/linux-update-symlinks",
+            "/usr/bin/dpkg-trigger",
+            "/usr/bin/run-parts",
+            "/usr/bin/deb-systemd-invoke",
+            "/usr/bin/perl",
+            "/usr/bin/cloud-init",
+            "/usr/bin/systemd-sysusers",
+            "/etc/kernel/postinst.d/dracut",
+            "/etc/kernel/postinst.d/zz-update-grub",
+            "/usr/sbin/dpkg-preconfigure",
         ]
-        simulated = subprocess.run(command, capture_output=True, text=True, timeout=120)
-        (evidence / "guest-package-simulation.txt").write_text(simulated.stdout + simulated.stderr)
+        for tool in required_tools:
+            info = subprocess.check_output(
+                ["debugfs", "-R", "stat " + tool, str(partition)],
+                stderr=subprocess.PIPE,
+                text=True,
+                timeout=10,
+            )
+            if not re.match(
+                r"Inode: [0-9]+ +Type: (regular|symlink) +Mode: +0[57][0-7][0-7]", info
+            ):
+                raise RuntimeError("missing_guest_maintainer_requirement:" + tool)
+        initial = package_state(status.read_text())
+        expected = changes(initial, pins)
+        command = apt_command(packages, simulate=True, status=status)
+        simulated = subprocess.run(
+            command,
+            capture_output=True,
+            text=True,
+            timeout=120,
+            env={
+                "PATH": "/usr/sbin:/usr/bin:/sbin:/bin",
+                "LANG": "C.UTF-8",
+                "HOME": "/nonexistent",
+            },
+        )
+        (evidence / "guest-package-simulation.txt").write_text(simulated.stdout)
+        (evidence / "guest-package-simulation.stderr").write_text(simulated.stderr)
         if simulated.returncode:
             raise RuntimeError("offline_guest_dependency_closure_failed")
-        for line in simulated.stdout.splitlines():
-            if line.startswith("Remv "):
-                raise RuntimeError("unexpected_guest_package_removal")
-            if line.startswith("Inst "):
-                match = re.match(r"Inst ([^ ]+)(?: \[[^\]]+\])? \(([^ ]+) ", line)
-                if not match or pins.get(match.group(1).split(":")[0]) != match.group(2):
-                    raise RuntimeError("unpackaged_guest_dependency:" + line)
+        verify_plan(simulated.stdout, expected)
+        save_new(
+            evidence / "guest-plan.json",
+            {
+                "initial": initial,
+                "pins": pins,
+                "changes": expected,
+                "required_tools": required_tools,
+                "image_sha256": digest,
+            },
+        )
         save_new(
             evidence / "authenticated-guest-closure.json",
             {
@@ -233,6 +268,7 @@ def prepare(inputs: Path, destination: Path, *, continue_predecessor=False):
         evidence,
     )
     save_new(media / "guest-pins.json", pins, mode=0o644)
+    shutil.copyfile(evidence / "guest-plan.json", media / "guest-plan.json")
     save_new(evidence / "authenticated-inputs-v1.json", proof)
     for package in proof["packages"].values():
         for field in ("index", "release"):
@@ -384,9 +420,10 @@ def prepare(inputs: Path, destination: Path, *, continue_predecessor=False):
     )
     value = contract()
     if continue_predecessor:
-        from tools.supervised_development_staging_recovery import PREDECESSOR
+        from tools.supervised_development_staging_recovery import PREDECESSOR, RETAINED
 
         value["continuation"] = PREDECESSOR
+        value["retained_campaign"] = RETAINED
     asset_hashes = {
         "verified_base_image": sha_file(destination / IMAGE),
         "signed_package_inventory": sha_file(evidence / "authenticated-inputs-v1.json"),

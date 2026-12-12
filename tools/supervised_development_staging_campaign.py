@@ -172,6 +172,10 @@ def verify_vm_report(host, value, scenario, evidence, launch):
         require(report["run_id"] == launch["result"]["run_id"], "report_run_changed")
     if report["status"] in ("PASS", "PREPARED"):
         require(
+            not any(e.get("event") == "bootstrap_failure" for e in report.get("events", [])),
+            "guest_bootstrap_failure_cannot_pass",
+        )
+        require(
             report["status"] == ("PREPARED" if scenario == "image_preparation" else "PASS"),
             "wrong_terminal_status",
         )
@@ -506,6 +510,8 @@ def qualify_stage(host, value, journal, transaction, scenario, base, base_sha, a
     row = {**row, "evidence_directory": str(evidence)}
     if is_base:
         result["base_preparation"] = row
+        if row.get("error"):
+            result["error"] = row["error"]
     else:
         results.append(row)
 
@@ -533,6 +539,16 @@ def qualify_stage(host, value, journal, transaction, scenario, base, base_sha, a
 
 
 def preserve_predecessor(host, value, transaction):
+    if value.get("retained_campaign"):
+        work = host.STATE / "run"
+        require(not work.exists() and not work.is_symlink(), "previous_guest_work_present")
+        require(
+            not host.RUNTIME_UNIT.exists()
+            and not host.RUNTIME_UNIT.is_symlink()
+            and host.unit_state()["LoadState"] == "not-found",
+            "previous_runtime_unit_present",
+        )
+        return recovery.retained_checkpoint(host, value)
     if not value.get("continuation"):
         require(not (host.STATE / "run").exists(), "unreviewed_predecessor_work")
         return {"required": False}
@@ -657,7 +673,11 @@ def install(host, directory, digest):
         )
 
         def verify_recovery(r):
-            if r["required"]:
+            if value.get("retained_campaign"):
+                require(
+                    r == recovery.retained_checkpoint(host, value), "retained_checkpoint_changed"
+                )
+            elif r["required"]:
                 require(
                     sha_file(transaction / "recovery-preserved.json") == r["receipt_sha256"]
                     and sha_file(transaction / "recovery-inspection.json")

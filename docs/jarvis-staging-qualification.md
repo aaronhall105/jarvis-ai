@@ -436,3 +436,40 @@ The probe retires the unit and the host checks the serial proof against its own
 launch digest. Only an approved real VM run can qualify this behavior. The local
 crash matrices use fault injection with reopened journals and a synthetic guest
 transport alongside real subprocess termination and user manager tests.
+
+### Guest package readiness and failure evidence
+
+The first guest under the fail-fast harness stopped during image preparation.
+Its serial frame contained APT exit 100 and a Python traceback. It did not
+contain APT's error stream. The seed ran preparation inside cloud-final.
+Shutdown could therefore overlap cloud-init's remaining work. This timing
+alone cannot establish a package lock conflict. The clean QEMU exit records
+transport shutdown only. None of the 21 qualification scenarios ran.
+
+The revised seed queues a separate oneshot service without waiting in
+cloud-init. Preparation and qualification both run after cloud-final. The
+post-kernel-boot service is wanted by cloud-final itself, avoiding an ordering
+cycle with multi-user.target. Guest-only boot commands stop APT timers.
+Readiness checks cloud-init completion, timer and service inactivity, advisory
+locks and the dpkg audit. APT still takes its own locks. No process is killed
+to free a lock and no package manager lock is deleted. The package intent is
+exclusive and durable before invoking the installer. Failure consumes the realm.
+
+Preparation extracts the signed base image's package status without mounting
+or starting it. The package plan pins the initial versions, target versions,
+expected changes and required maintainer tools. Both preparation and the
+fresh guest check all simulated unpack and configuration operations. The
+guest verifies boot mounts, free space, installed status, versions, kernel
+image and initrd. Simulation cannot test package maintainer script execution.
+
+The guest keeps complete stdout and stderr in separate files per bootstrap
+command. The bootstrap log indexes those files. Failure frames carry byte
+counts, hashes, tails and full base64 streams up to 128 KiB per stream.
+Longer streams remain complete on the retained disk. The host distinguishes
+VM transport status, failed command status and the overall stage exit.
+A blocked campaign prints its report path and exits unsuccessfully.
+
+A new manifest must authenticate the previously stopped campaign, its
+read-only journal, the original archive and the old launch and failure
+receipts. It reuses the preserved archive in place. It never attaches the
+failed overlay, restarts the old realm or replays its package operation.

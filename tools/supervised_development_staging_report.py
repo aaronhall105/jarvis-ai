@@ -21,7 +21,7 @@ def summary(results):
             None,
         )
         final = events[-1] if events else {}
-        reason = (failed or {}).get("name") or final.get("error") or record.get("error") or ""
+        reason = (failed or {}).get("name") or record.get("error") or final.get("error") or ""
         rows.append(
             {
                 "scenario": name,

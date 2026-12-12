@@ -32,9 +32,11 @@ def sync_directory(path):
 
 
 class Journal:
-    def __init__(self, path: Path, identity: dict, *, create=False):
+    def __init__(self, path: Path, identity: dict, *, create=False, read_only=False):
         self.path = path
         self.identity = identity
+        if read_only and (create or any(path.parent.glob(path.name + "-*"))):
+            raise RuntimeError("unsafe_retained_journal_state")
         if create:
             if path.exists() or path.is_symlink():
                 raise RuntimeError("journal_already_exists")
@@ -66,9 +68,13 @@ class Journal:
             sync_directory(path.parent)
         if path.is_symlink() or not path.is_file() or path.stat().st_nlink != 1:
             raise RuntimeError("unsafe_staging_journal")
-        self.db = sqlite3.connect(path, timeout=10, isolation_level=None)
-        self.db.execute("PRAGMA synchronous=FULL")
-        self.db.execute("PRAGMA journal_mode=DELETE")
+        if read_only:
+            self.db = sqlite3.connect(path.as_uri() + "?mode=ro&immutable=1", uri=True)
+            self.db.execute("PRAGMA query_only=ON")
+        else:
+            self.db = sqlite3.connect(path, timeout=10, isolation_level=None)
+            self.db.execute("PRAGMA synchronous=FULL")
+            self.db.execute("PRAGMA journal_mode=DELETE")
         if self.db.execute("PRAGMA integrity_check").fetchone()[0] != "ok":
             raise RuntimeError("staging_journal_corrupt")
         row = self.db.execute("SELECT value FROM meta WHERE name='identity'").fetchone()
