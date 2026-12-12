@@ -482,7 +482,7 @@ def seed(value, run_id, scenario, target):
             "media_sha256",
         )
     }
-    run.update(run_id=run_id, scenario=scenario)
+    run.update(run_id=run_id, scenario=scenario, manifest_digest=ROOT.name)
     bootstrap = (
         ROOT / "bundle/media/source/tools/supervised_development_staging_bootstrap.py"
     ).read_text()
@@ -618,6 +618,24 @@ def reconstruct_unit(run_id, evidence, source, known_digests=()):
     require(sha_file(RUNTIME_UNIT) == digest, "runtime_unit_publication_changed")
     command(["systemctl", "daemon-reload"])
     require(prepare_unit()["LoadState"] == "loaded", "runtime_unit_not_loaded")
+    loaded = command(
+        [
+            "systemctl",
+            "show",
+            UNIT,
+            "-p",
+            "FragmentPath",
+            "-p",
+            "DropInPaths",
+            "-p",
+            "NeedDaemonReload",
+        ]
+    )
+    require(
+        sorted(loaded.splitlines())
+        == sorted(["FragmentPath=" + str(RUNTIME_UNIT), "DropInPaths=", "NeedDaemonReload=no"]),
+        "runtime_unit_overridden",
+    )
     return descriptor
 
 
@@ -711,6 +729,14 @@ def run_vm(value, scenario, base, evidence, *, before_launch=None, known_units=(
         descriptor = reconstruct_unit(run_id, evidence, value["harness_source"], known_units)
         phase = "vm_start"
         require(before_launch is not None, "durable_launch_authorization_required")
+        from tools.supervised_development_staging_journal import sync_directory
+
+        sync_directory(STATE)
+        require(
+            read_json(work / "staging-owner.json")
+            == {"source": value["harness_source"], "scenario": scenario, "evidence": str(evidence)},
+            "launch_owner_changed",
+        )
         before_launch(descriptor)
         start_requested = True
         # Type=exec makes this return after exec, not while a start job is queued.
@@ -745,6 +771,7 @@ def run_vm(value, scenario, base, evidence, *, before_launch=None, known_units=(
                     collector.feed(chunk)
                 else:
                     raise TimeoutError("vm_runtime_deadline")
+                os.fsync(raw.fileno())
         phase = "exit_verification"
         while time.monotonic() < deadline:
             state = unit_state()

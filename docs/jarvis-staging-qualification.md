@@ -393,3 +393,36 @@ isolated campaign. Early failures receive their own retained launcher log; each
 attempt receives a new report. No production installation or authority changes
 are authorized by a staging PASS. PR169 must remain unmerged until actual guest
 qualification evidence is obtained and reviewed.
+
+### Crash recovery and trust boundary
+
+The host writes and checks the private owner marker before launch. It commits
+LAUNCH_INTENT with SQLite FULL synchronization, then exclusively writes and
+synchronizes a matching launch record in the evidence directory before asking
+systemd to start. A crash between the two records consumes that launch. A
+surviving file with no matching intent blocks recovery. The journal has no
+generic retry callback. Preparation retries are limited to copies, preservation,
+conversion and cleanup. Missing or invalid terminal proof permanently fences the
+scenario. Cleanup has a separate checkpoint. Stop failures, unknown work and
+marker mismatches halt the campaign without allowing another start. Only after
+verified cleanup may unrelated scenarios proceed. A completed checkpoint is
+revalidated without touching the working directory of a later run.
+
+The host OS, administrator, protected directories and storage durability are
+trusted. SQLite integrity checks, triggers, the local SHA256 chain and the second
+launch record detect partial damage and inconsistent rollback. They provide no
+external authenticated anchor. A privileged root user can replace the database,
+recompute the chain, change code and evidence together, or restore an older
+consistent snapshot. The design cannot guarantee replay prevention after such a
+rewrite or total rollback. If host integrity is in doubt, stop and reconcile
+against independently retained evidence before authorizing any fresh campaign.
+
+The base guest runs an additional mandatory systemd probe on either side of its
+existing kernel reboot. It uses the authenticated source to publish the same VM
+unit without starting a nested guest. It checks the loaded fragment, absence of
+overrides and inactive state. After reboot the volatile file must be absent,
+the boot ID must differ and reconstruction must match the persistent descriptor.
+The probe retires the unit and the host checks the serial proof against its own
+launch digest. Only an approved real VM run can qualify this behavior. The local
+crash matrices use fault injection with reopened journals and a synthetic guest
+transport alongside real subprocess termination and user manager tests.

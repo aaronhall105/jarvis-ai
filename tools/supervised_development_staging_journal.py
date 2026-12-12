@@ -190,7 +190,7 @@ class Journal:
             None,
         )
 
-    def perform(self, name, inputs, effect, verify, *, recover=None):
+    def perform(self, name, inputs, effect, verify):
         previous = self.stage(name)
         if previous:
             if previous["input"] != inputs:
@@ -200,14 +200,7 @@ class Journal:
                 return previous["result"]
             if previous["event"] == "INTERRUPTED":
                 raise InterruptedStage("interrupted_stage_requires_new_reviewed_campaign:" + name)
-            if recover is None:
-                raise InterruptedStage("uncertain_stage_never_replayed:" + name)
-            # A read-only recovery callback must prove the intended artifact
-            # completed. It may not execute the original operation.
-            result = recover()
-            verify(result)
-            self.append("COMMITTED", name, inputs, result)
-            return result
+            raise InterruptedStage("uncertain_stage_never_replayed:" + name)
         self.append("INTENT", name, inputs)
         result = effect()
         verify(result)

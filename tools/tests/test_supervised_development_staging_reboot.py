@@ -146,9 +146,9 @@ def test_fresh_sessions_do_not_resume_uncertain_work(journal):
 
 
 def test_preparation_can_resume_but_not_after_launch(journal):
-    journal.append("INTENT", "copy", {"digest": "d"})
+    journal.append("INTENT", "bundle", {"digest": "d"})
     assert campaign.preparation(
-        journal, "copy", {"digest": "d"}, lambda: {"ok": True}, lambda r: None
+        journal, "bundle", {"digest": "d"}, lambda: {"ok": True}, lambda r: None
     ) == {"ok": True}
     journal.append("INTENT", "guest", {})
     journal.append("LAUNCH_INTENT", "guest", {}, {"run_id": "id"})
@@ -198,7 +198,8 @@ def test_terminal_blocked_report_adopted_without_reexecution(journal, tmp_path):
     target = tx / "scenario"
     target.mkdir(parents=True)
     io.save_new(
-        target / "report.json", {"source": "fixture", "scenario": "scenario", "status": "BLOCKED"}
+        target / "report.json",
+        {"source": "fixture", "scenario": "scenario", "status": "BLOCKED", "run_id": "id"},
     )
     inputs = {"scenario": "scenario", "base_sha256": "base", "source": "fixture"}
     journal.append("INTENT", "scenario", inputs)
@@ -245,12 +246,18 @@ def test_reconstruct_missing_runtime_only_from_approved_generator(monkeypatch, t
         host, "prepare_unit", lambda: {"LoadState": "loaded" if unit.exists() else "not-found"}
     )
     commands = []
-    monkeypatch.setattr(host, "command", lambda a: commands.append(a))
+
+    def manager(a):
+        commands.append(a)
+        if a[1] == "show":
+            return f"FragmentPath={unit}\nDropInPaths=\nNeedDaemonReload=no\n"
+
+    monkeypatch.setattr(host, "command", manager)
     run = str(uuid.uuid4())
     descriptor = host.reconstruct_unit(run, evidence, "approved-source")
     assert unit.read_text() == host.vm_unit(run) == descriptor["content"]
     assert descriptor["sha256"] == hashlib.sha256(unit.read_bytes()).hexdigest()
-    assert commands == [["systemctl", "daemon-reload"]]
+    assert [a[1] for a in commands] == ["daemon-reload", "show"]
     assert io.read_json(evidence / "runtime-unit.json") == descriptor
 
 
@@ -321,7 +328,7 @@ def test_retirement_genuine_manager_error_preserves_definition(monkeypatch, tmp_
     assert unit.exists()
 
 
-@pytest.mark.parametrize("interrupt", [False, True])
+@pytest.mark.parametrize("interrupt", [False, True, "lost_checkpoint", "same_boot", "changed_unit"])
 def test_complete_campaign_orchestration_and_resume_with_synthetic_transport(
     monkeypatch, tmp_path, interrupt
 ):
@@ -374,6 +381,7 @@ def test_complete_campaign_orchestration_and_resume_with_synthetic_transport(
     calls = []
     h = SimpleNamespace(
         ROOT_PARENT=root_parent,
+        RUNTIME_UNIT=tmp_path / "vm.service",
         ROOT=root_parent / digest,
         EVIDENCE=evidence,
         STATE=state,
@@ -416,8 +424,16 @@ def test_complete_campaign_orchestration_and_resume_with_synthetic_transport(
             "sha256": hashlib.sha256(content.encode()).hexdigest(),
         }
         io.save_new(target / "runtime-unit.json", descriptor)
+        work = state / "run"
+        work.mkdir()
+        io.save_new(
+            work / "staging-owner.json",
+            {"source": "fixture", "scenario": scenario, "evidence": str(target)},
+        )
+        (work / "guest.qcow2").write_bytes(b"synthetic guest")
+
         before_launch(descriptor)
-        if interrupt and scenario == SCENARIOS[0]:
+        if interrupt is True and scenario == SCENARIOS[0]:
             raise RuntimeError("simulated collector process interruption")
         events = []
 
@@ -438,6 +454,11 @@ def test_complete_campaign_orchestration_and_resume_with_synthetic_transport(
                     "event": "prepared",
                     "kernel": value["guest"]["kernel"],
                     "authority_initialized": False,
+                    "reconstruction": {
+                        "first_boot": str(uuid.uuid4()),
+                        "second_boot": str(uuid.uuid4()),
+                        "unit_sha256": descriptor["sha256"],
+                    },
                 }
             )
         else:
@@ -461,6 +482,12 @@ def test_complete_campaign_orchestration_and_resume_with_synthetic_transport(
                     "assertion_count": len(names),
                 }
             )
+        if scenario == "image_preparation":
+            proof = events[0]["reconstruction"]
+            if interrupt == "same_boot":
+                proof["second_boot"] = proof["first_boot"]
+            if interrupt == "changed_unit":
+                proof["unit_sha256"] = "b" * 64
         (target / "serial.raw").write_bytes(b"".join(io.frame(e) for e in events))
         io.save_new(target / "started-unit.json", {"InvocationID": run})
         io.save_new(target / "terminal-unit.json", {"InvocationID": run})
@@ -474,21 +501,24 @@ def test_complete_campaign_orchestration_and_resume_with_synthetic_transport(
                 "events": events,
             },
         )
-        work = state / "run"
-        work.mkdir()
-        io.save_new(
-            work / "staging-owner.json",
-            {"source": "fixture", "scenario": scenario, "evidence": str(target)},
-        )
-        (work / "guest.qcow2").write_bytes(b"synthetic guest")
+
+        if interrupt == "lost_checkpoint" and scenario == SCENARIOS[0]:
+            raise PowerCut()
 
     h.run_vm = vm
     first = campaign.install(h, directory, digest)
     assert first["status"] == ("BLOCKED" if interrupt else "PASS")
+    if interrupt in ("same_boot", "changed_unit"):
+        assert "guest_reconstruction_not_proven" in io.read_json(Path(first["report"]))["error"]
+        assert calls == ["image_preparation"]
+        return
     original_calls = calls.copy()
     second = campaign.install(h, directory, digest)
-    assert second["status"] == ("BLOCKED" if interrupt else "PASS")
-    if interrupt:
+    assert second["status"] == ("BLOCKED" if interrupt is True else "PASS")
+    if interrupt == "lost_checkpoint":
+        assert all(calls.count(s) == 1 for s in SCENARIOS)
+        assert io.read_json(Path(second["report"]))["coverage"]["passed"] == 21
+    elif interrupt:
         assert calls.count(SCENARIOS[0]) == 1  # uncertain execution was never repeated
         assert all(calls.count(s) == 1 for s in SCENARIOS[1:])
         assert io.read_json(Path(second["report"]))["coverage"]["passed"] == 20
@@ -497,3 +527,229 @@ def test_complete_campaign_orchestration_and_resume_with_synthetic_transport(
         assert io.read_json(Path(second["report"]))["coverage"]["passed"] == 21
     assert calls.count("image_preparation") == 1 and calls.count("convert") == 1
     assert first["report"] != second["report"]
+
+
+class PowerCut(BaseException):
+    """Skip normal exception recovery, then reopen the on-disk journal."""
+
+
+@pytest.mark.parametrize(
+    "boundary",
+    [
+        "intent",
+        "directory",
+        "owner",
+        "descriptor",
+        "launch",
+        "witness",
+        "start",
+        "started-unit",
+        "serial",
+        "terminal-unit",
+        "partial-report",
+        "report",
+        "archive",
+        "commit",
+        "missing-owner",
+        "lost-report",
+        "lost-evidence",
+    ],
+)
+def test_crash_at_each_launch_boundary(tmp_path, monkeypatch, boundary):
+    h = fake_host(tmp_path)
+    tx = tmp_path / "transaction"
+    tx.mkdir()
+    evidence = tx / "scenario"
+    work = h.STATE / "run"
+    path = tmp_path / "history"
+    identity = {"source": "fixture"}
+    starts = []
+    armed = True
+
+    def cut(point):
+        nonlocal armed
+        if armed and point == boundary:
+            armed = False
+            raise PowerCut()
+
+    def retain(destination):
+        os.rename(work, destination / "guest-state")
+        cut("archive")
+
+    h.retain_disk = retain
+    h.retire_unit = lambda r: None
+
+    def vm(value, scenario, base, target, before_launch, known_units):
+        target.mkdir()
+        work.mkdir()
+        cut("directory")
+        io.save_new(
+            work / "staging-owner.json",
+            {"source": "fixture", "scenario": scenario, "evidence": str(target)},
+        )
+        cut("owner")
+        (work / "guest.qcow2").write_bytes(b"evidence")
+        content = h.vm_unit("run")
+        descriptor = {
+            "source": "fixture",
+            "run_id": "run",
+            "content": content,
+            "sha256": hashlib.sha256(content.encode()).hexdigest(),
+        }
+        io.save_new(target / "runtime-unit.json", descriptor)
+        cut("descriptor")
+        before_launch(descriptor)
+        cut("witness")
+        starts.append("start")
+        cut("start")
+        io.save_new(target / "started-unit.json", {"InvocationID": "instance"})
+        cut("started-unit")
+        (target / "serial.raw").write_bytes(b"partial")
+        cut("serial")
+        io.save_new(target / "terminal-unit.json", {"InvocationID": "instance"})
+        cut("terminal-unit")
+        if boundary == "partial-report":
+            (target / "report.json").write_text('{"status":')
+            cut(boundary)
+        if boundary == "missing-owner":
+            (work / "staging-owner.json").unlink()
+            cut(boundary)
+        if boundary == "lost-evidence":
+            target.rename(tx / "lost")
+            cut(boundary)
+        io.save_new(
+            target / "report.json",
+            {"source": "fixture", "scenario": scenario, "status": "BLOCKED", "run_id": "run"},
+        )
+        if boundary == "lost-report":
+            (target / "report.json").unlink()
+            cut(boundary)
+        cut("report")
+
+    h.run_vm = vm
+
+    def attempt(first=False):
+        j = Journal(path, identity, create=first)
+        try:
+            j.session(str(uuid.uuid4()), actor_uid=1000)
+            append = j.append
+
+            def checkpoint(event, *args):
+                append(event, *args)
+                if event in ("INTENT", "LAUNCH_INTENT", "COMMITTED"):
+                    cut(
+                        {"INTENT": "intent", "LAUNCH_INTENT": "launch", "COMMITTED": "commit"}[
+                            event
+                        ]
+                    )
+
+            monkeypatch.setattr(j, "append", checkpoint)
+            result = campaign.run_stage(
+                h, identity | {"harness_source": "fixture"}, j, tx, "scenario", Path("base"), "base"
+            )
+            assert result["status"] == "BLOCKED"
+        finally:
+            j.close()
+
+    with pytest.raises(PowerCut):
+        attempt(True)
+    for _ in range(3):
+        if boundary == "missing-owner":
+            with pytest.raises(RuntimeError, match="unregistered_private"):
+                attempt()
+            assert (work / "guest.qcow2").read_bytes() == b"evidence"
+        else:
+            attempt()
+    assert len(starts) == (0 if boundary in ("launch", "witness") else 1)
+    j = Journal(path, identity)
+    try:
+        assert sum(e["event"] == "LAUNCH_INTENT" for e in j.verify()[0]) == 1
+        assert j.stage("scenario")["event"] == (
+            "COMMITTED"
+            if boundary
+            in ("intent", "directory", "owner", "descriptor", "report", "archive", "commit")
+            else "INTERRUPTED"
+        )
+    finally:
+        j.close()
+
+
+@pytest.mark.parametrize(
+    "point", ["stop", "interrupted", "cleanup_intent", "cleanup_committed", "interruption_file"]
+)
+def test_second_crash_during_recovery_never_restarts(tmp_path, journal, monkeypatch, point):
+    h = fake_host(tmp_path)
+    tx = tmp_path / "tx"
+    (tx / "scenario").mkdir(parents=True)
+    inputs = {"scenario": "scenario", "base_sha256": "base", "source": "fixture"}
+    journal.append("INTENT", "scenario", inputs)
+    journal.append("LAUNCH_INTENT", "scenario", inputs, {"run_id": "id", "sha256": "sha"})
+    args = (h, {"harness_source": "fixture"}, journal, tx, "scenario", Path("base"), "base")
+    append = journal.append
+
+    def checkpoint(event, stage, *args):
+        append(event, stage, *args)
+        if (event == "INTERRUPTED" and point == "interrupted") or (
+            stage == "cleanup_scenario" and point == "cleanup_" + event.lower()
+        ):
+            raise PowerCut()
+
+    def fail(*args):
+        raise PowerCut()
+
+    with monkeypatch.context() as m:
+        m.setattr(journal, "append", checkpoint)
+        if point == "stop":
+            m.setattr(campaign, "stop_owned_guest", fail)
+        if point == "interruption_file":
+            m.setattr(campaign, "save_new", fail)
+        with pytest.raises(PowerCut):
+            campaign.run_stage(*args)
+    assert journal.stage("scenario")["event"] == "INTERRUPTED"
+    for _ in range(3):
+        assert campaign.run_stage(*args)["status"] == "BLOCKED"
+
+
+def test_rollback_witness_and_manager_failure_block_relaunch(tmp_path, journal):
+    h = fake_host(tmp_path)
+    tx = tmp_path / "tx"
+    (tx / "scenario").mkdir(parents=True)
+    inputs = {"scenario": "scenario", "base_sha256": "base", "source": "fixture"}
+    journal.append("INTENT", "scenario", inputs)
+    desc = {"run_id": "id", "sha256": "sha"}
+    io.save_new(tx / "launch-scenario.json", desc)
+    args = (h, {"harness_source": "fixture"}, journal, tx, "scenario", Path("base"), "base")
+    with pytest.raises(RuntimeError, match="witness_conflict"):
+        campaign.run_stage(*args)
+    journal.append("LAUNCH_INTENT", "scenario", inputs, desc)
+
+    def denied():
+        raise PermissionError("manager refused")
+
+    h.unit_state = denied
+    for _ in range(3):
+        with pytest.raises(PermissionError, match="manager refused"):
+            campaign.run_stage(*args)
+        assert journal.stage("scenario")["event"] == "INTERRUPTED"
+
+
+@pytest.mark.parametrize(
+    "override",
+    [
+        "FragmentPath=/etc/systemd/system/other.service",
+        "DropInPaths=/etc/override.conf",
+        "NeedDaemonReload=yes",
+    ],
+)
+def test_systemd_must_use_the_exact_published_unit(tmp_path, monkeypatch, override):
+    path = tmp_path / "vm.service"
+    monkeypatch.setattr(host, "RUNTIME_UNIT", path)
+    monkeypatch.setattr(host, "prepare_unit", lambda: {"LoadState": "loaded"})
+    props = dict(FragmentPath=str(path), DropInPaths="", NeedDaemonReload="no")
+    k, v = override.split("=")
+    props[k] = v
+    monkeypatch.setattr(
+        host, "command", lambda args: "\n".join(f"{key}={val}" for key, val in props.items())
+    )
+    with pytest.raises(RuntimeError, match="runtime_unit_overridden"):
+        host.reconstruct_unit(str(uuid.uuid4()), tmp_path, "fixture")

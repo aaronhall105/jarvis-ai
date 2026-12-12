@@ -110,6 +110,44 @@ def media(value):
     return files
 
 
+def reconstruction_probe(value, *, after_reboot):
+    """Inside the authenticated base guest only. Never start a nested VM."""
+    if value != gate() or value["scenario"] != "image_preparation":
+        raise RuntimeError("base_guest_required")
+    # Both callers have already authenticated every source file on the ISO.
+    sys.path.insert(0, str(INPUT / "source"))
+    try:
+        from tools import supervised_development_staging_host as host
+    finally:
+        sys.path.pop(0)
+    if not re.fullmatch("[0-9a-f]{64}", value["manifest_digest"]):
+        raise RuntimeError("invalid_guest_manifest_digest")
+    host.ROOT = host.ROOT_PARENT / value["manifest_digest"]
+    proof = Path("/var/lib/jarvis-reconstruction-probe")
+    if after_reboot and not (proof / "runtime-unit.json").is_file():
+        raise RuntimeError("missing_first_boot_descriptor")
+    boot = Path("/proc/sys/kernel/random/boot_id").read_text().strip()
+    if not after_reboot:
+        proof.mkdir(mode=0o700)
+        host.save_new(proof / "first-boot.json", {"boot": boot})
+    first = host.read_json(proof / "first-boot.json")["boot"]
+    if after_reboot and (not first or not boot or first == boot):
+        raise RuntimeError("guest_reboot_unproven")
+    if (
+        host.RUNTIME_UNIT.exists()
+        or host.RUNTIME_UNIT.is_symlink()
+        or host.unit_state()["LoadState"] != "not-found"
+    ):
+        raise RuntimeError("expected_volatile_unit_absent")
+    descriptor = host.reconstruct_unit(value["run_id"], proof, value["harness_source"])
+    state = host.unit_state()
+    if state["ActiveState"] != "inactive" or state["InvocationID"] or state["MainPID"] != "0":
+        raise RuntimeError("guest_probe_unexpected_execution")
+    if after_reboot:
+        host.retire_unit(descriptor)
+    return {"first_boot": first, "second_boot": boot, "unit_sha256": descriptor["sha256"]}
+
+
 def prepare():
     value = gate()
     media(value)
@@ -142,6 +180,7 @@ def prepare():
     audit = subprocess.check_output(["/usr/bin/dpkg", "--audit"], text=True)
     if audit.strip():
         raise RuntimeError("guest_dpkg_audit_failed:" + audit)
+    reconstruction_probe(value, after_reboot=False)
     # The official image assigns 995 to messagebus. Reserve the exact production
     # worker UID by moving only that fresh-image account to unused UID 990.
     # This does not run on the host and never changes an existing Jarvis realm.
@@ -230,6 +269,7 @@ def qualify():
         if subprocess.check_output(["/usr/sbin/sysctl", "-n", name], text=True).strip() != "1":
             raise RuntimeError("guest_kernel_policy_mismatch:" + name)
     if value["scenario"] == "image_preparation":
+        reconstruction = reconstruction_probe(value, after_reboot=True)
         # Freeze before creating owner keys, Guardian state or task journals.
         checked(["/usr/bin/systemctl", "disable", UNIT])
         raw = json.dumps(
@@ -239,6 +279,7 @@ def qualify():
                 "source": value["harness_source"],
                 "sequence": 0,
                 "event": "prepared",
+                "reconstruction": reconstruction,
                 "kernel": os.uname().release,
                 "packages": expected,
                 "authority_initialized": False,

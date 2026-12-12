@@ -111,7 +111,15 @@ def preparation(journal, name, inputs, effect, verify):
             prior["input"],
             {"reason": "fresh_authenticated_preparation_only"},
         )
-    return journal.perform(name, inputs, effect, verify, recover=effect)
+        require(
+            name in {"bundle", "legacy_preservation", "freeze_base"} or name.startswith("cleanup_"),
+            "unapproved_preparation",
+        )
+        result = effect()
+        verify(result)
+        journal.append("COMMITTED", name, inputs, result)
+        return result
+    return journal.perform(name, inputs, effect, verify)
 
 
 def helper_quiescence(host):
@@ -160,7 +168,13 @@ def verify_vm_report(host, value, scenario, evidence, launch):
         report["source"] == value["harness_source"] and report["scenario"] == scenario,
         "run_report_identity_changed",
     )
+    if launch is not None:
+        require(report["run_id"] == launch["result"]["run_id"], "report_run_changed")
     if report["status"] in ("PASS", "PREPARED"):
+        require(
+            report["status"] == ("PREPARED" if scenario == "image_preparation" else "PASS"),
+            "wrong_terminal_status",
+        )
         require(
             launch is not None and report["run_id"] == launch["result"]["run_id"],
             "terminal_report_without_launch",
@@ -168,6 +182,18 @@ def verify_vm_report(host, value, scenario, evidence, launch):
         require(
             read_json(evidence / "runtime-unit.json") == launch["result"],
             "terminal_descriptor_changed",
+        )
+        require(
+            read_json(evidence.parent / ("launch-" + evidence.name + ".json")) == launch["result"],
+            "missing_launch_witness",
+        )
+        retained = evidence / "guest-state"
+        work = retained if retained.exists() else host.STATE / "run"
+        require(
+            not work.is_symlink()
+            and read_json(work / "staging-owner.json")
+            == {"source": value["harness_source"], "scenario": scenario, "evidence": str(evidence)},
+            "missing_verified_work_owner",
         )
         terminal = read_json(evidence / "terminal-unit.json")
         started = read_json(evidence / "started-unit.json")
@@ -193,6 +219,12 @@ def verify_vm_report(host, value, scenario, evidence, launch):
                 and collector.events[0].get("authority_initialized") is False,
                 "base_evidence_not_complete",
             )
+            probe = collector.events[0]["reconstruction"]
+            boots = [str(uuid.UUID(probe[k])) for k in ("first_boot", "second_boot")]
+            require(
+                boots[0] != boots[1] and probe["unit_sha256"] == launch["result"]["sha256"],
+                "guest_reconstruction_not_proven",
+            )
         else:
             require(collector.result(0)["status"] == "PASS", "required_scenario_assertions_missing")
     else:
@@ -202,10 +234,12 @@ def verify_vm_report(host, value, scenario, evidence, launch):
 
 def owned_work(host, value, scenario, transaction, evidence, *, legacy=False):
     work = host.STATE / "run"
+    require(not work.is_symlink(), "untrusted_private_work")
     if not work.exists():
         return
     marker = work / "staging-owner.json"
-    if list(work.iterdir()):
+    require(work.is_dir() and not work.is_symlink(), "untrusted_private_work")
+    if list(work.iterdir()) or (transaction / ("launch-" + evidence.name + ".json")).exists():
         require(marker.exists(), "unregistered_private_work_requires_review")
         require(
             read_json(marker)
@@ -265,31 +299,100 @@ def run_stage(host, value, journal, transaction, scenario, base, base_sha):
         )
         verify_vm_report(host, value, scenario, evidence, journal.launch(stage))
 
+    witness = transaction / ("launch-" + stage + ".json")
+    launch = journal.launch(stage)
+    if prior:
+        require(prior["input"] == inputs, "stage_input_changed")
+    if witness.exists() or witness.is_symlink():
+        require(
+            launch is not None and read_json(witness) == launch["result"], "launch_witness_conflict"
+        )
+
+    def authorize_start(descriptor):
+        require(
+            read_json(evidence / "runtime-unit.json") == descriptor, "launch_descriptor_changed"
+        )
+        sync_directory(transaction)
+        journal.append("LAUNCH_INTENT", stage, inputs, descriptor)
+        # Exclusive, independently fsynced second record before issuing start.
+        save_new(witness, descriptor)
+
     def effect():
+        require(
+            not (host.STATE / "run").exists() and not (host.STATE / "run").is_symlink(),
+            "private_work_not_quiescent",
+        )
+        require(journal.launch(stage) is None and not witness.exists(), "execution_already_fenced")
         host.run_vm(
             {**value, "base_sha256": base_sha},
             scenario,
             base,
             evidence,
-            before_launch=lambda descriptor: journal.append(
-                "LAUNCH_INTENT", stage, inputs, descriptor
-            ),
+            before_launch=authorize_start,
             known_units=known_units(host, journal, transaction),
         )
         owned_work(host, value, scenario, transaction, evidence)
         host.expose_reports(evidence)
         return {"report_sha256": sha_file(evidence / "report.json")}
 
-    if prior and prior["event"] == "INTERRUPTED":
-        return {
-            "scenario": scenario,
-            "status": "BLOCKED",
-            "error": "interrupted_guest_never_replayed",
-            "interruption": prior["result"],
-        }
+    def cleanup():
+        stop_owned_guest(host, launch)
+        if host.RUNTIME_UNIT.exists() or host.RUNTIME_UNIT.is_symlink():
+            host.retire_unit(launch["result"])
+        owned_work(host, value, scenario, transaction, evidence)
+        return {"quiescent": True}
+
+    if launch is not None and prior["event"] != "COMMITTED":
+        # No VM callback is reachable here. Only a validated terminal report
+        # can be adopted. Fence missing/invalid proof before fallible cleanup.
+        if prior["event"] == "INTENT":
+            reason = "missing_terminal_report"
+            if (evidence / "report.json").exists():
+                try:
+                    receipt = {"report_sha256": sha_file(evidence / "report.json")}
+                    verify(receipt)
+                except (ValueError, KeyError, TypeError, RuntimeError, OSError) as exc:
+                    reason = f"{type(exc).__name__}: {exc}"[:2000]
+                else:
+                    cleanup()
+                    journal.append("COMMITTED", stage, inputs, receipt)
+                    return verify_vm_report(host, value, scenario, evidence, launch)
+            outcome = {
+                "status": "BLOCKED",
+                "scenario": scenario,
+                "source": value["harness_source"],
+                "error": "interrupted_guest_never_replayed",
+                "reason": reason,
+                "evidence_directory": str(evidence),
+            }
+            journal.interrupted(stage, outcome)
+        else:
+            outcome = prior["result"]
+
+        # Cleanup failures stop the campaign. Once committed, never touch the
+        # private work of an unrelated, later stage on a subsequent invocation.
+        def verify_cleanup(r):
+            require(r == {"quiescent": True}, "cleanup_receipt_changed")
+
+        preparation(journal, "cleanup_" + stage, inputs, cleanup, verify_cleanup)
+        if evidence.exists():
+            note = evidence / (
+                "interruption-" + hashlib.sha256(encoded(launch["result"])).hexdigest() + ".json"
+            )
+            if not note.exists():
+                save_new(note, outcome)
+            require(read_json(note) == outcome, "interruption_record_changed")
+            host.expose_reports(evidence)
+        return outcome
+
     if prior and prior["event"] == "INTENT":
-        require(prior["input"] == inputs, "stage_input_changed")
-        launch = journal.launch(stage)
+        require(
+            not any(
+                (evidence / p).exists()
+                for p in ("started-unit.json", "terminal-unit.json", "serial.raw")
+            ),
+            "execution_evidence_without_launch",
+        )
         stop_owned_guest(host, launch)
         descriptor = evidence / "runtime-unit.json"
         if descriptor.exists():
@@ -310,19 +413,6 @@ def run_stage(host, value, journal, transaction, scenario, base, base_sha):
             verify(receipt)
             owned_work(host, value, scenario, transaction, evidence)
             journal.append("COMMITTED", stage, inputs, receipt)
-        elif launch is not None:
-            owned_work(host, value, scenario, transaction, evidence)
-            outcome = {
-                "status": "BLOCKED",
-                "scenario": scenario,
-                "source": value["harness_source"],
-                "error": "power_loss_or_interruption_after_launch_intent; no replay",
-                "evidence_directory": str(evidence),
-            }
-            journal.interrupted(stage, outcome)
-            save_new(evidence / ("interruption-" + uuid.uuid4().hex + ".json"), outcome)
-            host.expose_reports(evidence)
-            return outcome
         else:
             # The durable journal proves no start command could have been issued.
             owned_work(host, value, scenario, transaction, evidence)
@@ -422,8 +512,10 @@ def install(host, directory, digest):
     transaction = host.EVIDENCE / journal.identity["transaction"]
     transaction.mkdir(mode=0o700, exist_ok=True)
     recovery.trusted(transaction)
+    sync_directory(host.EVIDENCE)
     attempts = transaction / "attempts"
     attempts.mkdir(mode=0o700, exist_ok=True)
+    sync_directory(transaction)
     attempt = attempts / uuid.uuid4().hex
     attempt.mkdir(mode=0o700)
     sync_directory(attempts)
