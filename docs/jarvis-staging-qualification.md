@@ -23,7 +23,7 @@ staging package installation subsequently completed; exact-version inspection,
 `dpkg --audit` and verification of all 19 packages pass. Libvirt was not installed.
 No guest boot or production Jarvis configuration change was performed.
 
-Production runs kernel **7.0.0-43-generic**, systemd **259.5-0ubuntu3.4**, AppArmor
+Production now runs kernel **7.0.0-48-generic**, systemd **259.5-0ubuntu3.4**, AppArmor
 **5.0.0~beta1-0ubuntu7**, bubblewrap **0.11.1-1ubuntu0.3**, Python package
 **3.14.4-1ubuntu0.2**, libc **2.43-2ubuntu2.8** and libseccomp **2.6.0-2ubuntu5**.
 Both unprivileged user namespaces and AppArmor's user-namespace restriction are
@@ -48,7 +48,7 @@ manifest-only simulation lacked dependency relationships and is not accepted.
 
 The image contains newer systemd/AppArmor/kernel versions. Offline guest
 provisioning aligns the entire required package closure, including
-`systemd-cryptsetup`, then reboots **the guest only** into kernel 7.0.0-43. Every
+`systemd-cryptsetup`, then reboots **the guest only** into kernel 7.0.0-48. Every
 pinned version, kernel configuration, bwrap binary/profile, namespace sysctl and
 AppArmor activation must match before qualification. There is no fallback to a
 newer kernel or weaker global sysctl.
@@ -104,7 +104,9 @@ to its host process. No production database, journal, signing key, approval or
 spending record enters the VM. Only a single-commit snapshot of reviewed public source and explicitly
 inventoried sealed dependencies are imported on a read-only ISO.
 
-The host package proposal adds 19 packages with no upgrades/removals. QEMU is
+The initial approved installation added 19 packages with no upgrades/removals.
+This revision has no host package installation path: all 19 exact installed
+versions and files must verify before continuation. QEMU is
 `1:10.2.1+ds-1ubuntu3.4`; cloud-image-utils is `0.33-1build1`. Maintainer-script review
 found that qemu-system-common could start `qemu-kvm.service` and change host KSM.
 The reviewed installer therefore masks **that new unit only**, before installing
@@ -211,7 +213,7 @@ Complete preparation, negative tests, repository regression/security/baseline
 checks and source review first. The owner then approves one exact installation
 manifest and staging harness commit for:
 
-- The pinned 19 host packages and the protective new qemu-kvm mask.
+- Verification and reuse of the already installed 19 packages and existing QEMU mask; no host package installation.
 - The dedicated on-demand VM resources and immutable source/dependency inputs.
 - Automated guest provisioning and all 21 isolated offline qualification scenarios.
 - Private retained evidence and the readable qualification report.
@@ -287,8 +289,9 @@ bundle, input ISO, image-chain evidence, quiescent never-started unit and expect
 unbooted work files. Extra boot/output files, changed evidence or missing state
 block recovery. The old work directory is atomically archived in the **new**
 transaction with before/after fingerprints; original transaction files are never
-changed. Repeated continuation is blocked by the new asset directory and missing
-old work directory. Installed packages and the existing mask are reused.
+changed. The reboot-aware journal described below replaces the old blanket destination-exists
+rejection. Completed preservation is reverified and reused; missing or changed
+receipts block continuation. Installed packages and the existing mask are reused.
 
 Preparation validation includes **99 passing focused tests**, with an explicitly
 opted-in real user-manager rehearsal using only short-lived `true`, `false` and
@@ -308,3 +311,85 @@ StateDirectory link into `/var/lib/private` and fsyncs both directories after it
 atomic rename. The serial regression uses `poll`, preserving its bounded wait
 when a large regression suite has descriptors above `select`'s fixed FD_SETSIZE;
 this changes no worker descriptor or resource limit.
+
+
+## Reboot-aware continuation (kernel 7.0.0-48)
+
+The unexpected power loss booted the already installed 7.0.0-48 kernel. It also
+removed `/run/systemd/system/jarvis-staging-vm.service`, as expected for volatile
+runtime state. The earlier kernel-43 approval is not reused. The revised manifest
+pins the new guest-only kernel package closure, matching host kernel configuration,
+sealed dependencies, source, input ISO and public sandbox configuration. No host
+upgrade, kernel change, reboot, package reinstall or production installation is
+part of this continuation.
+
+`supervised_development_staging_journal.py` stores source/manifest/media/image,
+limits, kernel, owner identity and transaction UUID in a root-owned SQLite journal.
+FULL synchronization and a hash-chained event/head transaction make each intent
+and result durable before the next effect. Parent directories and published
+artifacts are synchronized. Original records are append-only; mutation, identity
+changes, changed completed artifacts, unknown work or incomplete evidence block.
+Each invocation requires fresh local owner administrator authentication. There is
+no automatic boot service or retained authority to resume after reboot.
+
+`supervised_development_staging_campaign.py` separates pure preparation from guest
+execution. Copies, unlaunched setup and image conversion can resume after fresh
+authentication, preserving incomplete artifacts. Every guest start is preceded by
+one durable launch intent. A crash after that intent is **uncertain execution**,
+even if no process or runtime file remains. It is never relaunched automatically.
+Verified terminal host status plus complete source/run-bound serial evidence may
+complete a lost checkpoint without executing anything. Otherwise the scenario is
+permanently blocked in that campaign; unrelated scenarios can continue. An
+interrupted base preparation blocks its dependent scenarios. A new campaign for
+an interrupted execution requires a newly reviewed manifest and fresh test realm.
+
+Completed stages are reverified and reused, including the original unbooted-state
+preservation. The original transaction is never edited. A durable rename with a
+lost final receipt can be adopted only when its saved before/after inventory and
+original evidence still match. Later working files are never attributed to an
+earlier completed stage. Unknown active processes block; only a process matching
+the durable launch descriptor and exact approved QEMU argv may be stopped during
+recovery. No stopped or missing process is treated as successful completion.
+
+Runtime service reconstruction uses `vm_unit()` from the pinned verified source,
+with the new run UUID and immutable input paths. It never executes a recovered
+unit supplied by a guest. Existing runtime definitions must be root-owned and
+match an already verified descriptor. The original expected unit is retained as
+source material with its historical SHA256; its absence after reboot is explicitly
+recorded as absence, not fabricated historical observation. The historical report,
+source, manifest, seed identity, image chain and retained media must independently
+prove that original attempt did not boot. Successfully stopped runtime definitions
+are retired only by exact digest, allowing the next campaign to start cleanly.
+All descriptors, terminal observations and historical evidence remain retained.
+
+The pipeline audit also aligns dependency simulation with the actual guest:
+extract `/var/lib/dpkg/status` from the authenticated image, disable repository
+sources, simulate only the pinned local packages and reject missing dependencies
+or removals. Host APT indexes must not influence this offline rehearsal. The
+verified ISO is prepared without root and inventoried rather than regenerated
+inside the installation transaction. No preparation test claims that successful
+APT simulation proves the guest has booted or completed provisioning.
+
+### Evidence boundaries
+
+- Implemented: durable checkpoints, interrupted-launch fencing, authenticated
+  recovery, source-bound runtime reconstruction, exact package reuse, kernel-48
+  input preparation, retained diagnostics and all existing 21 scenario drivers.
+- Source-tested: process SIGKILL before/after intents, effects and commits; SQLite
+  rollback of an interrupted transaction; changed identities, history and artifacts;
+  duplicate execution rejection; missing runtime files; completed-stage reuse;
+  interrupted rename adoption; service retirement; and strict service-state/error
+  handling. The opt-in user-systemd rehearsal runs on kernel 7.0.0-48 without a VM.
+- Actual VM qualification: **0/21, NOT_RUN**. KVM boot, guest provisioning, actual
+  worker/kernel parity, unchanged-source Python and mobile verification, lifecycle
+  timings and all 21 real-process outcomes still require the approved privileged
+  campaign. Source tests and static security analysis cannot substitute for it.
+
+The new launcher keeps default operation read-only and pins the exact source
+archive and manifest. One approved administrator command performs all protected
+preflight checks, verifies the original private image/seed and infrastructure
+marker, preserves the predecessor once, reconstructs the service, and runs the
+isolated campaign. Early failures receive their own retained launcher log; each
+attempt receives a new report. No production installation or authority changes
+are authorized by a staging PASS. PR169 must remain unmerged until actual guest
+qualification evidence is obtained and reviewed.

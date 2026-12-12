@@ -300,10 +300,12 @@ def test_bundle_cannot_expand_authority_or_hide_input_change(tmp_path):
     (tmp_path / "media").mkdir()
     artifacts.save_new(tmp_path / "media/media.json", {"files": {}})
     (tmp_path / host.IMAGE).write_bytes(b"fixture-not-bootable")
+    (tmp_path / "input.iso").write_bytes(b"fixture-iso")
     value = contract()
     value.update(
         files=artifacts.inventory(tmp_path),
         image_sha256=artifacts.sha_file(tmp_path / host.IMAGE),
+        input_iso_sha256=artifacts.sha_file(tmp_path / "input.iso"),
         media_sha256=artifacts.sha_file(tmp_path / "media/media.json"),
     )
     artifacts.save_new(tmp_path / "installation.json", value)

@@ -7,6 +7,9 @@ before a new approved source-bound run. Insufficient evidence blocks continuatio
 
 import os
 import stat
+import json
+import re
+from pathlib import Path
 
 from tools.supervised_development_staging_io import inventory, read_json, save_new, sha_file
 
@@ -17,6 +20,9 @@ PREDECESSOR = {
     "report_sha256": "e09f5e1ef65a9006fa9b9c279366aaeaef506c6c6c6d19e421c8e4d76411ca3d",
     "runtime_unit_sha256": "daf70704bf654a69bb028f24aa5045305d93d5367221d7571d9396b44c2c8bac",
 }
+LEGACY_UNIT_SOURCE = (
+    Path(__file__).resolve().parents[1] / "systemd/staging/predecessor-unbooted.service"
+)
 
 
 def require(value, reason):
@@ -64,10 +70,17 @@ def inspect(host, value):
         "predecessor_iso_changed",
     )
     unit = host.RUNTIME_UNIT
-    trusted(unit)
+    material = LEGACY_UNIT_SOURCE
     require(
-        sha_file(unit) == PREDECESSOR["runtime_unit_sha256"], "predecessor_runtime_unit_changed"
+        sha_file(material) == PREDECESSOR["runtime_unit_sha256"],
+        "unverified_predecessor_unit_source",
     )
+    expected_unit = material.read_text()
+    if unit.exists() or unit.is_symlink():
+        trusted(unit)
+        require(
+            sha_file(unit) == PREDECESSOR["runtime_unit_sha256"], "predecessor_runtime_unit_changed"
+        )
     state = host.unit_state()
     require(
         state["ActiveState"] == "inactive"
@@ -91,6 +104,26 @@ def inspect(host, value):
         not (old / "base/serial.raw").exists() and not (old / "base/report.json").exists(),
         "predecessor_boot_evidence_present",
     )
+    config = json.loads((work / "seed/user-data").read_text().removeprefix("#cloud-config\n"))
+    seed_records = [
+        r for r in config["write_files"] if r.get("path") == "/etc/jarvis-staging/run.json"
+    ]
+    require(len(seed_records) == 1, "predecessor_seed_manifest_missing")
+    seed = json.loads(seed_records[0]["content"])
+    match = re.search(r" -uuid ([a-f0-9-]{36}) -machine ", expected_unit)
+    require(match is not None, "predecessor_unit_uuid_missing")
+    require(
+        seed["run_id"] == match.group(1)
+        and seed["harness_source"] == PREDECESSOR["source"]
+        and seed["media_sha256"] == original["media_sha256"]
+        and seed["scenario"] == "image_preparation"
+        and seed["production_authority"] is False,
+        "predecessor_seed_identity_changed",
+    )
+    require(
+        read_json(work / "seed/meta-data")["instance-id"] == seed["run_id"],
+        "predecessor_seed_uuid_changed",
+    )
     host.validate_chain(
         read_json(old / "base/image-chain.json"),
         work / "guest.qcow2",
@@ -103,7 +136,9 @@ def inspect(host, value):
         "original_evidence": inventory(old),
         "retained_work": files,
         "unit_state": state,
-        "unit_text": unit.read_text(),
+        "unit_text": expected_unit,
+        "runtime_unit_observed": unit.exists(),
+        "runtime_material_kind": "verified_expected_source_not_historical_runtime_observation",
     }
 
 
@@ -118,7 +153,11 @@ def preserve(host, observation, transaction):
     )
     destination = transaction / "predecessor-unbooted-state"
     require(not destination.exists(), "predecessor_archive_already_exists")
-    save_new(transaction / "recovery-inspection.json", observation)
+    snapshot = transaction / "recovery-inspection.json"
+    if snapshot.exists():
+        require(read_json(snapshot, 32 * 1024**2) == observation, "recovery_snapshot_changed")
+    else:
+        save_new(snapshot, observation)
     # Same filesystem, atomic rename, no deletion or guest-disk conversion.
     os.rename(source, destination)
     for directory in (source.parent, transaction):

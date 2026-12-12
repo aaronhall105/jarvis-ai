@@ -53,6 +53,11 @@ def save_new(path: Path, value: Any, mode=0o600):
         stream.write(raw)
         stream.flush()
         os.fsync(stream.fileno())
+    fd = os.open(path.parent.resolve(strict=True), os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
 
 
 def relative(name: str) -> PurePosixPath:

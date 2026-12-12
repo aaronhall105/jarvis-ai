@@ -22,6 +22,9 @@ import subprocess
 import time
 import traceback
 import uuid
+import base64
+import errno
+import stat
 
 from tools.supervised_development_staging import SCENARIOS
 from tools.supervised_development_staging_io import (
@@ -185,6 +188,12 @@ def validate_bundle(directory, expected):
         sha_file(directory / "media/media.json") == value["media_sha256"], "media_manifest_changed"
     )
     require(sha_file(directory / IMAGE) == value["image_sha256"], "base_image_changed")
+    from tools.supervised_development_staging_recovery import PREDECESSOR
+
+    # Only this immutable historical manifest predates the packaged ISO. Its
+    # separately retained ISO is checked against the original installation receipt.
+    if expected != PREDECESSOR["manifest_sha256"]:
+        require(sha_file(directory / "input.iso") == value["input_iso_sha256"], "input_iso_changed")
     from tools.supervised_development_staging import LIMITS
 
     require(value["limits"] == LIMITS, "staging_limits_changed")
@@ -199,7 +208,61 @@ def validate_bundle(directory, expected):
     return value
 
 
-def host_preflight():
+def host_preflight(value=None, directory=None):
+    if value is not None:
+        require(
+            os.uname().release == value["guest"]["kernel"],
+            "host_kernel_changed_requires_new_qualification",
+        )
+        parity = read_json(directory / "media/host-parity.json")
+        require(parity["kernel"] == value["guest"]["kernel"], "kernel_parity_manifest_mismatch")
+        require(
+            Path("/sys/module/apparmor/parameters/enabled").read_text().strip()
+            == parity["apparmor_enabled"]
+            == "Y",
+            "host_apparmor_changed",
+        )
+        for name, expected in parity["namespace_restrictions"].items():
+            require(
+                Path(name).read_text().strip() == expected == "1",
+                "namespace_restriction_changed:" + name,
+            )
+        for name, digest in parity["public_files"].items():
+            require(sha_file(Path(name)) == digest, "host_public_input_changed:" + name)
+        for name, expected in parity["directories"].items():
+            path = Path(name)
+            info = path.lstat()
+            try:
+                acl = base64.b64encode(
+                    os.getxattr(path, "system.posix_acl_access", follow_symlinks=False)
+                ).decode()
+            except OSError as exc:
+                if exc.errno != errno.ENODATA:
+                    raise
+                acl = None
+            require(
+                not path.is_symlink()
+                and {
+                    "uid": info.st_uid,
+                    "gid": info.st_gid,
+                    "mode": stat.S_IMODE(info.st_mode),
+                    "acl": acl,
+                }
+                == expected,
+                "host_directory_parity_changed:" + name,
+            )
+        for key, expected in parity["controller_properties"].items():
+            actual = command(
+                [
+                    "systemctl",
+                    "show",
+                    "jarvis-autonomy-broker-development-controller.service",
+                    "-p",
+                    key,
+                    "--value",
+                ]
+            ).strip()
+            require(actual == expected, "production_restriction_changed:" + key)
     memory = dict(
         (line.split(":")[0], int(line.split()[1]) * 1024)
         for line in Path("/proc/meminfo").read_text().splitlines()
@@ -316,6 +379,8 @@ def copy_verified(source, destination, value):
                     target.parent.mkdir(parents=True, exist_ok=True)
                     with target.open("xb") as out:
                         shutil.copyfileobj(stream, out, 1024**2)
+                        out.flush()
+                        os.fsync(out.fileno())
                     require(
                         sha_file(target) == item["sha256"], "installation_input_changed_during_copy"
                     )
@@ -326,6 +391,15 @@ def copy_verified(source, destination, value):
         for name, item in reversed(list(value["files"].items())):
             if item.get("directory"):
                 (destination / name).chmod(item["mode"])
+        from tools.supervised_development_staging_journal import sync_directory
+
+        for path in sorted(
+            (p for p in destination.rglob("*") if p.is_dir()),
+            key=lambda p: len(p.parts),
+            reverse=True,
+        ):
+            sync_directory(path)
+        sync_directory(destination)
     finally:
         os.close(source_fd)
 
@@ -360,7 +434,7 @@ def qemu_arguments(run_id):
         "-drive",
         f"file={run}/guest.qcow2,format=qcow2,if=virtio",
         "-drive",
-        f"file={ROOT}/input.iso,format=raw,media=cdrom,readonly=on",
+        f"file={ROOT}/bundle/input.iso,format=raw,media=cdrom,readonly=on",
         "-drive",
         f"file={run}/seed.iso,format=raw,media=cdrom,readonly=on",
         "-serial",
@@ -512,15 +586,69 @@ def image_tool(args, evidence):
         stop_unit(unit)
 
 
-def run_vm(value, scenario, base, evidence):
+def reconstruct_unit(run_id, evidence, source, known_digests=()):
+    prepare_unit()
+    raw = vm_unit(run_id).encode()
+    digest = hashlib.sha256(raw).hexdigest()
+    descriptor = {"run_id": run_id, "source": source, "content": raw.decode(), "sha256": digest}
+    marker = evidence / "runtime-unit.json"
+    if marker.exists():
+        require(read_json(marker) == descriptor, "runtime_descriptor_changed")
+    else:
+        save_new(marker, descriptor)
+    if RUNTIME_UNIT.exists() or RUNTIME_UNIT.is_symlink():
+        require(
+            not RUNTIME_UNIT.is_symlink()
+            and RUNTIME_UNIT.stat().st_uid == 0
+            and not RUNTIME_UNIT.stat().st_mode & 0o022,
+            "untrusted_runtime_unit",
+        )
+        require(sha_file(RUNTIME_UNIT) in {digest, *known_digests}, "unrecognized_runtime_unit")
+    temporary = RUNTIME_UNIT.with_name(".jarvis-staging-" + uuid.uuid4().hex)
+    fd = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+    with os.fdopen(fd, "wb") as f:
+        f.write(raw)
+        f.flush()
+        os.fsync(f.fileno())
+        os.fchmod(f.fileno(), 0o644)
+    os.replace(temporary, RUNTIME_UNIT)
+    from tools.supervised_development_staging_journal import sync_directory
+
+    sync_directory(RUNTIME_UNIT.parent)
+    require(sha_file(RUNTIME_UNIT) == digest, "runtime_unit_publication_changed")
+    command(["systemctl", "daemon-reload"])
+    require(prepare_unit()["LoadState"] == "loaded", "runtime_unit_not_loaded")
+    return descriptor
+
+
+def retire_unit(descriptor):
+    """Remove only this verified, quiescent runtime definition, never evidence."""
+    prepare_unit()
+    if not RUNTIME_UNIT.exists() and not RUNTIME_UNIT.is_symlink():
+        return
+    from tools.supervised_development_staging_recovery import trusted
+    from tools.supervised_development_staging_journal import sync_directory
+
+    trusted(RUNTIME_UNIT)
+    require(
+        sha_file(RUNTIME_UNIT) == descriptor["sha256"], "runtime_unit_retirement_identity_changed"
+    )
+    RUNTIME_UNIT.unlink()
+    sync_directory(RUNTIME_UNIT.parent)
+    command(["systemctl", "daemon-reload"])
+    require(prepare_unit()["LoadState"] == "not-found", "runtime_unit_retirement_incomplete")
+
+
+def run_vm(value, scenario, base, evidence, *, before_launch=None, known_units=()):
     evidence.mkdir(mode=0o700)
     run_id = str(uuid.uuid4())
     collector = EvidenceStream(run_id=run_id, scenario=scenario, source=value["harness_source"])
     work = STATE / "run"
     error, exit_status, start_requested, owns_work, interrupted = None, -1, False, False, False
+    descriptor = None
     phase = "preflight"
     try:
-        host_preflight()
+        host_preflight(value, ROOT / "bundle")
         protected_guardian()
         prepare_unit()  # Never replace or stop a previously active VM.
         require(not work.exists(), "previous_vm_run_retained_do_not_repeat")
@@ -531,6 +659,10 @@ def run_vm(value, scenario, base, evidence):
         # newly root-owned mode-0700 child and then fail to traverse it.
         parent = STATE.stat()
         os.chown(work, parent.st_uid, parent.st_gid)
+        save_new(
+            work / "staging-owner.json",
+            {"source": value["harness_source"], "scenario": scenario, "evidence": str(evidence)},
+        )
         save_new(
             evidence / "run.json",
             {"run_id": run_id, "scenario": scenario, "source": value["harness_source"]},
@@ -576,14 +708,10 @@ def run_vm(value, scenario, base, evidence):
             output=evidence / "seed.log",
         )
         phase = "unit_preparation"
-        unit = RUNTIME_UNIT
-        require(not unit.is_symlink(), "unsafe_runtime_unit")
-        unit.write_text(vm_unit(run_id))
-        command(["systemctl", "daemon-reload"])
-        # daemon-reload does not necessarily load a new unit. show loads it;
-        # reset-failed is necessary only for an observed failed state.
-        require(prepare_unit()["LoadState"] == "loaded", "runtime_unit_not_loaded")
+        descriptor = reconstruct_unit(run_id, evidence, value["harness_source"], known_units)
         phase = "vm_start"
+        require(before_launch is not None, "durable_launch_authorization_required")
+        before_launch(descriptor)
         start_requested = True
         # Type=exec makes this return after exec, not while a start job is queued.
         command(["systemctl", "start", UNIT])
@@ -635,6 +763,11 @@ def run_vm(value, scenario, base, evidence):
                 stop_unit()
             except BaseException:
                 error = (error or "") + traceback.format_exc()[-4000:]
+        if descriptor is not None:
+            try:
+                retire_unit(descriptor)
+            except BaseException:
+                error = (error or "") + traceback.format_exc()[-4000:]
         diagnostics = collect_diagnostics(evidence)
         if diagnostics:
             error = (error or "") + "\n" + json.dumps(diagnostics)
@@ -658,7 +791,7 @@ def run_vm(value, scenario, base, evidence):
             and not collector.buffer
             and len(events) == 1
             and events[0].get("event") == "prepared"
-            and events[0].get("kernel") == "7.0.0-43-generic"
+            and events[0].get("kernel") == "7.0.0-48-generic"
             and events[0].get("authority_initialized") is False
         )
         result["status"] = "PREPARED" if prepared else "BLOCKED"
@@ -738,79 +871,11 @@ def retain_disk(evidence):
         "cannot_archive_running_vm",
     )
     require(not (evidence / "guest-state").exists(), "disk_evidence_already_retained")
-    shutil.move(str(source), str(evidence / "guest-state"))
+    os.rename(source, evidence / "guest-state")
+    from tools.supervised_development_staging_journal import sync_directory
 
-
-def qualify(value, transaction):
-    base = ROOT / "bundle" / IMAGE
-    prepared = run_vm(
-        {**value, "base_sha256": value["image_sha256"]},
-        "image_preparation",
-        base,
-        transaction / "base",
-    )
-    try:
-        require(prepared["status"] == "PREPARED", "base_guest_preparation_failed")
-        image_tool(
-            [
-                "convert",
-                "-O",
-                "qcow2",
-                str(STATE / "run/guest.qcow2"),
-                str(STATE / (value["harness_source"] + "-prepared.qcow2")),
-            ],
-            transaction / "base/convert.log",
-        )
-        shutil.copyfile(
-            STATE / (value["harness_source"] + "-prepared.qcow2"), ROOT / "qualified-base.qcow2"
-        )
-        (ROOT / "qualified-base.qcow2").chmod(0o444)
-    finally:
-        if prepared.get("owns_work") and (STATE / "run").exists():
-            retain_disk(transaction / "base")
-    base = ROOT / "qualified-base.qcow2"
-    value = {**value, "base_sha256": sha_file(base)}
-    save_new(
-        transaction / "base-manifest.json",
-        {
-            "sha256": value["base_sha256"],
-            "source": value["harness_source"],
-            "authority_initialized": False,
-            "base_report_sha256": sha_file(transaction / "base/report.json"),
-        },
-    )
-    results = []
-    for scenario in SCENARIOS:
-        evidence = transaction / scenario
-        try:
-            result = run_vm(value, scenario, base, evidence)
-        except Exception:
-            result = {
-                "scenario": scenario,
-                "status": "BLOCKED",
-                "error": traceback.format_exc()[-16000:],
-            }
-            if not evidence.exists():
-                evidence.mkdir()
-            if not (evidence / "report.json").exists():
-                save_new(evidence / "report.json", result)
-        finally:
-            if result.get("owns_work") and (STATE / "run").exists():
-                retain_disk(evidence)
-        results.append(result)
-        # A failed scenario does not prevent unrelated scenarios in fresh realms.
-        save_new(transaction / ("progress-" + str(len(results)) + ".json"), {"results": results})
-        require(not result.get("interrupted"), "qualification_interrupted")
-    passed = len(results) == 21 and all(r["status"] == "PASS" for r in results)
-    return {
-        "status": "PASS" if passed else "BLOCKED",
-        "source": value["harness_source"],
-        "scenario_count": len(results),
-        "results": results,
-        "external_spend_microusd": 0,
-        "production_authority": False,
-        "production_deployment_approved": False,
-    }
+    sync_directory(source.parent)
+    sync_directory(evidence)
 
 
 def inspect_packages(packages, previous):
@@ -849,181 +914,9 @@ def inspect_packages(packages, previous):
 
 
 def install(directory, approved_sha):
-    require(
-        os.geteuid() == 0
-        and os.environ.get("SUDO_USER") == "aaron"
-        and os.environ.get("SUDO_UID") == "1000",
-        "local_owner_administrator_authentication_required",
-    )
-    value = validate_bundle(directory, approved_sha)
-    before = host_preflight()
-    require(
-        before["production_units"]["jarvis-autonomy-guardian.service"] == "active",
-        "production_guardian_not_active",
-    )
-    guardian_before = protected_guardian()
-    require(
-        ROOT.parent == ROOT_PARENT and ROOT.name == approved_sha, "versioned_asset_root_required"
-    )
-    require(
-        not ROOT.exists(),
-        "retained_transaction_requires_inspection_no_replay",
-    )
-    infrastructure = ROOT_PARENT / "infrastructure.json"
-    from tools import supervised_development_staging_recovery as recovery
+    from tools.supervised_development_staging_campaign import install as run_campaign
 
-    if infrastructure.exists():
-        recovery.trusted(infrastructure)
-    previous = read_json(infrastructure) if infrastructure.exists() else None
-    recovered = None
-    if value.get("continuation"):
-        require(previous is not None, "continuation_requires_installed_infrastructure")
-        recovered = recovery.inspect(sys_module(), value)
-    else:
-        require(not (STATE / "run").exists(), "retained_transaction_requires_inspection_no_replay")
-    # A new on-demand service cannot change KSM or other host tuning via the
-    # qemu-system-common maintainer script. Manual masks survive helper unmask.
-    mask = Path("/etc/systemd/system/qemu-kvm.service")
-    require(
-        (previous and mask.is_symlink() and os.readlink(mask) == "/dev/null")
-        or (not previous and not os.path.lexists(mask)),
-        "unexpected_qemu_tuning_mask",
-    )
-    require(
-        command(["systemctl", "show", "qemu-kvm.service", "-p", "ActiveState", "--value"]).strip()
-        == "inactive",
-        "qemu_kvm_not_inactive",
-    )
-    require(not command(["dpkg", "--audit"]).strip(), "host_package_audit_failed")
-    EVIDENCE.mkdir(mode=0o700, exist_ok=True)
-    transaction = EVIDENCE / str(uuid.uuid4())
-    transaction.mkdir(mode=0o700)
-    save_new(
-        transaction / "authorization.json",
-        {
-            "approved_manifest_sha256": approved_sha,
-            "source": value["harness_source"],
-            "host_before": before,
-        },
-    )
-    ROOT.mkdir(mode=0o755, parents=True)
-    result = {"status": "BLOCKED", "source": value["harness_source"], "results": []}
-    try:
-        copy_verified(directory, ROOT / "bundle", value)
-        validate_bundle(ROOT / "bundle", approved_sha)
-        # Root-owned immutable inputs can be read by the dedicated QEMU identity.
-        (ROOT / "bundle").chmod(0o755)
-        packages = sorted(str(p) for p in (ROOT / "bundle/host-debs").glob("*.deb"))
-        installed = inspect_packages(packages, previous)
-        if not previous:
-            command(
-                ["dpkg", "--dry-run", "--install", *packages],
-                timeout=120,
-                output=transaction / "host-package-dry-run.log",
-            )
-            mask.symlink_to("/dev/null")
-            command(["systemctl", "daemon-reload"])
-            save_new(
-                transaction / "mask-installed.json", {"path": str(mask), "target": "/dev/null"}
-            )
-            command(
-                ["dpkg", "--install", *packages],
-                timeout=600,
-                output=transaction / "host-package-install.log",
-            )
-            save_new(infrastructure, {"version": 1, "packages": installed, "mask": "/dev/null"})
-        save_new(
-            transaction / "verified-host-packages.json",
-            {"reused": bool(previous), "packages": installed},
-        )
-        require(not command(["dpkg", "--audit"]).strip(), "installed_package_audit_failed")
-        require(
-            Path("/sys/kernel/mm/ksm/run").read_text().strip() == before["ksm_run"],
-            "unexpected_host_ksm_change",
-        )
-        require(mask.is_symlink() and os.readlink(mask) == "/dev/null", "qemu_tuning_mask_changed")
-        if recovered is not None:
-            recovery.preserve(sys_module(), recovered, transaction)
-        command(
-            [
-                "genisoimage",
-                "-quiet",
-                "-R",
-                "-J",
-                "-iso-level",
-                "3",
-                "-V",
-                "JARVIS_INPUT",
-                "-o",
-                str(ROOT / "input.iso"),
-                str(ROOT / "bundle/media"),
-            ],
-            timeout=180,
-            output=transaction / "input-media.log",
-        )
-        (ROOT / "input.iso").chmod(0o444)
-        save_new(
-            transaction / "installed-assets.json",
-            {"input_iso_sha256": sha_file(ROOT / "input.iso"), "production_changes": []},
-        )
-        result = qualify(value, transaction)
-    except BaseException:
-        result = {
-            "status": "BLOCKED",
-            "error": traceback.format_exc()[-16000:],
-            "source": value["harness_source"],
-        }
-    finally:
-        try:
-            vm = unit_state()
-            require(
-                vm["ActiveState"] in ("inactive", "failed") and vm["MainPID"] == "0",
-                "staging_vm_not_quiescent_at_exit",
-            )
-            after = host_preflight()
-            save_new(transaction / "host-after.json", after)
-            state = protected_guardian()
-            require(
-                state == guardian_before
-                and after["ksm_run"] == before["ksm_run"]
-                and after["production_units"] == before["production_units"],
-                "host_observation_changed",
-            )
-        except BaseException:
-            result = {
-                "status": "BLOCKED",
-                "reason": "host_final_observation_failed",
-                "error": traceback.format_exc()[-16000:],
-                "previous_result": result,
-            }
-        from tools.supervised_development_staging_report import render, summary
-
-        completed = collected_results(result)
-        if (transaction / "base/report.json").exists():
-            try:
-                result["base_preparation"] = read_json(
-                    transaction / "base/report.json", 32 * 1024**2
-                )
-            except Exception:
-                result["status"] = "BLOCKED"
-                result["base_report_error"] = traceback.format_exc()[-4000:]
-        view = summary(completed)
-        result["coverage"] = view
-        save_new(transaction / "report.json", result)
-        with (transaction / "report.html").open("x") as f:
-            f.write(
-                render(
-                    completed,
-                    overall_status=result["status"],
-                    overall_error=result.get("error", ""),
-                )
-            )
-        # Complete diagnostics are owner-readable without another administrator
-        # collector. Guest disks and their disposable test keys remain private.
-        os.chown(EVIDENCE, 0, 1000)
-        EVIDENCE.chmod(0o750)
-        expose_reports(transaction)
-    return {"status": result["status"], "report": str(transaction / "report.json")}
+    return run_campaign(sys_module(), directory, approved_sha)
 
 
 def sys_module():
@@ -1060,8 +953,8 @@ def main():
     else:
         value = validate_bundle(args.bundle, args.approved_manifest_sha256)
         result = {
-            "status": "PREPARED_NOT_INSTALLED",
-            "host": host_preflight(),
+            "status": "INPUTS_VERIFIED_PRIVILEGED_RECOVERY_PENDING",
+            "host": host_preflight(value, args.bundle),
             "source": value["harness_source"],
             "qualification": "NOT_RUN",
         }

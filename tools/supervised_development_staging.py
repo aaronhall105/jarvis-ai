@@ -149,7 +149,7 @@ def contract() -> dict[str, Any]:
         "candidate_source": CANDIDATE_SOURCE,
         "guest": {
             "os": "Ubuntu 26.04 amd64",
-            "kernel": "7.0.0-43-generic",
+            "kernel": "7.0.0-48-generic",
             "systemd": "259.5-0ubuntu3.4",
             "apparmor": "5.0.0~beta1-0ubuntu7",
             "bubblewrap": "0.11.1-1ubuntu0.3",

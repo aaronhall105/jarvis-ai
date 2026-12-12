@@ -13,6 +13,8 @@ from pathlib import Path
 import shutil
 import subprocess
 import tarfile
+import tempfile
+import re
 
 from tools.supervised_development_staging import CANONICAL_SOURCE, CANDIDATE_SOURCE, contract
 from tools.supervised_development_staging_io import (
@@ -27,6 +29,74 @@ ROOT = Path(__file__).resolve().parents[1]
 PYTHON_ROOT = Path("/opt/jarvis-supervised-worker-473c353b00a7f96b3786")
 MOBILE_ROOT = Path("/opt/jarvis-supervised-mobile-v1")
 IMAGE = "ubuntu-26.04-server-cloudimg-amd64.img"
+
+
+def offline_guest_closure(image, digest, packages, evidence):
+    from tools.supervised_development_staging_image import export_partition
+
+    with tempfile.TemporaryDirectory(prefix="jarvis-authenticated-image-") as temporary:
+        partition = Path(temporary) / "root.raw"
+        partition_proof = export_partition(image, partition, digest)
+        status = evidence / "guest-image-status"
+        with status.open("xb") as output:
+            p = subprocess.run(
+                ["debugfs", "-R", "cat /var/lib/dpkg/status", str(partition)],
+                stdout=output,
+                stderr=subprocess.PIPE,
+                text=True,
+                check=True,
+                timeout=60,
+            )
+        if not status.read_text().startswith("Package: "):
+            raise RuntimeError("authenticated_guest_status_missing:" + p.stderr[-2000:])
+        pins = {}
+        for path in packages:
+            name = subprocess.check_output(
+                ["dpkg-deb", "-f", str(path), "Package"], text=True
+            ).strip()
+            version = subprocess.check_output(
+                ["dpkg-deb", "-f", str(path), "Version"], text=True
+            ).strip()
+            if name in pins:
+                raise RuntimeError("duplicate_guest_package")
+            pins[name] = version
+        command = [
+            "apt-get",
+            "--simulate",
+            "--no-download",
+            "--no-install-recommends",
+            "--allow-downgrades",
+            "-o",
+            "Dir::Etc::sourcelist=/dev/null",
+            "-o",
+            "Dir::Etc::sourceparts=-",
+            "-o",
+            "Dir::State::status=" + str(status),
+            "install",
+            *map(str, packages),
+        ]
+        simulated = subprocess.run(command, capture_output=True, text=True, timeout=120)
+        (evidence / "guest-package-simulation.txt").write_text(simulated.stdout + simulated.stderr)
+        if simulated.returncode:
+            raise RuntimeError("offline_guest_dependency_closure_failed")
+        for line in simulated.stdout.splitlines():
+            if line.startswith("Remv "):
+                raise RuntimeError("unexpected_guest_package_removal")
+            if line.startswith("Inst "):
+                match = re.match(r"Inst ([^ ]+)(?: \[[^\]]+\])? \(([^ ]+) ", line)
+                if not match or pins.get(match.group(1).split(":")[0]) != match.group(2):
+                    raise RuntimeError("unpackaged_guest_dependency:" + line)
+        save_new(
+            evidence / "authenticated-guest-closure.json",
+            {
+                "partition": partition_proof,
+                "status_sha256": sha_file(status),
+                "packages": pins,
+                "repository_sources": [],
+                "simulation_exit": simulated.returncode,
+            },
+        )
+        return pins
 
 
 def prepare(inputs: Path, destination: Path, *, continue_predecessor=False):
@@ -142,7 +212,6 @@ def prepare(inputs: Path, destination: Path, *, continue_predecessor=False):
             if sha_file(original) != item["sha256"]:
                 raise RuntimeError("authenticated_package_changed")
             shutil.copyfile(original, target / original.name)
-    shutil.copyfile(inputs / "evidence/guest-packages-v4.json", media / "guest-pins.json")
     image = inputs / "assets/image" / IMAGE
     if sha_file(image) != proof["image"]["files"][IMAGE]["sha256"]:
         raise RuntimeError("authenticated_image_changed")
@@ -157,11 +226,13 @@ def prepare(inputs: Path, destination: Path, *, continue_predecessor=False):
             "ubuntu-26.04-server-cloudimg-amd64.manifest",
         ):
             shutil.copyfile(p, evidence / p.name)
-    for name in (
-        "guest-package-simulation-v4.txt",
-        "image-readonly-partition-v2.json",
-    ):
-        shutil.copyfile(inputs / "evidence" / name, evidence / name)
+    pins = offline_guest_closure(
+        image,
+        proof["image"]["files"][IMAGE]["sha256"],
+        sorted((media / "guest-debs").glob("*.deb")),
+        evidence,
+    )
+    save_new(media / "guest-pins.json", pins, mode=0o644)
     save_new(evidence / "authenticated-inputs-v1.json", proof)
     for package in proof["packages"].values():
         for field in ("index", "release"):
@@ -195,7 +266,7 @@ def prepare(inputs: Path, destination: Path, *, continue_predecessor=False):
     from tools.supervised_development_qualification_host import EXPECTED
 
     public_paths = [
-        Path("/boot/config-7.0.0-43-generic"),
+        Path("/boot/config-7.0.0-48-generic"),
         Path("/usr/bin/bwrap"),
         Path("/etc/apparmor.d/bwrap-userns-restrict"),
     ]
@@ -232,8 +303,15 @@ def prepare(inputs: Path, destination: Path, *, continue_predecessor=False):
         {
             "public_files": {str(p): sha_file(p) for p in public_paths},
             "controller_properties": EXPECTED,
-            "kernel": "7.0.0-43-generic",
+            "kernel": "7.0.0-48-generic",
             "apparmor_enabled": Path("/sys/module/apparmor/parameters/enabled").read_text().strip(),
+            "namespace_restrictions": {
+                name: Path(name).read_text().strip()
+                for name in (
+                    "/proc/sys/kernel/apparmor_restrict_unprivileged_userns",
+                    "/proc/sys/kernel/unprivileged_userns_clone",
+                )
+            },
             "directories": directories,
         },
         mode=0o644,
@@ -284,6 +362,26 @@ def prepare(inputs: Path, destination: Path, *, continue_predecessor=False):
         },
         mode=0o644,
     )
+    # Build the immutable ISO before owner approval, without root. Host recovery
+    # only copies verified bytes; it does not rerun an uncertain media generator.
+    subprocess.run(
+        [
+            "genisoimage",
+            "-quiet",
+            "-R",
+            "-J",
+            "-iso-level",
+            "3",
+            "-V",
+            "JARVIS_INPUT",
+            "-o",
+            str(destination / "input.iso"),
+            str(media),
+        ],
+        check=True,
+        capture_output=True,
+        timeout=180,
+    )
     value = contract()
     if continue_predecessor:
         from tools.supervised_development_staging_recovery import PREDECESSOR
@@ -308,6 +406,7 @@ def prepare(inputs: Path, destination: Path, *, continue_predecessor=False):
     }
     value.update(
         {
+            "input_iso_sha256": sha_file(destination / "input.iso"),
             "harness_source": harness,
             "status": "PREPARED_NOT_INSTALLED",
             "media_sha256": sha_file(media / "media.json"),

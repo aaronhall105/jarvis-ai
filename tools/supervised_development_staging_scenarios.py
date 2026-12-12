@@ -436,7 +436,7 @@ class Driver:
         self.check(
             sorted(p.name for p in Path("/sys/class/net").iterdir()) == ["lo"], "no_network_device"
         )
-        self.check(os.uname().release == "7.0.0-43-generic", "kernel_matches_production")
+        self.check(os.uname().release == "7.0.0-48-generic", "kernel_matches_production")
 
     def negative_signature(self, cross=False):
         offer = self.offer()

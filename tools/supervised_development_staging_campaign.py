@@ -1,0 +1,608 @@
+"""Source-bound, reboot-aware staging campaign. No host package installation.
+
+Reauthentication is mandatory on every invocation. Durable launch intents fence
+uncertain execution; verified terminal evidence can be adopted without launching
+again. Pure preparation is resumable with preserved partial artifacts.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+from pathlib import Path
+import sqlite3
+import time
+import traceback
+import uuid
+
+from tools.supervised_development_staging import SCENARIOS
+from tools.supervised_development_staging_io import (
+    EvidenceStream,
+    encoded,
+    inventory,
+    read_json,
+    save_new,
+    sha_file,
+)
+from tools.supervised_development_staging_journal import Journal, sync_directory
+from tools import supervised_development_staging_recovery as recovery
+
+
+def require(value, reason):
+    if not value:
+        raise RuntimeError(reason)
+
+
+def identity(value, digest):
+    return {
+        "version": 1,
+        "source": value["harness_source"],
+        "manifest": digest,
+        "media": value["media_sha256"],
+        "image": value["image_sha256"],
+        "limits": value["limits"],
+        "kernel": value["guest"]["kernel"],
+        "production_authority": False,
+        "owner_uid": 1000,
+    }
+
+
+def open_journal(root, expected):
+    require(not root.is_symlink(), "campaign_root_link_forbidden")
+    if root.exists():
+        recovery.trusted(root)
+    path = root / "checkpoints.sqlite3"
+    require(not path.is_symlink(), "campaign_journal_link_forbidden")
+    if path.exists():
+        recovery.trusted(path)
+        with sqlite3.connect(path) as db:
+            header = json.loads(
+                db.execute("SELECT value FROM meta WHERE name='identity'").fetchone()[0]
+            )
+        require(
+            {k: v for k, v in header.items() if k != "transaction"} == expected,
+            "campaign_approval_changed",
+        )
+        require(
+            str(uuid.UUID(header["transaction"])) == header["transaction"],
+            "invalid_transaction_identity",
+        )
+        return Journal(path, header)
+    if root.exists():
+        # Only unpublished initialization databases may remain before the atomic
+        # header publication. No installation/guest effect can precede it.
+        require(
+            all(
+                p.name.startswith(".journal-init-") and p.is_file() and not p.is_symlink()
+                for p in root.iterdir()
+            ),
+            "unregistered_campaign_artifacts",
+        )
+    else:
+        root.mkdir(mode=0o755)
+        sync_directory(root.parent)
+    return Journal(path, {**expected, "transaction": str(uuid.uuid4())}, create=True)
+
+
+def archive(path, transaction, label):
+    if not path.exists():
+        return None
+    require(not path.is_symlink(), "archive_root_link_forbidden")
+    before = inventory(path) if path.is_dir() else {"sha256": sha_file(path)}
+    target = transaction / ("retained-" + label + "-" + uuid.uuid4().hex)
+    os.rename(path, target)
+    sync_directory(path.parent)
+    sync_directory(transaction)
+    after = inventory(target) if target.is_dir() else {"sha256": sha_file(target)}
+    require(before == after, "archival_fingerprint_changed")
+    save_new(transaction / (target.name + ".json"), {"path": str(target), "fingerprints": before})
+    return target
+
+
+def preparation(journal, name, inputs, effect, verify):
+    prior = journal.stage(name)
+    if prior and prior["event"] == "INTENT":
+        require(prior["input"] == inputs, "stage_input_changed")
+        require(journal.launch(name) is None, "launch_prevents_preparation_replay")
+        journal.append(
+            "PREPARATION_RESUME",
+            name,
+            prior["input"],
+            {"reason": "fresh_authenticated_preparation_only"},
+        )
+    return journal.perform(name, inputs, effect, verify, recover=effect)
+
+
+def helper_quiescence(host):
+    # Helpers have their own 300-second manager deadline. Wait for those bounded
+    # operations; never start a second helper against the same private state.
+    deadline = time.monotonic() + 330
+    while True:
+        raw = host.command(
+            [
+                "systemctl",
+                "list-units",
+                "jarvis-staging-image*.service",
+                "--state=active,activating,deactivating",
+                "--no-legend",
+                "--no-pager",
+            ]
+        )
+        if not raw.strip():
+            return
+        require(time.monotonic() < deadline, "orphaned_image_helper_did_not_finish")
+        time.sleep(1)
+
+
+def known_units(host, journal, transaction):
+    values = {recovery.PREDECESSOR["runtime_unit_sha256"]}
+    for event in journal.verify()[0]:
+        if event["event"] == "LAUNCH_INTENT":
+            values.add(event["result"]["sha256"])
+    # Preparation can have published a unit but not issued launch intent yet.
+    for path in transaction.glob("*/runtime-unit.json"):
+        descriptor = read_json(path)
+        require(descriptor["source"] == journal.identity["source"], "descriptor_source_changed")
+        raw = host.vm_unit(descriptor["run_id"])
+        require(
+            raw == descriptor["content"]
+            and hashlib.sha256(raw.encode()).hexdigest() == descriptor["sha256"],
+            "descriptor_not_approved_source",
+        )
+        values.add(descriptor["sha256"])
+    return values
+
+
+def verify_vm_report(host, value, scenario, evidence, launch):
+    report = read_json(evidence / "report.json", 32 * 1024**2)
+    require(
+        report["source"] == value["harness_source"] and report["scenario"] == scenario,
+        "run_report_identity_changed",
+    )
+    if report["status"] in ("PASS", "PREPARED"):
+        require(
+            launch is not None and report["run_id"] == launch["result"]["run_id"],
+            "terminal_report_without_launch",
+        )
+        require(
+            read_json(evidence / "runtime-unit.json") == launch["result"],
+            "terminal_descriptor_changed",
+        )
+        terminal = read_json(evidence / "terminal-unit.json")
+        started = read_json(evidence / "started-unit.json")
+        require(
+            host.successful_exit(terminal, started["InvocationID"]),
+            "terminal_systemd_evidence_invalid",
+        )
+        collector = EvidenceStream(
+            run_id=report["run_id"], source=value["harness_source"], scenario=scenario
+        )
+        with (evidence / "serial.raw").open("rb") as stream:
+            while chunk := stream.read(65536):
+                collector.feed(chunk)
+        require(
+            not collector.buffer and collector.events == report["events"],
+            "retained_serial_report_mismatch",
+        )
+        if scenario == "image_preparation":
+            require(
+                len(collector.events) == 1
+                and collector.events[0].get("event") == "prepared"
+                and collector.events[0].get("kernel") == value["guest"]["kernel"]
+                and collector.events[0].get("authority_initialized") is False,
+                "base_evidence_not_complete",
+            )
+        else:
+            require(collector.result(0)["status"] == "PASS", "required_scenario_assertions_missing")
+    else:
+        require(report["status"] == "BLOCKED", "unknown_vm_outcome")
+    return report
+
+
+def owned_work(host, value, scenario, transaction, evidence, *, legacy=False):
+    work = host.STATE / "run"
+    if not work.exists():
+        return
+    marker = work / "staging-owner.json"
+    if list(work.iterdir()):
+        require(marker.exists(), "unregistered_private_work_requires_review")
+        require(
+            read_json(marker)
+            == {"source": value["harness_source"], "scenario": scenario, "evidence": str(evidence)},
+            "private_work_owner_changed",
+        )
+    state = host.unit_state()
+    require(
+        state["ActiveState"] in ("inactive", "failed") and state["MainPID"] == "0",
+        "cannot_archive_active_guest",
+    )
+    require(not (evidence / "guest-state").exists(), "duplicate_retained_guest_state")
+    if evidence.exists():
+        host.retain_disk(evidence)
+    else:
+        archive(work, transaction, "unlaunched-work")
+
+
+def stop_owned_guest(host, launch):
+    state = host.unit_state()
+    if state["ActiveState"] in ("inactive", "failed") and state["MainPID"] == "0":
+        return
+    require(launch is not None, "active_vm_without_durable_launch_intent")
+    descriptor = launch["result"]
+    require(
+        host.RUNTIME_UNIT.is_file()
+        and not host.RUNTIME_UNIT.is_symlink()
+        and sha_file(host.RUNTIME_UNIT) == descriptor["sha256"],
+        "active_vm_descriptor_changed",
+    )
+    if state["MainPID"] == "0":
+        require(
+            state["ActiveState"] == "active" and state["SubState"] == "exited",
+            "active_vm_pid_missing",
+        )
+    else:
+        argv = (
+            (Path("/proc") / state["MainPID"] / "cmdline").read_bytes().rstrip(b"\0").split(b"\0")
+        )
+        require(
+            [p.decode() for p in argv] == host.qemu_arguments(descriptor["run_id"]),
+            "active_vm_process_identity_changed",
+        )
+    host.stop_unit()
+
+
+def run_stage(host, value, journal, transaction, scenario, base, base_sha):
+    stage = "base" if scenario == "image_preparation" else scenario
+    evidence = transaction / stage
+    inputs = {"scenario": scenario, "base_sha256": base_sha, "source": value["harness_source"]}
+    prior = journal.stage(stage)
+
+    def verify(receipt):
+        require(
+            receipt["report_sha256"] == sha_file(evidence / "report.json"),
+            "completed_run_report_changed",
+        )
+        verify_vm_report(host, value, scenario, evidence, journal.launch(stage))
+
+    def effect():
+        host.run_vm(
+            {**value, "base_sha256": base_sha},
+            scenario,
+            base,
+            evidence,
+            before_launch=lambda descriptor: journal.append(
+                "LAUNCH_INTENT", stage, inputs, descriptor
+            ),
+            known_units=known_units(host, journal, transaction),
+        )
+        owned_work(host, value, scenario, transaction, evidence)
+        host.expose_reports(evidence)
+        return {"report_sha256": sha_file(evidence / "report.json")}
+
+    if prior and prior["event"] == "INTERRUPTED":
+        return {
+            "scenario": scenario,
+            "status": "BLOCKED",
+            "error": "interrupted_guest_never_replayed",
+            "interruption": prior["result"],
+        }
+    if prior and prior["event"] == "INTENT":
+        require(prior["input"] == inputs, "stage_input_changed")
+        launch = journal.launch(stage)
+        stop_owned_guest(host, launch)
+        descriptor = evidence / "runtime-unit.json"
+        if descriptor.exists():
+            record = read_json(descriptor)
+            require(
+                record["source"] == value["harness_source"], "runtime_descriptor_source_changed"
+            )
+            expected_unit = host.vm_unit(record["run_id"])
+            require(
+                record["content"] == expected_unit
+                and record["sha256"] == hashlib.sha256(expected_unit.encode()).hexdigest(),
+                "runtime_descriptor_not_approved_source",
+            )
+            host.retire_unit(record)
+        if (evidence / "report.json").exists():
+            # Root-collected terminal proof can complete a lost checkpoint.
+            receipt = {"report_sha256": sha_file(evidence / "report.json")}
+            verify(receipt)
+            owned_work(host, value, scenario, transaction, evidence)
+            journal.append("COMMITTED", stage, inputs, receipt)
+        elif launch is not None:
+            owned_work(host, value, scenario, transaction, evidence)
+            outcome = {
+                "status": "BLOCKED",
+                "scenario": scenario,
+                "source": value["harness_source"],
+                "error": "power_loss_or_interruption_after_launch_intent; no replay",
+                "evidence_directory": str(evidence),
+            }
+            journal.interrupted(stage, outcome)
+            save_new(evidence / ("interruption-" + uuid.uuid4().hex + ".json"), outcome)
+            host.expose_reports(evidence)
+            return outcome
+        else:
+            # The durable journal proves no start command could have been issued.
+            owned_work(host, value, scenario, transaction, evidence)
+            archive(evidence, transaction, "unlaunched-" + stage)
+            journal.append(
+                "PREPARATION_RESUME", stage, inputs, {"reason": "no_launch_intent_ever_issued"}
+            )
+            receipt = effect()
+            verify(receipt)
+            journal.append("COMMITTED", stage, inputs, receipt)
+    else:
+        journal.perform(stage, inputs, effect, verify)
+    result = verify_vm_report(host, value, scenario, evidence, journal.launch(stage))
+    # Archival precedes COMMITTED. Work from a later interrupted stage may
+    # legitimately exist here; never attribute it to a completed earlier stage.
+    return result
+
+
+def preserve_predecessor(host, value, transaction):
+    if not value.get("continuation"):
+        require(not (host.STATE / "run").exists(), "unreviewed_predecessor_work")
+        return {"required": False}
+    observation_path = transaction / "recovery-inspection.json"
+    archived = transaction / "predecessor-unbooted-state"
+    receipt = transaction / "recovery-preserved.json"
+    if observation_path.exists():
+        observation = read_json(observation_path, 32 * 1024**2)
+        require(observation["predecessor"] == value["continuation"], "recovery_identity_changed")
+        require(
+            inventory(host.EVIDENCE / observation["predecessor"]["transaction"])
+            == observation["original_evidence"],
+            "original_evidence_changed",
+        )
+        if archived.exists():
+            require(not (host.STATE / "run").exists(), "duplicate_predecessor_state")
+            require(
+                inventory(archived) == observation["retained_work"], "archived_predecessor_changed"
+            )
+            if not receipt.exists():
+                save_new(
+                    receipt,
+                    {
+                        "predecessor": value["continuation"],
+                        "original_evidence_unchanged": True,
+                        "recovered_durable_rename": True,
+                    },
+                )
+        else:
+            recovery.preserve(host, observation, transaction)
+    else:
+        observation = recovery.inspect(host, value)
+        recovery.preserve(host, observation, transaction)
+    return {
+        "required": True,
+        "receipt_sha256": sha_file(receipt),
+        "observation_sha256": sha_file(observation_path),
+    }
+
+
+def install(host, directory, digest):
+    require(
+        os.geteuid() == 0
+        and os.environ.get("SUDO_USER") == "aaron"
+        and os.environ.get("SUDO_UID") == "1000",
+        "local_owner_administrator_authentication_required",
+    )
+    value = host.validate_bundle(directory, digest)
+    before = host.host_preflight(value, directory)
+    guardian = host.protected_guardian()
+    require(
+        host.ROOT.parent == host.ROOT_PARENT and host.ROOT.name == digest,
+        "versioned_asset_root_required",
+    )
+    infrastructure = host.ROOT_PARENT / "infrastructure.json"
+    recovery.trusted(infrastructure)
+    installed = read_json(infrastructure)
+    host.inspect_packages(
+        sorted(str(p) for p in (directory / "host-debs").glob("*.deb")), installed
+    )
+    require(not host.command(["dpkg", "--audit"]).strip(), "host_package_audit_failed")
+    require(
+        not host.command(["dpkg", "--verify", *installed["packages"]]).strip(),
+        "host_package_files_changed",
+    )
+    mask = Path("/etc/systemd/system/qemu-kvm.service")
+    require(mask.is_symlink() and os.readlink(mask) == "/dev/null", "qemu_protective_mask_changed")
+    require(
+        host.command(
+            ["systemctl", "show", "qemu-kvm.service", "-p", "ActiveState", "--value"]
+        ).strip()
+        == "inactive",
+        "qemu_tuning_service_active",
+    )
+    helper_quiescence(host)
+    journal = open_journal(host.ROOT, identity(value, digest))
+    journal.session(Path("/proc/sys/kernel/random/boot_id").read_text().strip(), actor_uid=1000)
+    transaction = host.EVIDENCE / journal.identity["transaction"]
+    transaction.mkdir(mode=0o700, exist_ok=True)
+    recovery.trusted(transaction)
+    attempts = transaction / "attempts"
+    attempts.mkdir(mode=0o700, exist_ok=True)
+    attempt = attempts / uuid.uuid4().hex
+    attempt.mkdir(mode=0o700)
+    sync_directory(attempts)
+    save_new(
+        attempt / "authentication.json",
+        {
+            "manifest": digest,
+            "source": value["harness_source"],
+            "boot_id": Path("/proc/sys/kernel/random/boot_id").read_text().strip(),
+            "guardian": guardian,
+            "host": before,
+        },
+    )
+    results = []
+    result = {"status": "BLOCKED", "source": value["harness_source"], "results": results}
+    try:
+
+        def bundle():
+            target = host.ROOT / "bundle"
+            if target.exists():
+                try:
+                    host.validate_bundle(target, digest)
+                    return {"manifest": digest}
+                except Exception:
+                    archive(target, transaction, "partial-bundle")
+            host.copy_verified(directory, target, value)
+            host.validate_bundle(target, digest)
+            target.chmod(0o755)
+            sync_directory(host.ROOT)
+            return {"manifest": digest}
+
+        preparation(
+            journal,
+            "bundle",
+            {"manifest": digest},
+            bundle,
+            lambda r: host.validate_bundle(host.ROOT / "bundle", r["manifest"]),
+        )
+
+        def verify_recovery(r):
+            if r["required"]:
+                require(
+                    sha_file(transaction / "recovery-preserved.json") == r["receipt_sha256"]
+                    and sha_file(transaction / "recovery-inspection.json")
+                    == r["observation_sha256"],
+                    "recovery_checkpoint_changed",
+                )
+                observation = read_json(transaction / "recovery-inspection.json", 32 * 1024**2)
+                require(
+                    inventory(host.EVIDENCE / observation["predecessor"]["transaction"])
+                    == observation["original_evidence"],
+                    "original_evidence_changed",
+                )
+                require(
+                    inventory(transaction / "predecessor-unbooted-state")
+                    == observation["retained_work"],
+                    "preserved_predecessor_changed",
+                )
+
+        preparation(
+            journal,
+            "legacy_preservation",
+            {"continuation": value.get("continuation")},
+            lambda: preserve_predecessor(host, value, transaction),
+            verify_recovery,
+        )
+        base_result = run_stage(
+            host,
+            value,
+            journal,
+            transaction,
+            "image_preparation",
+            host.ROOT / "bundle" / host.IMAGE,
+            value["image_sha256"],
+        )
+        result["base_preparation"] = base_result
+        require(
+            base_result["status"] == "PREPARED",
+            "base_guest_not_qualified; new reviewed campaign required for interrupted execution",
+        )
+        base = host.ROOT / "qualified-base.qcow2"
+        source = transaction / "base/guest-state/guest.qcow2"
+
+        def freeze():
+            # Pure image transformation, never a guest restart. Preserve partial
+            # output; each transformation remains sandboxed under fixed limits.
+            if base.exists():
+                archive(base, transaction, "partial-qualified-base")
+            helper = host.STATE / "prepared.qcow2"
+            if helper.exists():
+                archive(helper, transaction, "partial-conversion")
+            log = attempt / ("convert-" + uuid.uuid4().hex + ".log")
+            # The helper cannot traverse private retained evidence. A temporary
+            # exact copy lives in its dedicated StateDirectory, not a host share.
+            staged = host.STATE / "conversion-source.qcow2"
+            if staged.exists():
+                archive(staged, transaction, "old-conversion-source")
+            import shutil
+
+            shutil.copyfile(source, staged)
+            require(sha_file(staged) == sha_file(source), "conversion_source_changed")
+            host.image_tool(["convert", "-O", "qcow2", str(staged), str(helper)], log)
+            host.image_tool(
+                ["compare", "-f", "qcow2", "-F", "qcow2", str(staged), str(helper)],
+                attempt / ("compare-" + uuid.uuid4().hex + ".log"),
+            )
+            shutil.copyfile(helper, base)
+            base.chmod(0o444)
+            with base.open("rb") as f:
+                os.fsync(f.fileno())
+            sync_directory(base.parent)
+            return {"sha256": sha_file(base), "source_sha256": sha_file(source)}
+
+        def verify_base(r):
+            require(
+                sha_file(base) == r["sha256"] and sha_file(source) == r["source_sha256"],
+                "qualified_base_changed",
+            )
+
+        frozen = preparation(
+            journal,
+            "freeze_base",
+            {"base_report": sha_file(transaction / "base/report.json")},
+            freeze,
+            verify_base,
+        )
+        for scenario in SCENARIOS:
+            results.append(
+                run_stage(host, value, journal, transaction, scenario, base, frozen["sha256"])
+            )
+            save_new(attempt / ("progress-" + str(len(results)) + ".json"), {"results": results})
+        result["status"] = (
+            "PASS"
+            if len(results) == 21 and all(r["status"] == "PASS" for r in results)
+            else "BLOCKED"
+        )
+    except BaseException:
+        result["error"] = traceback.format_exc()[-16000:]
+    finally:
+        try:
+            host.host_preflight(
+                value,
+                host.ROOT / "bundle"
+                if (host.ROOT / "bundle/media/host-parity.json").exists()
+                else directory,
+            )
+            require(
+                host.protected_guardian() == guardian, "production_guardian_changed_during_attempt"
+            )
+            require(
+                Path("/sys/kernel/mm/ksm/run").read_text().strip() == before["ksm_run"],
+                "host_ksm_changed",
+            )
+        except BaseException:
+            result["status"] = "BLOCKED"
+            result["host_observation_error"] = traceback.format_exc()[-8000:]
+        from tools.supervised_development_staging_report import render, summary
+
+        result.update(
+            coverage=summary(results),
+            transaction=str(transaction),
+            actual_provider_spend_usd=0,
+            production_authority=False,
+        )
+        save_new(attempt / "report.json", result)
+        with (attempt / "report.html").open("x") as f:
+            f.write(
+                render(
+                    results,
+                    overall_status=result["status"],
+                    overall_error=result.get("error", result.get("host_observation_error", "")),
+                )
+            )
+        os.chown(host.EVIDENCE, 0, 1000)
+        host.EVIDENCE.chmod(0o750)
+        for p in (transaction, attempts, attempt):
+            os.chown(p, 0, 1000)
+            p.chmod(0o750)
+        host.expose_reports(attempt)
+        host.expose_reports(transaction)
+        journal.close()
+    return {"status": result["status"], "report": str(attempt / "report.json")}

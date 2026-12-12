@@ -168,11 +168,11 @@ def prepare():
     grub = Path("/etc/default/grub.d/99-jarvis-staging.cfg")
     with grub.open("x") as f:
         f.write(
-            'GRUB_DEFAULT="Advanced options for Ubuntu>Ubuntu, with Linux 7.0.0-43-generic"\nGRUB_TIMEOUT=0\n'
+            'GRUB_DEFAULT="Advanced options for Ubuntu>Ubuntu, with Linux 7.0.0-48-generic"\nGRUB_TIMEOUT=0\n'
         )
     checked(["/usr/sbin/update-grub"], timeout=120)
     config = Path("/boot/grub/grub.cfg").read_text()
-    if "Ubuntu, with Linux 7.0.0-43-generic" not in config:
+    if "Ubuntu, with Linux 7.0.0-48-generic" not in config:
         raise RuntimeError("matching_kernel_boot_entry_missing")
     unit = Path("/etc/systemd/system") / UNIT
     with unit.open("x") as f:
@@ -200,7 +200,7 @@ def prepare():
 def qualify():
     value = gate()
     media(value)
-    if os.uname().release != "7.0.0-43-generic":
+    if os.uname().release != "7.0.0-48-generic":
         raise RuntimeError("guest_kernel_not_production_version")
     expected = json.loads((INPUT / "guest-pins.json").read_bytes())
     for name, version in expected.items():

@@ -188,7 +188,9 @@ def test_early_setup_failure_saves_phase_and_diagnostics_without_stopping_other_
     monkeypatch, tmp_path
 ):
     monkeypatch.setattr(
-        host, "host_preflight", lambda: (_ for _ in ()).throw(RuntimeError("memory unavailable"))
+        host,
+        "host_preflight",
+        lambda *a, **k: (_ for _ in ()).throw(RuntimeError("memory unavailable")),
     )
     calls = []
     monkeypatch.setattr(host, "stop_unit", lambda *a, **k: calls.append("stop"))
@@ -240,7 +242,20 @@ def recovery_tree(tmp_path, monkeypatch):
     (work / "seed").mkdir(parents=True)
     (work / "guest.qcow2").write_bytes(b"retained unbooted image")
     (work / "seed.iso").write_bytes(b"retained seed")
-    (work / "seed/meta-data").write_text("fresh guest id")
+    io.save_new(work / "seed/meta-data", {"instance-id": "11111111-1111-4111-8111-111111111111"})
+    seed = {
+        "run_id": "11111111-1111-4111-8111-111111111111",
+        "harness_source": spec["source"],
+        "media_sha256": "media",
+        "scenario": "image_preparation",
+        "production_authority": False,
+    }
+    (work / "seed/user-data").write_text(
+        "#cloud-config\n"
+        + json.dumps(
+            {"write_files": [{"path": "/etc/jarvis-staging/run.json", "content": json.dumps(seed)}]}
+        )
+    )
     result = {
         "source": spec["source"],
         "status": "BLOCKED",
@@ -248,7 +263,12 @@ def recovery_tree(tmp_path, monkeypatch):
     }
     io.save_new(old / "report.json", result)
     spec["report_sha256"] = io.sha_file(old / "report.json")
-    h.RUNTIME_UNIT.write_text("original reviewed runtime unit")
+    h.RUNTIME_UNIT.write_text(
+        "ExecStart=qemu -uuid 11111111-1111-4111-8111-111111111111 -machine q35"
+    )
+    material = tmp_path / "approved-unit"
+    material.write_bytes(h.RUNTIME_UNIT.read_bytes())
+    monkeypatch.setattr(recovery, "LEGACY_UNIT_SOURCE", material)
     spec["runtime_unit_sha256"] = io.sha_file(h.RUNTIME_UNIT)
     io.save_new(
         old / "authorization.json",
@@ -262,7 +282,7 @@ def recovery_tree(tmp_path, monkeypatch):
     )
     io.save_new(old / "base/image-chain.json", {"original": "recorded chain"})
     h.unit_state = lambda: state()
-    h.validate_bundle = lambda *a: {"harness_source": spec["source"]}
+    h.validate_bundle = lambda *a: {"harness_source": spec["source"], "media_sha256": "media"}
     h.validate_chain = lambda *a: None
     monkeypatch.setattr(recovery, "PREDECESSOR", spec)
     # Only fixtures use a non-root temporary tree; the production trust checker
@@ -430,24 +450,16 @@ def test_package_reuse_is_read_only_and_exact(monkeypatch):
         host.inspect_packages(["approved.deb", "duplicate.deb"], previous)
 
 
-def test_existing_destination_blocks_repeated_install_before_mutations(monkeypatch, tmp_path):
-    monkeypatch.setenv("SUDO_USER", "aaron")
-    monkeypatch.setenv("SUDO_UID", "1000")
-    monkeypatch.setattr(host.os, "geteuid", lambda: 0)
-    monkeypatch.setattr(host, "ROOT_PARENT", tmp_path)
-    monkeypatch.setattr(host, "ROOT", tmp_path / ("a" * 64))
-    host.ROOT.mkdir()
-    monkeypatch.setattr(host, "validate_bundle", lambda *a: {})
-    monkeypatch.setattr(
-        host,
-        "host_preflight",
-        lambda: {"production_units": {"jarvis-autonomy-guardian.service": "active"}},
-    )
-    monkeypatch.setattr(host, "protected_guardian", lambda: {"trusted": True, "state": "STOPPED"})
-    monkeypatch.setattr(host, "command", lambda *a, **k: pytest.fail("mutation attempted"))
-    with pytest.raises(RuntimeError, match="no_replay"):
-        host.install(tmp_path, "a" * 64)
-    assert list(host.ROOT.iterdir()) == []
+def test_unregistered_destination_blocks_repeated_install_before_mutations(tmp_path, monkeypatch):
+    from tools.supervised_development_staging_campaign import open_journal
+
+    monkeypatch.setattr(recovery, "trusted", lambda p: None)
+    root = tmp_path / "assets"
+    root.mkdir()
+    (root / "unexpected").write_text("retained evidence")
+    with pytest.raises(RuntimeError, match="unregistered_campaign_artifacts"):
+        open_journal(root, {"source": "a" * 40})
+    assert (root / "unexpected").read_text() == "retained evidence"
 
 
 def test_owner_can_read_diagnostics_but_guest_disks_stay_private(monkeypatch, tmp_path):
@@ -470,3 +482,62 @@ def test_owner_can_read_diagnostics_but_guest_disks_stay_private(monkeypatch, tm
     assert private.stat().st_mode & 0o777 == 0o700
     assert key.stat().st_mode & 0o777 == 0o600
     assert previous.stat().st_mode & 0o777 == 0o700
+
+
+def test_reboot_missing_runtime_unit_uses_verified_material_not_absence_as_proof(recovery_tree):
+    h, value, old, work = recovery_tree
+    before = io.inventory(old)
+    h.RUNTIME_UNIT.unlink()
+    h.unit_state = lambda: state(load="not-found")
+    observed = recovery.inspect(h, value)
+    assert observed["runtime_unit_observed"] is False
+    assert (
+        hashlib.sha256(observed["unit_text"].encode()).hexdigest()
+        == value["continuation"]["runtime_unit_sha256"]
+    )
+    assert io.inventory(old) == before and work.exists() and not h.RUNTIME_UNIT.exists()
+    # Absence alone is never accepted if the pinned historical report is changed.
+    (old / "report.json").write_text("{}")
+    with pytest.raises(RuntimeError, match="report_changed"):
+        recovery.inspect(h, value)
+
+
+@pytest.mark.parametrize("mutation", ["source", "media", "run", "authority", "material"])
+def test_reboot_rejects_unverified_source_and_seed_identity(recovery_tree, mutation):
+    h, value, old, work = recovery_tree
+    h.RUNTIME_UNIT.unlink()
+    if mutation == "material":
+        recovery.LEGACY_UNIT_SOURCE.write_text("unapproved reconstruction")
+    else:
+        path = work / "seed/user-data"
+        config = json.loads(path.read_text().removeprefix("#cloud-config\n"))
+        seed = json.loads(config["write_files"][0]["content"])
+        field = {
+            "source": "harness_source",
+            "media": "media_sha256",
+            "run": "run_id",
+            "authority": "production_authority",
+        }[mutation]
+        seed[field] = True if mutation == "authority" else "changed"
+        config["write_files"][0]["content"] = json.dumps(seed)
+        path.write_text("#cloud-config\n" + json.dumps(config))
+    with pytest.raises(RuntimeError):
+        recovery.inspect(h, value)
+    assert work.exists()
+
+
+def test_recovery_adopts_completed_rename_without_repeating_it(recovery_tree, tmp_path):
+    from tools import supervised_development_staging_campaign as campaign
+
+    h, value, old, work = recovery_tree
+    tx = tmp_path / "transaction"
+    tx.mkdir()
+    observation = recovery.inspect(h, value)
+    io.save_new(tx / "recovery-inspection.json", observation)
+    os.rename(work, tx / "predecessor-unbooted-state")
+    before = io.inventory(old)
+    result = campaign.preserve_predecessor(h, value, tx)
+    assert result["required"] is True
+    assert io.read_json(tx / "recovery-preserved.json")["recovered_durable_rename"] is True
+    assert campaign.preserve_predecessor(h, value, tx) == result
+    assert before == io.inventory(old)
