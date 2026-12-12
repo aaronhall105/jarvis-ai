@@ -36,19 +36,20 @@ def event(index, **kwargs):
 
 
 def successful():
+    count = len(REQUIRED_ASSERTIONS[SCENARIOS[0]])
     values = [
         event(i, event="assertion", name=REQUIRED_ASSERTIONS[SCENARIOS[0]][i], passed=True)
-        for i in range(5)
+        for i in range(count)
     ]
     values.append(
         event(
-            5,
+            count,
             event="final",
             status="PASS",
             guardian_stopped=True,
             real_spend_microusd=0,
             assertions=list(REQUIRED_ASSERTIONS[SCENARIOS[0]]),
-            assertion_count=5,
+            assertion_count=count,
         )
     )
     return values
@@ -119,7 +120,7 @@ def test_modified_frame_and_frames_after_final_rejected():
     s = stream()
     s.feed(b"".join(artifacts.frame(e) for e in successful()))
     with pytest.raises(ValueError, match="after_final"):
-        s.feed(artifacts.frame(event(6, event="progress")))
+        s.feed(artifacts.frame(event(len(successful()), event="progress")))
 
 
 def test_evidence_limits_are_enforced_before_unbounded_allocation():

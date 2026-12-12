@@ -134,6 +134,11 @@ REQUIRED_ASSERTIONS = dict(
     )
 )
 
+REQUIRED_ASSERTIONS = {
+    scenario: ("runtime_infrastructure_verified", *checks)
+    for scenario, checks in REQUIRED_ASSERTIONS.items()
+}
+
 
 def contract() -> dict[str, Any]:
     from tools.supervised_development_qualification_host import EXPECTED

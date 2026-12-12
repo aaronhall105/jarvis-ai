@@ -521,3 +521,40 @@ are pinned. Protected preflight verifies the stopped journal and ownership
 marker and records the first digest of the private failed overlay. It never
 opens that overlay as a guest filesystem. A fresh, separately approved VM
 is necessary to verify live service ordering and actual package installation.
+
+### Runtime prerequisites after the first scenario bootstrap failure
+
+Campaign `6e6f4687-2028-499b-bb92-77c5e69125e6` prepared its base and stopped
+before running the first scenario body. The traceback points to the production
+verifier's first check on `LOCK_PATH`. Its module came from the ISO.
+Rock Ridge recorded UID and GID 1000 on the mount root, source directories
+and lock. The first rejected ancestor was `/mnt/jarvis-input`. Read-only
+mounting does not satisfy root ownership. The verifier remains unchanged.
+
+The builder now explicitly sets ISO UID and GID zero and reads the actual
+Rock Ridge listing back. The guest uses the installed broker package for the
+worker verifier. It checks the module origin and verifies the installed lock,
+the sealed tree and the interpreter. Offline input preparation also checks
+the packaged interpreter and standard library against the existing production
+digests. The additional guest archives include the development configuration
+and ensurepip files missing from the earlier package set. A fresh base is
+required. No package is installed on the host by this correction.
+
+Before dispatch, each guest verifies its identity, offline network, AppArmor
+profiles and kernel policy, dedicated accounts and ACLs, payload digests,
+canonical checkout, immutable Git snapshot, Python and mobile environments,
+private evidence directory, and staging key binding. The key check derives
+only the public fingerprint as the guest owner. It signs nothing. Service
+startup occurs only after these checks and a trusted STOP. The guest waits
+for the new Guardian generation, checks the effective systemd limits and
+socket metadata, and exercises read-only owner IPC. Admission and publication
+do not receive test requests during preflight. Worker-only kernel restrictions
+and actual task side effects still require the isolated lifecycle scenarios.
+
+A failed gate records the named check in the guest and reports the error
+through the bootstrap evidence channel. All 21 successful results require
+a runtime readiness assertion. Historical verification binds the prepared
+base, the single blocked scenario, both launch descriptors, the read-only
+checkpoint chain and the terminal stop. The failed guest is never rebooted.
+Private disks are fingerprinted during protected preflight. Public evidence
+and non-privileged tests alone cannot certify private state or a new VM run.

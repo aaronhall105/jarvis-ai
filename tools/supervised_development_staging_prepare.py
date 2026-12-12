@@ -388,6 +388,9 @@ def prepare(inputs: Path, destination: Path, *, continue_predecessor=False):
         },
         mode=0o644,
     )
+    from tools.supervised_development_staging_inputs import python_closure, check_iso
+
+    python_closure(sorted((media / "guest-debs").glob("*.deb")), source, evidence)
     # Build the immutable ISO before owner approval, without root. Host recovery
     # only copies verified bytes; it does not rerun an uncertain media generator.
     subprocess.run(
@@ -395,6 +398,10 @@ def prepare(inputs: Path, destination: Path, *, continue_predecessor=False):
             "genisoimage",
             "-quiet",
             "-R",
+            "-uid",
+            "0",
+            "-gid",
+            "0",
             "-J",
             "-iso-level",
             "3",
@@ -408,10 +415,12 @@ def prepare(inputs: Path, destination: Path, *, continue_predecessor=False):
         capture_output=True,
         timeout=180,
     )
+    check_iso(destination / "input.iso", evidence)
     value = contract()
     if continue_predecessor:
         from tools.supervised_development_staging_recovery import (
             OFFLINE_FAILURE,
+            RUNTIME_FAILURE,
             PREDECESSOR,
             RETAINED,
         )
@@ -419,6 +428,7 @@ def prepare(inputs: Path, destination: Path, *, continue_predecessor=False):
         value["continuation"] = PREDECESSOR
         value["retained_campaign"] = RETAINED
         value["offline_failure"] = OFFLINE_FAILURE
+        value["runtime_failure"] = RUNTIME_FAILURE
     asset_hashes = {
         "verified_base_image": sha_file(destination / IMAGE),
         "signed_package_inventory": sha_file(evidence / "authenticated-inputs-v1.json"),

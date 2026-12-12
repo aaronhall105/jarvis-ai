@@ -58,15 +58,15 @@ def ipc(body):
     with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as connection:
         connection.settimeout(5)
         connection.connect(SOCKET)
-        _, uid, _ = struct.unpack(
+        pid, uid, gid = struct.unpack(
             "3i", connection.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, 12)
         )
-        require(uid == 0, "operator_server_identity")
+        require((pid, uid, gid) == (1, 0, 0), "operator_server_identity")
         connection.sendall(struct.pack("!I", len(raw)) + raw)
         return json.loads(receive(connection))
 
 
-def sign(body, *, wrong=False):
+def sign(body, *, wrong=False, identity_only=False):
     from cryptography.hazmat.primitives import hashes, serialization
     from cryptography.hazmat.primitives.asymmetric import ec
     from tools.supervised_development_grants import DOMAIN, MOBILE_DOMAIN
@@ -82,6 +82,12 @@ def sign(body, *, wrong=False):
     public = key.public_key().public_bytes(
         serialization.Encoding.DER, serialization.PublicFormat.SubjectPublicKeyInfo
     )
+    require(
+        isinstance(key, ec.EllipticCurvePrivateKey) and isinstance(key.curve, ec.SECP256R1),
+        "owner_key_curve",
+    )
+    if identity_only:
+        return {"key_id": hashlib.sha256(public).hexdigest()}
     value = {**body, "key_id": hashlib.sha256(public).hexdigest()}
     value["signature"] = base64.b64encode(
         key.sign(
@@ -178,7 +184,8 @@ def kernel_limit(sample, label, value):
 
 
 class Driver:
-    def __init__(self):
+    def __init__(self, readiness):
+        self.readiness = readiness
         self.manifest = guest_gate(root=True)
         self.scenario = self.manifest["scenario"]
         require(self.scenario in SCENARIOS, "unknown_scenario")
@@ -783,8 +790,16 @@ class Driver:
         monitor = threading.Thread(target=self.monitor, daemon=True)
         monitor.start()
         try:
+            self.check(
+                self.readiness["run_id"] == self.manifest["run_id"]
+                and self.readiness["source"] == self.manifest["harness_source"]
+                and self.readiness["status"] == "PASS",
+                "runtime_infrastructure_verified",
+                self.readiness,
+            )
             self.boot()
-            cases[self.scenario]()
+            if self.scenario != SCENARIOS[0]:
+                cases[self.scenario]()
             status = "PASS"
         except Exception:
             error = traceback.format_exc()[-16000:]
@@ -852,7 +867,9 @@ def main():
         )
         body = json.loads(sys.stdin.buffer.read(1_048_577))
         action = sys.argv[2]
-        if action == "guardian":
+        if action == "identity":
+            result = sign({}, identity_only=True)
+        elif action == "guardian":
             sys.path.insert(0, str(INPUT / "source"))
             from developer_gateway.autonomy_host import guardian_status
 

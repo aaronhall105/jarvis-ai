@@ -662,27 +662,10 @@ def qualify():
     sys.path.insert(0, str(INPUT / "source"))
     from tools.supervised_development_staging_guest import provision
 
-    provision()
-    # Dedicated driver service has the same four resource ceilings as the real
-    # controller. This allows real mobile readiness to inspect its own cgroup.
-    os.environ.update(
-        {
-            "OPENAI_API_KEY": "staging-offline-no-provider-credential",
-            "JARVIS_SUPERVISED_PRICING_MODEL": "gpt-5.3-codex",
-            "JARVIS_SUPERVISED_INPUT_USD_PER_MILLION": "1",
-            "JARVIS_SUPERVISED_OUTPUT_USD_PER_MILLION": "1",
-            "JARVIS_SUPERVISED_MAX_INPUT_TOKENS": "32768",
-            "JARVIS_SUPERVISED_MAX_OUTPUT_TOKENS": "4000",
-        }
-    )
-    # Import the installed standalone scope implementation, not its repository shim.
-    for name in list(sys.modules):
-        if name == "tools" or name.startswith("tools."):
-            del sys.modules[name]
-    sys.path[0] = "/usr/local/libexec/jarvis-autonomy-broker"
+    proof = provision()
     from tools.supervised_development_staging_scenarios import Driver
 
-    code = Driver().execute()
+    code = Driver(proof).execute()
     checked(["/usr/bin/systemctl", "disable", UNIT])
     checked(["/usr/bin/systemctl", "poweroff"])
     return code

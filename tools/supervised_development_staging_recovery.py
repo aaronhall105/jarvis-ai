@@ -369,7 +369,7 @@ def verify_offline_failure(prior):
         )
 
 
-def retained_checkpoint(host, value):
+def offline_checkpoint(host, value):
     from tools.supervised_development_staging_campaign import identity
     from tools.supervised_development_staging_journal import Journal
 
@@ -416,4 +416,160 @@ def retained_checkpoint(host, value):
         "offline_failure": OFFLINE_FAILURE,
         "offline_journal_sha256": sha_file(db),
         "offline_overlay_sha256": sha_file(overlay),
+    }
+
+
+RUNTIME_FAILURE = {
+    "transaction": "6e6f4687-2028-499b-bb92-77c5e69125e6",
+    "source": "16eefe60863f248295a3fc61a7a01ae4e66185c0",
+    "manifest": "f8652995d3a6ca80dc0509e17ad63a2ef46516b48cb3565f02f6d9c2c01d26ca",
+    "attempts_sha256": "37e5bb9a6b81daeb67dcb82d14607c3dddf95e0fbd79f307797d779e3f7a4855",
+    "files": {
+        "base/report.json": "6719e34f3ebc851fcd37686fbfe9f8eb4ba1f36f1bb91d16c255171241dab075",
+        "base/serial.raw": "862af31b47cda05b366311c96e297635ed906c2fa6d2b06cc1c4ed726b7889f6",
+        "launch-base.json": "298d41c9f74e7ca5a89c0f9a76d07558c9bd1874fcbdfc7edd5d32a44da257df",
+        "base/runtime-unit.json": "298d41c9f74e7ca5a89c0f9a76d07558c9bd1874fcbdfc7edd5d32a44da257df",
+        "boot_stopped_no_worker/report.json": "79d4fd3d3792b518ed9d476b991a23e7e9296fd6d17f99c047f731d1c6933633",
+        "boot_stopped_no_worker/serial.raw": "efa8f3282b7355b3f6de5b8b967c092a19636acfe29fb24bb02ae220ace99297",
+        "launch-boot_stopped_no_worker.json": "a0a43294c45adefa0c9c07fc8516b6c6ccb4fa82743aead280e0ac2cd28bff84",
+        "boot_stopped_no_worker/runtime-unit.json": "a0a43294c45adefa0c9c07fc8516b6c6ccb4fa82743aead280e0ac2cd28bff84",
+    },
+}
+
+
+def verify_runtime_failure(prior):
+    from tools.supervised_development_staging import SCENARIOS
+
+    first = SCENARIOS[0]
+    attempts = prior / "attempts"
+    trusted(attempts)
+    require(
+        hashlib.sha256(encoded(inventory(attempts))).hexdigest()
+        == RUNTIME_FAILURE["attempts_sha256"],
+        "runtime_attempts_changed",
+    )
+    for name, digest in RUNTIME_FAILURE["files"].items():
+        trusted(prior / name)
+        require(sha_file(prior / name) == digest, "runtime_evidence_changed:" + name)
+    base = read_json(prior / "base/report.json")
+    blocked = read_json(prior / first / "report.json")
+    for stage, report in (("base", base), (first, blocked)):
+        require(
+            report["source"] == RUNTIME_FAILURE["source"]
+            and report["run_id"] == read_json(prior / ("launch-" + stage + ".json"))["run_id"],
+            "runtime_launch_identity",
+        )
+    require(
+        base["status"] == "PREPARED"
+        and base["scenario"] == "image_preparation"
+        and blocked["scenario"] == first
+        and blocked["status"] == "BLOCKED"
+        and len(blocked["events"]) == 1
+        and blocked["events"][0]["event"] == "bootstrap_failure"
+        and blocked["events"][0]["error"]
+        == "EnvironmentError('worker_environment_path_untrusted')",
+        "runtime_failure_identity",
+    )
+    (attempt,) = attempts.iterdir()
+    report = read_json(attempt / "report.json")
+    require(
+        report["base_preparation"] == base
+        and report["results"] == [{**blocked, "evidence_directory": str(prior / first)}]
+        and report["production_authority"] is False
+        and report["actual_provider_spend_usd"] == 0
+        and report["status"] == "BLOCKED"
+        and report["transaction"] == str(prior)
+        and report["first_failure"] == {"stage": first, "scenario": first, "error": None}
+        and [(r["scenario"], r["status"]) for r in report["coverage"]["scenarios"]]
+        == [(s, "BLOCKED" if s == first else "NOT_RUN") for s in SCENARIOS],
+        "runtime_scope_changed",
+    )
+
+
+def runtime_history(journal, prior, previous, frozen):
+    from tools.supervised_development_staging import SCENARIOS
+
+    first = SCENARIOS[0]
+    events, states = journal.verify()
+    require(
+        set(states)
+        == {"bundle", "legacy_preservation", "base", "freeze_base", first, "campaign_stop"}
+        and all(s["event"] == "COMMITTED" for s in states.values()),
+        "runtime_not_terminal",
+    )
+    require(
+        states["campaign_stop"]["input"] == {"stage": first, "scenario": first, "error": None}
+        and states["campaign_stop"]["result"] == {"quiescent": True}
+        and states["legacy_preservation"]["result"] == previous,
+        "runtime_stop_or_history_changed",
+    )
+    launches = [e for e in events if e["event"] == "LAUNCH_INTENT"]
+    require([e["stage"] for e in launches] == ["base", first], "runtime_launch_count")
+    overlays = {}
+    for launch, scenario in zip(launches, ("image_preparation", first), strict=True):
+        stage = launch["stage"]
+        directory = prior / stage
+        require(
+            launch["result"]
+            == read_json(prior / ("launch-" + stage + ".json"))
+            == read_json(directory / "runtime-unit.json")
+            and states[stage]["result"] == {"report_sha256": sha_file(directory / "report.json")},
+            "runtime_launch_changed",
+        )
+        disk = directory / "guest-state"
+        overlay = disk / "guest.qcow2"
+        require(
+            not disk.is_symlink()
+            and read_json(disk / "staging-owner.json")
+            == {
+                "scenario": scenario,
+                "source": RUNTIME_FAILURE["source"],
+                "evidence": str(directory),
+            }
+            and not overlay.is_symlink()
+            and overlay.is_file()
+            and overlay.stat().st_nlink == 1,
+            "runtime_disk_identity",
+        )
+        overlays[stage] = sha_file(overlay)
+    require(
+        states["freeze_base"]["result"]
+        == {"sha256": sha_file(frozen), "source_sha256": overlays["base"]}
+        and states[first]["input"]["base_sha256"] == sha_file(frozen),
+        "runtime_frozen_base_changed",
+    )
+    return overlays
+
+
+def retained_checkpoint(host, value):
+    from tools.supervised_development_staging_campaign import identity
+    from tools.supervised_development_staging_journal import Journal
+
+    require(value.get("runtime_failure") == RUNTIME_FAILURE, "unapproved_runtime_failure")
+    previous = offline_checkpoint(host, value)
+    prior = host.EVIDENCE / RUNTIME_FAILURE["transaction"]
+    digest = RUNTIME_FAILURE["manifest"]
+    installed = host.ROOT_PARENT / digest
+    require(installed != host.ROOT, "runtime_reuse_forbidden")
+    verify_runtime_failure(prior)
+    old = host.validate_bundle(installed / "bundle", digest)
+    require(
+        old["harness_source"] == RUNTIME_FAILURE["source"]
+        and old["offline_failure"] == OFFLINE_FAILURE,
+        "runtime_source_changed",
+    )
+    db = installed / "checkpoints.sqlite3"
+    frozen = installed / "qualified-base.qcow2"
+    trusted(db)
+    trusted(frozen)
+    j = Journal(db, {**identity(old, digest), "transaction": prior.name}, read_only=True)
+    try:
+        overlays = runtime_history(j, prior, previous, frozen)
+    finally:
+        j.close()
+    return {
+        **previous,
+        "runtime_failure": RUNTIME_FAILURE,
+        "runtime_journal_sha256": sha_file(db),
+        "runtime_overlays": overlays,
     }

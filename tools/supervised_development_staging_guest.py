@@ -15,7 +15,6 @@ from tools.supervised_development_staging import CANONICAL_SOURCE, CANDIDATE_SOU
 from tools.supervised_development_staging_io import (
     encoded,
     read_json,
-    save_new,
     sha_file,
     unpack_tree,
 )
@@ -25,7 +24,14 @@ STATE = Path("/var/lib/jarvis-staging")
 LIB = Path("/usr/local/libexec/jarvis-autonomy-broker")
 MANIFEST = Path("/etc/jarvis-staging/run.json")
 PYTHON = Path("/opt/jarvis-supervised-worker-473c353b00a7f96b3786/bin/python3.14")
-STAGING_MODULES = ("staging", "staging_io", "staging_guest", "staging_scenarios", "staging_oracle")
+STAGING_MODULES = (
+    "staging",
+    "staging_io",
+    "staging_guest",
+    "staging_scenarios",
+    "staging_oracle",
+    "staging_readiness",
+)
 
 
 def require(value, reason):
@@ -122,7 +128,7 @@ raise SystemExit(main(sys.argv[1:]))
 
 
 def write_new(path, data, mode=0o644):
-    require(mode in (0o600, 0o640, 0o644, 0o700, 0o750, 0o755), "unsafe_guest_file_mode")
+    require(mode in (0o444, 0o600, 0o640, 0o644, 0o700, 0o750, 0o755), "unsafe_guest_file_mode")
     path.parent.mkdir(parents=True, exist_ok=True, mode=0o755)
     # Incomplete files remain private even if provisioning is interrupted. Only
     # completed public code/configuration receives its explicitly requested mode.
@@ -186,7 +192,7 @@ def clone(bundle, destination, sha, *, owner=0):
 
 def provision():
     """Called only in a new VM after immutable media/package verification."""
-    value = guest_gate(root=True)
+    guest_gate(root=True)
     require(not STATE.exists(), "guest_already_provisioned")
     STATE.mkdir(mode=0o700)
     source = INPUT / "source"
@@ -400,9 +406,28 @@ def provision():
     # No historical requests/receipts are imported or synthesized.
     Path("/etc/jarvis-staging/fixtures").mkdir(mode=0o755)
     guardian.integrity()
-    from tools.supervised_development_environment import verify_worker_environment
+    os.environ.update(
+        {
+            "OPENAI_API_KEY": "staging-offline-no-provider-credential",
+            "JARVIS_SUPERVISED_PRICING_MODEL": "gpt-5.3-codex",
+            "JARVIS_SUPERVISED_INPUT_USD_PER_MILLION": "1",
+            "JARVIS_SUPERVISED_OUTPUT_USD_PER_MILLION": "1",
+            "JARVIS_SUPERVISED_MAX_INPUT_TOKENS": "32768",
+            "JARVIS_SUPERVISED_MAX_OUTPUT_TOKENS": "4000",
+        }
+    )
+    # Import the installed standalone scope implementation, not its repository shim.
+    for name in list(sys.modules):
+        if name == "tools" or name.startswith("tools."):
+            del sys.modules[name]
+    sys.path[0] = "/usr/local/libexec/jarvis-autonomy-broker"
+    from tools.supervised_development_staging_readiness import validate_runtime
 
-    verify_worker_environment()
+    return validate_runtime(key_id)
+
+
+def start_services():
+    guest_gate(root=True)
     run(["/usr/bin/systemctl", "daemon-reload"])
     run(
         [
@@ -414,14 +439,6 @@ def provision():
             "jarvis-autonomy-broker-development-publication.socket",
             "jarvis-autonomy-status.socket",
         ]
-    )
-    require(
-        guardian.status().get("trusted") and guardian.status()["state"] == "STOPPED",
-        "guest_guardian_not_stopped",
-    )
-    save_new(
-        STATE / "provisioned.json",
-        {"run_id": value["run_id"], "worker": 995, "key_id": key_id, "production_authority": False},
     )
 
 
