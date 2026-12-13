@@ -28,7 +28,6 @@ import stat
 
 from tools.supervised_development_staging import SCENARIOS
 from tools.supervised_development_staging_io import (
-    EvidenceStream,
     encoded,
     inventory,
     read_json,
@@ -453,7 +452,8 @@ def qemu_arguments(run_id):
     ]
 
 
-def vm_unit(run_id):
+def vm_unit(run_id, *, seconds=2400):
+    require(type(seconds) is int and 0 < seconds <= 2400, "invalid_vm_deadline")
     args = qemu_arguments(run_id)
     # Every argument is fixed or a validated UUID/fixed absolute path; no shell.
     return (
@@ -472,7 +472,7 @@ def vm_unit(run_id):
         "-/var/lib/jarvis-development-integration -/run/jarvis-autonomy-broker -/run/jarvis-autonomy-guardian "
         "-/run/jarvis-autonomy-status -/run/jarvis-development-integration -/run/docker.sock\n"
         "MemoryMax=10G\nMemorySwapMax=0\nCPUQuota=400%\nCPUWeight=10\nTasksMax=512\n"
-        "RuntimeMaxSec=2400\nTimeoutStopSec=30\nKillMode=control-group\nRestart=no\n"
+        f"RuntimeMaxSec={seconds}\nTimeoutStopSec=30\nKillMode=control-group\nRestart=no\n"
     )
 
 
@@ -502,6 +502,8 @@ def seed(value, run_id, scenario, target):
         )
     }
     run.update(run_id=run_id, scenario=scenario, manifest_digest=ROOT.name)
+    if "diagnostics" in value:
+        run.update(diagnostics=value["diagnostics"], runtime_seconds=value["runtime_seconds"])
     bootstrap = (
         ROOT / "bundle/media/source/tools/supervised_development_staging_bootstrap.py"
     ).read_text()
@@ -621,11 +623,13 @@ def image_tool(args, evidence):
         stop_unit(unit)
 
 
-def reconstruct_unit(run_id, evidence, source, known_digests=()):
+def reconstruct_unit(run_id, evidence, source, known_digests=(), *, seconds=None):
     prepare_unit()
-    raw = vm_unit(run_id).encode()
+    raw = (vm_unit(run_id) if seconds is None else vm_unit(run_id, seconds=seconds)).encode()
     digest = hashlib.sha256(raw).hexdigest()
     descriptor = {"run_id": run_id, "source": source, "content": raw.decode(), "sha256": digest}
+    if seconds is not None:
+        descriptor["runtime_seconds"] = seconds
     marker = evidence / "runtime-unit.json"
     if marker.exists():
         require(read_json(marker) == descriptor, "runtime_descriptor_changed")
@@ -695,7 +699,9 @@ def retire_unit(descriptor):
 def run_vm(value, scenario, base, evidence, *, before_launch=None, known_units=()):
     evidence.mkdir(mode=0o700)
     run_id = str(uuid.uuid4())
-    collector = EvidenceStream(run_id=run_id, scenario=scenario, source=value["harness_source"])
+    from tools.supervised_development_staging_diagnostics import stream
+
+    collector = stream(value, run_id=run_id, scenario=scenario, source=value["harness_source"])
     work = STATE / "run"
     error, exit_status, start_requested, owns_work, interrupted = None, -1, False, False, False
     descriptor = None
@@ -745,6 +751,13 @@ def run_vm(value, scenario, base, evidence, *, before_launch=None, known_units=(
             ["check", "-f", "qcow2", str(work / "guest.qcow2")], evidence / "image-check.log"
         )
         phase = "seed_preparation"
+        seconds = None
+        if "diagnostics" in value:
+            from tools.supervised_development_staging_deadline import remaining
+
+            seconds = remaining(value["phase_end"]) - 15
+            require(seconds > 0, "insufficient_probe_time")
+            value = {**value, "runtime_seconds": seconds}
         seed(value, run_id, scenario, work / "seed")
         command(
             [
@@ -761,7 +774,13 @@ def run_vm(value, scenario, base, evidence, *, before_launch=None, known_units=(
             output=evidence / "seed.log",
         )
         phase = "unit_preparation"
-        descriptor = reconstruct_unit(run_id, evidence, value["harness_source"], known_units)
+        descriptor = reconstruct_unit(
+            run_id,
+            evidence,
+            value["harness_source"],
+            known_units,
+            **({"seconds": seconds} if seconds is not None else {}),
+        )
         phase = "vm_start"
         require(before_launch is not None, "durable_launch_authorization_required")
         from tools.supervised_development_staging_journal import sync_directory
@@ -773,6 +792,8 @@ def run_vm(value, scenario, base, evidence, *, before_launch=None, known_units=(
             "launch_owner_changed",
         )
         before_launch(descriptor)
+        if seconds is not None:
+            require(remaining(value["phase_end"]) >= seconds, "late_probe_start")
         start_requested = True
         # Type=exec makes this return after exec, not while a start job is queued.
         command(["systemctl", "start", UNIT])
@@ -780,7 +801,7 @@ def run_vm(value, scenario, base, evidence, *, before_launch=None, known_units=(
         invocation = started["InvocationID"]
         require(bool(invocation), "vm_invocation_missing")
         save_new(evidence / "started-unit.json", started)
-        deadline = time.monotonic() + 2400
+        deadline = time.monotonic() + (seconds or 2400)
         phase = "serial_collection"
         with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as conn:
             while True:
@@ -834,6 +855,7 @@ def run_vm(value, scenario, base, evidence, *, before_launch=None, known_units=(
         if diagnostics:
             error = (error or "") + "\n" + json.dumps(diagnostics)
     result = collector.result(exit_status)
+    error = error or result.get("error")
     result.update(
         run_id=run_id,
         scenario=scenario,
@@ -843,6 +865,15 @@ def run_vm(value, scenario, base, evidence, *, before_launch=None, known_units=(
         owns_work=owns_work,
         interrupted=interrupted,
     )
+    if "diagnostics" in value:
+        from tools.supervised_development_staging_diagnostics import CLASS
+
+        result.update(
+            evidence_class=CLASS,
+            diagnostic_id=value["diagnostics"]["id"],
+            production_authority=False,
+            qualification="NOT_RUN",
+        )
     if error:
         result["status"] = "BLOCKED"
     if scenario == "image_preparation":
@@ -1023,14 +1054,16 @@ def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--bundle", type=Path, required=True)
     p.add_argument("--approved-manifest-sha256", required=True)
-    p.add_argument("--install-and-qualify", action="store_true")
+    mode = p.add_mutually_exclusive_group()
+    mode.add_argument("--install-and-qualify", action="store_true")
+    mode.add_argument("--diagnose", action="store_true")
     args = p.parse_args()
     require(
         re.fullmatch("[a-f0-9]{64}", args.approved_manifest_sha256) is not None,
         "manifest_digest_required",
     )
     ROOT = ROOT_PARENT / args.approved_manifest_sha256
-    if args.install_and_qualify:
+    if args.install_and_qualify or args.diagnose:
 
         def interrupted(signum, frame):
             raise SystemExit("staging_launcher_terminated:" + str(signum))
@@ -1042,7 +1075,12 @@ def main():
             "/run/jarvis-staging-install.lock", os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600
         )
         fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        result = install(args.bundle, args.approved_manifest_sha256)
+        if args.diagnose:
+            from tools.supervised_development_staging_deadline import authenticated_run
+
+            result = authenticated_run(sys_module(), args.bundle, args.approved_manifest_sha256)
+        else:
+            result = install(args.bundle, args.approved_manifest_sha256)
     else:
         value = validate_bundle(args.bundle, args.approved_manifest_sha256)
         result = {
@@ -1052,6 +1090,8 @@ def main():
             "qualification": "NOT_RUN",
         }
     print(json.dumps(result, indent=2))
+    if args.diagnose and result["status"] != "DIAGNOSTIC_COMPLETE":
+        raise SystemExit(1)
     if args.install_and_qualify and result["status"] != "PASS":
         raise SystemExit(1)
 

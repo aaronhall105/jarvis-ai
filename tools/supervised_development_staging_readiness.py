@@ -295,7 +295,12 @@ def validate_runtime(key_id):
     from tools.autonomy_guardian import Guardian
 
     value = guest_gate(root=True)
-    require(value["scenario"] in SCENARIOS, "unknown_runtime_scenario")
+    if "diagnostics" in value:
+        from tools.supervised_development_staging_diagnostics import verify_seed
+
+        verify_seed(value)
+    else:
+        require(value["scenario"] in SCENARIOS, "unknown_runtime_scenario")
     checks: dict[str, object] = {}
     proof = {
         "source": value["harness_source"],

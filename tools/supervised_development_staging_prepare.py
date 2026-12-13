@@ -124,7 +124,37 @@ def offline_guest_closure(image, digest, packages, evidence):
         return pins
 
 
-def prepare(inputs: Path, destination: Path, *, continue_predecessor=False):
+def write_diagnostic_launcher(bundle, manifest):
+    """Keep the launcher outside the inventory to avoid a circular digest."""
+    archive = bundle / "harness-source.tar"
+    template = (
+        bundle / "media/source/tools/supervised_development_staging_launcher.py"
+    ).read_text()
+    target = bundle.parent / (bundle.name + "-diagnostic.py")
+    if not re.fullmatch(r"/[A-Za-z0-9_./-]+", str(bundle)) or bundle.resolve() != bundle:
+        raise ValueError("unsafe_diagnostic_bundle_path")
+    values = {
+        "BUNDLE": str(bundle),
+        "MANIFEST": manifest,
+        "ARCHIVE": sha_file(archive),
+        "SIZE": str(archive.stat().st_size),
+    }
+    for name, replacement in values.items():
+        key = "@" + name + "@"
+        if key not in template:
+            raise ValueError("missing_launcher_binding")
+        template = template.replace(key, replacement)
+    if not 0 < len(template.encode()) <= 65536:
+        raise ValueError("launcher_size")
+    compile(template, "diagnostic-launcher", "exec")
+    with target.open("x") as f:
+        f.write(template)
+        f.flush()
+        os.fsync(f.fileno())
+    return {"launcher": str(target), "launcher_sha256": sha_file(target)}
+
+
+def prepare(inputs: Path, destination: Path, *, continue_predecessor=False, diagnostic=False):
     if destination.exists():
         raise RuntimeError("preparation_destination_exists")
     status = subprocess.check_output(["git", "status", "--porcelain"], cwd=ROOT, text=True)
@@ -464,8 +494,19 @@ def prepare(inputs: Path, destination: Path, *, continue_predecessor=False):
             ),
         }
     )
+    if diagnostic:
+        if not continue_predecessor:
+            raise RuntimeError("diagnostics_require_preserved_history")
+        from tools.supervised_development_staging_diagnostics import scope, CLASS
+
+        value.update(diagnostics=scope(harness, value["media_sha256"]), evidence_class=CLASS)
     save_new(destination / "installation.json", value)
     return {
+        **(
+            write_diagnostic_launcher(destination, sha_file(destination / "installation.json"))
+            if diagnostic
+            else {}
+        ),
         "directory": str(destination),
         "manifest_sha256": sha_file(destination / "installation.json"),
         "harness_source": harness,
@@ -478,10 +519,16 @@ def main():
     p.add_argument("--inputs", type=Path, required=True)
     p.add_argument("--destination", type=Path, required=True)
     p.add_argument("--continue-predecessor", action="store_true")
+    p.add_argument("--diagnostic", action="store_true")
     args = p.parse_args()
     print(
         json.dumps(
-            prepare(args.inputs, args.destination, continue_predecessor=args.continue_predecessor),
+            prepare(
+                args.inputs,
+                args.destination,
+                continue_predecessor=args.continue_predecessor,
+                diagnostic=args.diagnostic,
+            ),
             indent=2,
         )
     )

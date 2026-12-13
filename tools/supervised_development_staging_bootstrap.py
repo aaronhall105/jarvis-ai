@@ -197,7 +197,12 @@ def reconstruction_probe(value, *, after_reboot):
         or host.unit_state()["LoadState"] != "not-found"
     ):
         raise RuntimeError("expected_volatile_unit_absent")
-    descriptor = host.reconstruct_unit(value["run_id"], proof, value["harness_source"])
+    bounds = {}
+    if "diagnostics" in value:
+        if not 0 < value["runtime_seconds"] <= 900:
+            raise RuntimeError("invalid_base_diagnostic_deadline")
+        bounds["seconds"] = value["runtime_seconds"]
+    descriptor = host.reconstruct_unit(value["run_id"], proof, value["harness_source"], **bounds)
     state = host.unit_state()
     if state["ActiveState"] != "inactive" or state["InvocationID"] or state["MainPID"] != "0":
         raise RuntimeError("guest_probe_unexpected_execution")
@@ -640,6 +645,7 @@ def qualify():
                 "source": value["harness_source"],
                 "sequence": 0,
                 "event": "prepared",
+                **({"diagnostic_id": value["diagnostics"]["id"]} if "diagnostics" in value else {}),
                 "reconstruction": reconstruction,
                 "kernel": os.uname().release,
                 "packages": expected,
@@ -666,7 +672,12 @@ def qualify():
     from tools.supervised_development_staging_scenarios import Driver
 
     checked(["/usr/bin/systemctl", "disable", UNIT])
-    code = Driver(proof).execute()
+    if "diagnostics" in value:
+        from tools.supervised_development_staging_probe import DiagnosticDriver
+
+        code = DiagnosticDriver(proof).execute()
+    else:
+        code = Driver(proof).execute()
     checked(["/usr/bin/systemctl", "poweroff"])
     return code
 
@@ -684,6 +695,7 @@ def failure(exc):
         "traceback": traceback.format_exc()[-16000:],
         "command_exit_status": getattr(exc, "returncode", None),
         "operation": sys.argv[1:],
+        "diagnostic_id": value.get("diagnostics", {}).get("id"),
     }
     try:
         try:

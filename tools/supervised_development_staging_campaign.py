@@ -7,6 +7,9 @@ again. Pure preparation is resumable with preserved partial artifacts.
 
 from __future__ import annotations
 
+from contextlib import nullcontext
+from tools import supervised_development_staging_diagnostics as diag
+from tools import supervised_development_staging_deadline as deadlines
 import hashlib
 import json
 import os
@@ -18,7 +21,6 @@ import uuid
 
 from tools.supervised_development_staging import SCENARIOS
 from tools.supervised_development_staging_io import (
-    EvidenceStream,
     encoded,
     inventory,
     read_json,
@@ -152,7 +154,12 @@ def known_units(host, journal, transaction):
     for path in transaction.glob("*/runtime-unit.json"):
         descriptor = read_json(path)
         require(descriptor["source"] == journal.identity["source"], "descriptor_source_changed")
-        raw = host.vm_unit(descriptor["run_id"])
+        bounds = {}
+        if "runtime_seconds" in descriptor:
+            phase = "image_preparation" if path.parent.name == "base" else path.parent.name
+            require(0 < descriptor["runtime_seconds"] <= diag.CAPS[phase], "invalid_prior_deadline")
+            bounds["seconds"] = descriptor["runtime_seconds"]
+        raw = host.vm_unit(descriptor["run_id"], **bounds)
         require(
             raw == descriptor["content"]
             and hashlib.sha256(raw.encode()).hexdigest() == descriptor["sha256"],
@@ -170,13 +177,23 @@ def verify_vm_report(host, value, scenario, evidence, launch):
     )
     if launch is not None:
         require(report["run_id"] == launch["result"]["run_id"], "report_run_changed")
-    if report["status"] in ("PASS", "PREPARED"):
+    diagnostic = "diagnostics" in value
+    success = diag.COMPLETE if diagnostic else "PASS"
+    if diagnostic:
+        require(
+            report.get("diagnostic_id") == value["diagnostics"]["id"]
+            and report.get("qualification") == "NOT_RUN"
+            and report.get("production_authority") is False
+            and report.get("evidence_class") == diag.CLASS,
+            "diagnostic_mode_changed",
+        )
+    if report["status"] in (success, "PREPARED"):
         require(
             not any(e.get("event") == "bootstrap_failure" for e in report.get("events", [])),
             "guest_bootstrap_failure_cannot_pass",
         )
         require(
-            report["status"] == ("PREPARED" if scenario == "image_preparation" else "PASS"),
+            report["status"] == ("PREPARED" if scenario == "image_preparation" else success),
             "wrong_terminal_status",
         )
         require(
@@ -205,8 +222,8 @@ def verify_vm_report(host, value, scenario, evidence, launch):
             host.successful_exit(terminal, started["InvocationID"]),
             "terminal_systemd_evidence_invalid",
         )
-        collector = EvidenceStream(
-            run_id=report["run_id"], source=value["harness_source"], scenario=scenario
+        collector = diag.stream(
+            value, run_id=report["run_id"], source=value["harness_source"], scenario=scenario
         )
         with (evidence / "serial.raw").open("rb") as stream:
             while chunk := stream.read(65536):
@@ -223,6 +240,11 @@ def verify_vm_report(host, value, scenario, evidence, launch):
                 and collector.events[0].get("authority_initialized") is False,
                 "base_evidence_not_complete",
             )
+            if diagnostic:
+                require(
+                    collector.events[0].get("diagnostic_id") == value["diagnostics"]["id"],
+                    "wrong_base_scope",
+                )
             probe = collector.events[0]["reconstruction"]
             boots = [str(uuid.UUID(probe[k])) for k in ("first_boot", "second_boot")]
             require(
@@ -230,7 +252,9 @@ def verify_vm_report(host, value, scenario, evidence, launch):
                 "guest_reconstruction_not_proven",
             )
         else:
-            require(collector.result(0)["status"] == "PASS", "required_scenario_assertions_missing")
+            require(
+                collector.result(0)["status"] == success, "required_scenario_assertions_missing"
+            )
     else:
         require(report["status"] == "BLOCKED", "unknown_vm_outcome")
     return report
@@ -323,6 +347,16 @@ def run_stage(host, value, journal, transaction, scenario, base, base_sha):
             read_json(evidence / "runtime-unit.json") == descriptor, "launch_descriptor_changed"
         )
         sync_directory(transaction)
+        if "diagnostics" in value:
+            require(
+                0 < descriptor["runtime_seconds"] <= diag.CAPS[scenario],
+                "diagnostic_deadline_changed",
+            )
+            require(
+                descriptor["content"]
+                == host.vm_unit(descriptor["run_id"], seconds=descriptor["runtime_seconds"]),
+                "diagnostic_unit_changed",
+            )
         journal.append("LAUNCH_INTENT", stage, inputs, descriptor)
         # Exclusive, independently fsynced second record before issuing start.
         save_new(witness, descriptor)
@@ -333,14 +367,20 @@ def run_stage(host, value, journal, transaction, scenario, base, base_sha):
             "private_work_not_quiescent",
         )
         require(journal.launch(stage) is None and not witness.exists(), "execution_already_fenced")
-        host.run_vm(
-            {**value, "base_sha256": base_sha},
-            scenario,
-            base,
-            evidence,
-            before_launch=authorize_start,
-            known_units=known_units(host, journal, transaction),
-        )
+        launch_value = {**value, "base_sha256": base_sha}
+        if "diagnostics" in value:
+            launch_value["phase_end"] = deadlines.phase_end(value["diagnostic_end"], scenario)
+        with (
+            deadlines.guard(launch_value["phase_end"]) if "diagnostics" in value else nullcontext()
+        ):
+            host.run_vm(
+                launch_value,
+                scenario,
+                base,
+                evidence,
+                before_launch=authorize_start,
+                known_units=known_units(host, journal, transaction),
+            )
         try:
             owned_work(host, value, scenario, transaction, evidence)
         except (Exception, KeyboardInterrupt, SystemExit) as exc:
@@ -460,7 +500,8 @@ def qualify_stage(host, value, journal, transaction, scenario, base, base_sha, a
     else:
         try:
             row = run_stage(host, value, journal, transaction, scenario, base, base_sha)
-            if row["status"] == ("PREPARED" if is_base else "PASS"):
+            success = diag.COMPLETE if "diagnostics" in value else "PASS"
+            if row["status"] == ("PREPARED" if is_base else success):
                 if is_base:
                     result["base_preparation"] = row
                 else:
@@ -589,7 +630,7 @@ def preserve_predecessor(host, value, transaction):
     }
 
 
-def install(host, directory, digest):
+def install(host, directory, digest, *, diagnostic_end=None):
     require(
         os.geteuid() == 0
         and os.environ.get("SUDO_USER") == "aaron"
@@ -597,6 +638,11 @@ def install(host, directory, digest):
         "local_owner_administrator_authentication_required",
     )
     value = host.validate_bundle(directory, digest)
+    diagnostic = diagnostic_end is not None
+    diag.verify_mode(value, diagnostic)
+    if diagnostic:
+        deadlines.consume(host, value, digest, diagnostic_end)
+        value = {**value, "diagnostic_end": diagnostic_end}
     before = host.host_preflight(value, directory)
     guardian = host.protected_guardian()
     require(
@@ -763,16 +809,28 @@ def install(host, directory, digest):
             freeze,
             verify_base,
         )
-        for scenario in SCENARIOS:
+        inventory_names = diag.OVERLAYS if diagnostic else SCENARIOS
+        for scenario in inventory_names:
             if not qualify_stage(
                 host, value, journal, transaction, scenario, base, frozen["sha256"], attempt, result
             ):
                 break
         else:
             require(
-                len(results) == 21 and not journal.stage("campaign_stop"), "incomplete_campaign"
+                len(results) == len(inventory_names) and not journal.stage("campaign_stop"),
+                "incomplete_campaign",
             )
-            result["status"] = "PASS"
+            if diagnostic:
+                deadlines.remaining(diagnostic_end)
+                launches = [e for e in journal.verify()[0] if e["event"] == "LAUNCH_INTENT"]
+                require(
+                    [e["stage"] for e in launches] == ["base", *diag.OVERLAYS]
+                    and len({e["result"]["run_id"] for e in launches}) == 5,
+                    "diagnostic_launch_inventory",
+                )
+                keys = [r["events"][0]["evidence"]["key_id"] for r in results]
+                require(len(set(keys)) == 4, "diagnostic_identity_reuse")
+            result["status"] = diag.COMPLETE if diagnostic else "PASS"
     except BaseException:
         result["error"] = result.get("error", "") + traceback.format_exc()[-16000:]
     finally:
@@ -793,7 +851,16 @@ def install(host, directory, digest):
         except BaseException:
             result["status"] = "BLOCKED"
             result["host_observation_error"] = traceback.format_exc()[-8000:]
-        from tools.supervised_development_staging_report import render, summary
+        from tools import supervised_development_staging_report as formal
+
+        if diagnostic:
+            result.update(
+                qualification="NOT_RUN",
+                evidence_class=diag.CLASS,
+                diagnostic_id=value["diagnostics"]["id"],
+            )
+        render = diag.render if diagnostic else formal.render
+        summary = diag.summary if diagnostic else formal.summary
 
         result.update(
             coverage=summary(results),

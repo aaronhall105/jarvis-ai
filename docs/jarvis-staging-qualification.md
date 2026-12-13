@@ -602,10 +602,14 @@ clock substitutes cannot establish VM execution, semantic correctness,
 actual timings or the absence of production effects. Never import test
 outputs into a campaign journal.
 
-## Proposed bounded guest diagnostics (not enabled)
+## Bounded guest diagnostics
 
-This is a design for a separately reviewed mode. The present launcher has
-no diagnostic execution authority. No authentication is requested now.
+This mode requires separate approval of the packaged diagnostic launcher,
+its SHA256, the reviewed source and the installation manifest. Preparation
+with both `--continue-predecessor` and `--diagnostic` generates a fixed
+launcher accepting only `--diagnose`. The owner authenticates once with
+the hash-checking command in the private review package. No guest, host
+installation or new execution authority follows from preparation.
 
 * Bind one approval and one local authentication to a single-use campaign
   identifier, exact source, input hashes, launcher, ordered probe inventory,
@@ -645,3 +649,32 @@ no diagnostic execution authority. No authentication is requested now.
   integrity, KVM, guest service reconstruction, kernel enforcement, live
   peer identity, process termination and actual verification deadlines remain
   protected checks.
+
+### What runs and what the report proves
+
+A root-owned exclusive intent in the evidence directory consumes the
+source and media scope before protected preflight. The host also refuses
+a previously used asset directory. Every launch retains its independent
+journal intent and synced witness. Interruption, missing evidence and
+failure consume the scope. Preserve the directory for inspection and seek
+fresh review of a new scope before another run. The hash chain assumes
+trusted host root and durable storage as described above.
+
+The infrastructure overlay uses a restricted dynamic UID to run the exact
+21 driver contracts with disposable ledgers and controlled substitutes.
+Their ordered pytest markers establish fixture coverage. The remaining
+overlays use guest-only signed requests and the offline transport. The
+broker allows four synthetic grants with one in-flight call and three queued
+revocations. The Python overlay checks an accepted candidate and a rejected
+defect. The mobile overlay checks both unsigned targets. Every guest repeats
+the infrastructure checks before dispatch. The 60-minute aggregate includes
+preflight and transitions, so each phase can have less time than its cap.
+
+The host saves serial frames, journal transitions, systemd observations,
+JSON and a readable HTML summary. Private guest disks retain command intent,
+output bytes, exceptions, operation checkpoints and cleanup observations.
+Missing terminal evidence blocks completion. The only positive diagnostic
+outcome is `DIAGNOSTIC_COMPLETE`. The formal reader rejects diagnostic
+events, including relabelled final statuses. Formal qualification stays
+`NOT_RUN` with zero credit. The diagnostic report cannot authorize any
+production operation.

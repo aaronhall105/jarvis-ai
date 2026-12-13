@@ -262,14 +262,18 @@ class EvidenceStream:
     def result(self, exit_status: int) -> dict:
         from tools.supervised_development_staging import REQUIRED_ASSERTIONS
 
+        return self.assess(exit_status, REQUIRED_ASSERTIONS, "PASS", "isolated replica")
+
+    def assess(self, exit_status, requirements, success, evidence_class):
         final = self.events[-1] if self.events else {}
         passed = (
             type(exit_status) is int
             and exit_status == 0
             and not self.buffer
+            and (success != "PASS" or not any("diagnostic_id" in e for e in self.events))
             and valid_scenario_events(self.events, self.expected)
             and final.get("event") == "final"
-            and final.get("status") == "PASS"
+            and final.get("status") == success
             and final.get("guardian_stopped") is True
             and final.get("real_spend_microusd") == 0
             and type(final.get("real_spend_microusd")) is int
@@ -281,19 +285,19 @@ class EvidenceStream:
             ]
             and final.get("assertion_count") == len(final.get("assertions", []))
             and len(final.get("assertions", [])) >= 5
-            and self.expected["scenario"] in REQUIRED_ASSERTIONS
-            and set(REQUIRED_ASSERTIONS.get(self.expected["scenario"], ())).issubset(
+            and self.expected["scenario"] in requirements
+            and set(requirements.get(self.expected["scenario"], ())).issubset(
                 final.get("assertions", [])
             )
             and all(e.get("passed") is True for e in self.events if e.get("event") == "assertion")
         )
         return {
-            "status": "PASS" if passed else "BLOCKED",
+            "status": success if passed else "BLOCKED",
             "exit_status": exit_status,
             "events": self.events,
             "bytes": self.total,
             "incomplete_tail_bytes": len(self.buffer),
-            "evidence_class": "isolated replica",
+            "evidence_class": evidence_class,
         }
 
 

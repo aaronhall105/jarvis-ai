@@ -31,6 +31,8 @@ STAGING_MODULES = (
     "staging_scenarios",
     "staging_oracle",
     "staging_readiness",
+    "staging_diagnostics",
+    "staging_probe",
 )
 
 
@@ -40,7 +42,11 @@ def require(value, reason):
 
 
 def run(args, **kwargs):
-    return subprocess.run(
+    from tools.supervised_development_staging_scenarios import capture_root, run_captured
+
+    if capture_root is not None:
+        kwargs.setdefault("capture_output", True)
+    return run_captured(
         args,
         check=True,
         stdin=subprocess.DEVNULL,
@@ -194,9 +200,16 @@ def clone(bundle, destination, sha, *, owner=0):
 
 def provision():
     """Called only in a new VM after immutable media/package verification."""
-    guest_gate(root=True)
+    manifest = guest_gate(root=True)
     require(not STATE.exists(), "guest_already_provisioned")
     STATE.mkdir(mode=0o700)
+    if "diagnostics" in manifest:
+        from tools.supervised_development_staging_diagnostics import verify_seed
+        from tools import supervised_development_staging_scenarios as before_install
+
+        verify_seed(manifest)
+        before_install.capture_root = STATE / "provision-streams"
+        before_install.capture_root.mkdir(mode=0o700)
     source = INPUT / "source"
     assets = read_json(INPUT / "assets.json", 32 * 1024**2)
     # Byte-bound assets only. No live host filesystem or protected records.
@@ -425,6 +438,14 @@ def provision():
     sys.path[0] = "/usr/local/libexec/jarvis-autonomy-broker"
     from tools.supervised_development_staging_readiness import validate_runtime
 
+    if "diagnostics" in manifest:
+        from tools import supervised_development_staging_scenarios as installed
+
+        installed.capture_root = STATE / "provision-streams"
+        try:
+            return validate_runtime(key_id)
+        finally:
+            installed.capture_root = None
     return validate_runtime(key_id)
 
 

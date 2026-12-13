@@ -70,6 +70,18 @@ TERMINAL = {
 SENTINEL = "staging-offline-no-provider-credential"
 
 
+# Activated only by the fixed guest diagnostic entry, after guest_gate.
+capture_root: Path | None = None
+
+
+def run_captured(*args, **kwargs):
+    if capture_root is None:
+        return subprocess.run(*args, **kwargs)
+    from tools.supervised_development_staging_probe import capture
+
+    return capture(capture_root, subprocess.run, *args, **kwargs)
+
+
 def ipc(body):
     from tools.autonomy_broker_ipc import receive
 
@@ -115,7 +127,7 @@ def sign(body, *, wrong=False, identity_only=False):
 
 def owner(action, body):
     # Actual setuid child -> SO_PEERCRED=1000; no caller-provided actor field.
-    p = subprocess.run(
+    p = run_captured(
         ["/usr/bin/python3", "-I", "-B", str(LIB / "staging-driver.py"), "owner", action],
         input=encoded(body),
         capture_output=True,
@@ -130,7 +142,7 @@ def owner(action, body):
 
 
 def systemctl(*args):
-    return subprocess.run(
+    return run_captured(
         ["/usr/bin/systemctl", *args], capture_output=True, text=True, timeout=40, check=True
     )
 
@@ -204,7 +216,10 @@ def diagnostic(stage, workspace=None):
     require(stage in ("candidate", "baseline"), "diagnostic_stage")
     files = list(WORKTREES.glob(f"*.{stage}-checks.json*"))
     require(len(files) == 1, "diagnostic_count:" + stage)
-    path = files[0]
+    return read_diagnostic(stage, files[0], workspace)
+
+
+def read_diagnostic(stage, path, workspace=None):
     match = re.fullmatch(
         r"(task-[0-9a-f]{32})\." + stage + r"-checks\.json\.[0-9a-f]{32}", path.name
     )
@@ -276,11 +291,15 @@ def only_loopback():
 
 
 class Driver:
+    requirements = REQUIRED_ASSERTIONS
+    success = "PASS"
+
     def __init__(self, readiness):
         self.readiness = readiness
         self.manifest = guest_gate(root=True)
         self.scenario = self.manifest["scenario"]
-        require(self.scenario in SCENARIOS, "unknown_scenario")
+        require(self.scenario in self.requirements, "unknown_scenario")
+        require(("diagnostics" in self.manifest) == (self.success != "PASS"), "wrong_driver_mode")
         from tools.autonomy_guardian import Guardian
 
         self.guardian = Guardian()
@@ -601,6 +620,9 @@ class Driver:
 
     def kernel(self):
         self.good()
+        self.check_kernel()
+
+    def check_kernel(self):
         self.check(bool(self.samples), "actual_worker_observed")
         workers = [s for s in self.samples if "entry.py development-worker " in s["command"]]
         self.check(bool(workers), "actual_coding_worker_observed")
@@ -708,15 +730,18 @@ class Driver:
                 "defective_code_rejected",
                 work,
             )
-            rejection = json.loads(row["evidence"])["verification_rejected"]
-            self.check(
-                checks.get("passed") is False
-                and checks["checks"][-1]["name"] == rejection["check"] == "pytest"
-                and checks["checks"][-1]["returncode"] == rejection["returncode"] == 1
-                and checks["checks"][-1]["test_counts"]["failed"] > 0,
-                "candidate_checks_rejected_not_launcher",
-                checks,
-            )
+            self.check_rejection(row, checks)
+
+    def check_rejection(self, row, checks):
+        rejection = json.loads(row["evidence"])["verification_rejected"]
+        self.check(
+            checks.get("passed") is False
+            and checks["checks"][-1]["name"] == rejection["check"] == "pytest"
+            and checks["checks"][-1]["returncode"] == rejection["returncode"] == 1
+            and checks["checks"][-1]["test_counts"]["failed"] > 0,
+            "candidate_checks_rejected_not_launcher",
+            checks,
+        )
 
     def duplicate(self):
         offer = self.offer(delay=5)
@@ -827,6 +852,9 @@ class Driver:
 
     def boundaries(self):
         self.kernel()
+        self.check_limits()
+
+    def check_limits(self):
         # These are kernel observations from actual children, not configured values.
         self.check(
             any(kernel_limit(s, "Max file size", 2097152) for s in self.samples),
@@ -861,6 +889,9 @@ class Driver:
 
     def tamper(self):
         offer, _, row = self.good()
+        self.check_tamper(offer, row)
+
+    def check_tamper(self, offer, row):
         from tools.supervised_development_review import TrustedReviewRunner
         from tools.supervised_development_pipeline import GovernorTask
 
@@ -906,8 +937,12 @@ class Driver:
         self.approve(offers[0])
         self.wait(offers[0], call=True)
         self.approve(offers[1])
+        self.check_research(offers)
+        self.stop()
+
+    def check_research(self, offers):
         # Separate actual process runs the existing model-free scheduler/storage.
-        p = subprocess.run(
+        p = run_captured(
             ["/usr/bin/python3", "-I", "-B", str(LIB / "staging-driver.py"), "research"],
             capture_output=True,
             text=True,
@@ -936,9 +971,11 @@ class Driver:
             ),
             "unrelated_offer_remains_available",
         )
-        self.stop()
 
     def reporting(self):
+        self.check_reporting()
+
+    def check_reporting(self, *, previous=None):
         offer = self.offer(defective=True, delay=3)
         self.approve(offer)
         self.wait(offer, call=True)
@@ -962,6 +999,11 @@ class Driver:
             result,
         )
         data = calls()
+        if previous is not None:
+            require(
+                [r for r in data if r["task_id"] != row["id"]] == previous, "previous_calls_changed"
+            )
+            data = [r for r in data if r["task_id"] == row["id"]]
         self.check(
             len(data) == 1
             and data[0]["outcome"] == "completed"
@@ -976,6 +1018,8 @@ class Driver:
             limitation="Existing app wording is unchanged; this report records stage-level failure detail.",
         )
 
+        return row
+
     def mobile(self):
         for profile in ("android-presentation-v1", "watch-presentation-v1"):
             start = time.monotonic()
@@ -986,6 +1030,9 @@ class Driver:
 
     def finish_evidence(self):
         offer, signed, row = self.good()
+        self.check_audit(offer, signed, row)
+
+    def check_audit(self, offer, signed, row):
         from tools.supervised_development_product import readonly_ledger
 
         # Services retain the exclusive Ledger writer locks. The product
@@ -1074,8 +1121,7 @@ class Driver:
                 self.readiness,
             )
             self.boot()
-            if self.scenario != SCENARIOS[0]:
-                cases[self.scenario]()
+            self.dispatch(cases)
         except BaseException:
             failures.append(traceback.format_exc()[-16000:])
         finally:
@@ -1093,6 +1139,10 @@ class Driver:
             except BaseException:
                 failures.append("cleanup:" + traceback.format_exc()[-4000:])
         return self.finish(failures)
+
+    def dispatch(self, cases):
+        if self.scenario != SCENARIOS[0]:
+            cases[self.scenario]()
 
     def finish(self, failures: list[str]) -> int:
         for name, args in (
@@ -1112,7 +1162,7 @@ class Driver:
             ),
         ):
             try:
-                p = subprocess.run(
+                p = run_captured(
                     args,
                     stdin=subprocess.DEVNULL,
                     capture_output=True,
@@ -1147,11 +1197,11 @@ class Driver:
                 failures.append(field + ":" + traceback.format_exc()[-4000:])
         if result["guardian_stopped"] is not True:
             failures.append("final_guardian_unconfirmed")
-        missing = set(REQUIRED_ASSERTIONS[self.scenario]) - set(self.assertions)
+        missing = set(self.requirements[self.scenario]) - set(self.assertions)
         if missing:
             failures.append("missing_assertions:" + ",".join(sorted(missing)))
         result.update(
-            status="BLOCKED" if failures else "PASS",
+            status="BLOCKED" if failures else self.success,
             error="\n".join(failures) or None,
             real_spend_microusd=0,
             assertions=self.assertions,
