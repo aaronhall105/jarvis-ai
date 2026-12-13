@@ -12,9 +12,11 @@ import socket
 import struct
 import sqlite3
 import subprocess
+import sys
 import time
 from types import SimpleNamespace as NS
 import uuid
+from xml.etree import ElementTree
 from unittest.mock import create_autospec
 
 import pytest
@@ -56,6 +58,7 @@ def uid():
 def source_tree(root):
     root.mkdir()
     paths = [
+        "pyproject.toml",
         "android/jarvis-voice-client/app/src/main/java/com/aaron/jarvisvoice/AutonomyActivity.java",
         driver.SPEECH,
         "bridge/tests/test_speech_corrections.py",
@@ -91,7 +94,7 @@ def source_tree(root):
 
 class Realm:
     """Real disposable SQLite grants, admission, worker, git and receipt review.
-    Service identities, systemd, verification commands and time are simulated.
+    Service identities, systemd, verification except Ruff formatting and time are simulated.
     Owner traffic traverses a private Unix socket pair and real broker framing.
     """
 
@@ -177,7 +180,7 @@ class Realm:
         wire.save_new(
             driver.INPUT / "retained-code.json",
             {
-                p: (driver.SOURCE / p).read_text() + "\n# Simulated retained edit\n"
+                p: (driver.SOURCE / p).read_text() + "\n\n# Simulated retained edit\n"
                 for p in (driver.SPEECH, "bridge/tests/test_speech_corrections.py")
             },
         )
@@ -481,6 +484,46 @@ class Realm:
             return int(bad), marker + json.dumps(
                 {"executed": 4, "failed": int(bad), "collected": 4, "skipped": 0}
             )
+        # Run the real formatter against the deterministic speech edit. A
+        # mocked success here previously concealed an invalid positive fixture.
+        if "format" in command:
+            paths = command[7:]
+            assert paths in (
+                [driver.SPEECH],
+                [driver.SPEECH, "bridge/tests/test_speech_corrections.py"],
+            )
+            assert command == [
+                sys.executable,
+                "-I",
+                "-m",
+                "ruff",
+                "format",
+                "--check",
+                "--no-cache",
+                *paths,
+            ]
+            result = subprocess.run(
+                [
+                    sys.executable,
+                    "-I",
+                    "-B",
+                    "-m",
+                    "ruff",
+                    "format",
+                    "--check",
+                    "--no-cache",
+                    *paths,
+                ],
+                cwd=workspace,
+                stdin=subprocess.DEVNULL,
+                env={"PATH": "/usr/bin:/bin", "HOME": "/nonexistent", "LANG": "C.UTF-8"},
+                stdout=subprocess.PIPE,
+                stderr=subprocess.STDOUT,
+                text=True,
+                timeout=10,
+                check=False,
+            )
+            return result.returncode, result.stdout
         assert any(term in " ".join(command) for term in ("ruff", "bandit", "ast.parse"))
         return 0, "simulated"
 
@@ -1020,3 +1063,16 @@ def test_driver_state_guards(realm, monkeypatch, fault):
         ):
             d.wait(offer, call=fault == "early_terminal")
         assert realm.now <= 140
+
+
+@pytest.mark.parametrize("profile", sorted(MOBILE_PATHS))
+def test_fixture_preserves_mobile_resources(realm, profile):
+    offer = driver.Driver({}).offer(profile=profile)
+    fixture = wire.read_json(driver.FIXTURES / (offer["request"]["task_id"] + ".json"))
+    (edit,) = json.loads(fixture["fixture"]["response"])["edits"]
+    assert edit["path"] in MOBILE_PATHS[profile]
+    original = (driver.SOURCE / edit["path"]).read_text()
+    assert edit["old_text"] == original != edit["new_text"]
+    assert ElementTree.canonicalize(original, strip_text=True) == ElementTree.canonicalize(
+        edit["new_text"], strip_text=True
+    )

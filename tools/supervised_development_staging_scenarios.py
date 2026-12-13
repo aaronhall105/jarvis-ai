@@ -245,6 +245,46 @@ def calls():
     return rows(DATABASE, "SELECT * FROM calls")
 
 
+def verification_failure(signed, work):
+    """Expose only the controller's bounded rejection, never raw worker data."""
+    from tools.supervised_development_profiles import CHECKS
+
+    require(
+        work["state"] == "failed"
+        and work["grant_id"] == signed["request_id"]
+        and work["task_id"] == signed["task_id"]
+        and work["profile"] == signed["profile"]
+        and work["improvement_id"] == signed["improvement_id"],
+        "failure_grant_binding",
+    )
+    (task,) = rows(
+        DATABASE,
+        "SELECT state,approval,evidence,provider_calls FROM tasks WHERE id=?",
+        (signed["task_id"],),
+    )
+    approval = json.loads(task["approval"], object_pairs_hook=unique)
+    evidence = json.loads(task["evidence"], object_pairs_hook=unique)
+    require(
+        task["state"] == "FAILED"
+        and approval["approval_version"] == 3
+        and approval["request_ref"] == signed["request_id"]
+        and encoded(approval["grant"]) == encoded(signed)
+        and set(evidence) == {"verification_rejected"},
+        "failure_task_binding",
+    )
+    rejection = evidence["verification_rejected"]
+    require(
+        rejection["reason"] == "worker_validation_failed"
+        and rejection["check"] in CHECKS[signed["profile"]][:-1]
+        and type(rejection["returncode"]) is int
+        and -(2**31) <= rejection["returncode"] < 2**31
+        and type(rejection["provider_calls"]) is int
+        and rejection["provider_calls"] == task["provider_calls"] == 1,
+        "failure_check_invalid",
+    )
+    return {"check": rejection["check"], "returncode": rejection["returncode"]}
+
+
 def worker_processes():
     found = []
     for p in Path("/proc").iterdir():
@@ -430,9 +470,9 @@ class Driver:
             raise
         self.sequence += 1
 
-    def check(self, condition, name, evidence=None):
+    def check(self, condition, name, evidence=None, *, failure_detail=""):
         self.event("assertion", name=name, passed=bool(condition), evidence=evidence)
-        require(condition, name)
+        require(condition, name + failure_detail)
         self.assertions.append(name)
 
     def status(self):
@@ -526,7 +566,9 @@ class Driver:
                     "</resources>", "<!-- Isolated staging qualification. -->\n</resources>"
                 )
             else:
-                revised = original + "\n# Isolated staging qualification; no behaviour change.\n"
+                # Keep two empty lines between the class and the module comment.
+                require(p == SPEECH and original.endswith("\n"), "python_fixture_anchor")
+                revised = original + "\n\n# Isolated staging qualification; no behaviour change.\n"
             require(revised != original, "fixture_must_change_source")
             edits.append({"path": p, "old_text": original, "new_text": revised})
         response = json.dumps(
@@ -594,8 +636,23 @@ class Driver:
         offer = self.offer(**kwargs)
         signed = self.approve(offer)
         work = self.wait(offer)
+        failure_detail = ""
+        observed = work
+        if work["state"] == "failed":
+            # The grant projection omits the check. Preserve the original
+            # assertion even if private diagnostic evidence is unreadable.
+            try:
+                cause = verification_failure(signed, work)
+            except Exception:
+                failure_detail = " (verification evidence unavailable or inconsistent)"
+            else:
+                observed = {**work, "verification_rejected": cause}
+                failure_detail = f" (candidate {cause['check']} returned {cause['returncode']})"
         self.check(
-            work["state"] == "ready_for_release", "complete_pipeline_ready_for_owner_release", work
+            work["state"] == "ready_for_release",
+            "complete_pipeline_ready_for_owner_release",
+            observed,
+            failure_detail=failure_detail,
         )
         row = next(t for t in tasks() if t["id"] == offer["request"]["task_id"])
         evidence = json.loads(row["evidence"])

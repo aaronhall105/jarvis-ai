@@ -578,3 +578,84 @@ def test_text_decoding_does_not_lose_original_bytes(tmp_path):
     assert result.stdout == "\ufffd"
     (where,) = tmp_path.iterdir()
     assert (where / "stdout").read_bytes() == b"\xff"
+
+
+@pytest.mark.parametrize("available", [True, False])
+def test_original_bad_fixture_blocks_before_second_grant(isolated, monkeypatch, available):
+    d = create_driver(isolated, diag.PYTHON)
+    write = driver.write_new
+
+    def old_fixture(path, data, mode):
+        if path.parent == driver.FIXTURES:
+            payload = json.loads(data)
+            fixture = payload["fixture"]
+            response = json.loads(fixture["response"])
+            (edit,) = response["edits"]
+            edit["new_text"] = (
+                edit["old_text"] + "\n# Isolated staging qualification; no behaviour change.\n"
+            )
+            fixture["response"] = json.dumps(response)
+            data = driver.encoded(payload)
+        write(path, data, mode)
+
+    monkeypatch.setattr(driver, "write_new", old_fixture)
+    if not available:
+
+        def unreadable(*args):
+            raise PermissionError("private data must not be exported")
+
+        monkeypatch.setattr(driver, "verification_failure", unreadable)
+    assert d.execute() == 1
+    outcome = decode(isolated)
+    assert outcome["status"] == "BLOCKED" and outcome["qualification"] == "NOT_RUN"
+    events = outcome["events"]
+    (first,) = [e for e in events if e["event"] == "assertion" and not e["passed"]]
+    assert first["name"] == "complete_pipeline_ready_for_owner_release"
+    final = events[-1]
+    (task,) = final["task_records"]
+    assert task["state"] == "FAILED" and task["provider_calls"] == 1
+    assert d.grants == 1 and len(final["simulated_calls"]) == 1 and isolated.stops == 1
+    assert not (d.directory / "reject_defect.intent.json").exists()
+    error = final["error"]
+    cause = "verification evidence unavailable or inconsistent"
+    if available:
+        assert first["evidence"]["verification_rejected"] == {
+            "check": "ruff_format",
+            "returncode": 1,
+        }
+        cause = "candidate ruff_format returned 1"
+    else:
+        assert "verification_rejected" not in first["evidence"]
+        assert "private data" not in error
+    assert error.index(cause) < error.index(
+        "diagnostic_accounting_incomplete:trusted_stop=True:calls=1/2:grant_attempts=1/2"
+    )
+
+
+@pytest.mark.parametrize("change", ["task", "approval", "check", "returncode", "calls", "state"])
+def test_failure_export_rejects_unbound_or_invalid_evidence(monkeypatch, change):
+    signed = dict(request_id="a", task_id="b", profile="python-v1", improvement_id="c")
+    work = dict(grant_id="a", task_id="b", profile="python-v1", improvement_id="c", state="failed")
+    approval = dict(approval_version=3, request_ref="a", grant=signed)
+    rejection = dict(
+        reason="worker_validation_failed", check="ruff_format", returncode=1, provider_calls=1
+    )
+    if change == "task":
+        work["task_id"] = "different"
+    if change == "approval":
+        approval["grant"] = dict(signed, request_id="different")
+    if change == "check":
+        rejection["check"] = "private, arbitrary log message"
+    if change == "returncode":
+        rejection["returncode"] = True
+    if change == "calls":
+        rejection["provider_calls"] = True
+    row = dict(
+        state="RUNNING" if change == "state" else "FAILED",
+        approval=json.dumps(approval),
+        evidence=json.dumps({"verification_rejected": rejection}),
+        provider_calls=1,
+    )
+    monkeypatch.setattr(driver, "rows", lambda *args: [row])
+    with pytest.raises(RuntimeError, match="failure_"):
+        driver.verification_failure(signed, work)

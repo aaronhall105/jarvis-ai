@@ -712,3 +712,35 @@ driver or its packaged contracts changes that binding. A different manifest
 requires a fresh base and infrastructure checks. Never copy a successful
 phase, reuse an old guest or resume the consumed approval. Formal qualification
 remains NOT_RUN.
+
+## Positive fixture verification and failure evidence
+
+The Python probe requires two distinct grants and two offline calls. The first
+task must pass unchanged-source checks, candidate checks, independent review
+and protected handoff before the deliberately defective task can start.
+If it fails, cleanup must still report incomplete accounting. Read the first
+failed assertion before interpreting the final counters.
+
+On harness commit `8e6cd51712ee7d600fb2dc291be9c7b1a868ee22`, the first
+task was recorded as failed after one completed fixture call. The exported
+report did not include the private rejection receipt. An offline reproduction
+with the packaged canonical tree and sealed verifier passed the baseline,
+candidate tests and lint, then failed Ruff formatting. The deterministic
+edit left only one empty line between the final class and a module comment.
+Adding the second empty line passed every check and independent receipt
+review in that reproduction. This is local test evidence. The original
+guest's private exception remains unobserved.
+
+Driver contracts now include the repository's Ruff configuration and run the
+real formatter in check-only mode on disposable Python sources. Tests also
+inject the original bad edit, check for an immediate block, require incomplete
+accounting and verify that no second grant is attempted. The two mobile
+fixtures are checked for unchanged XML resource content. Resource compilation,
+kernel isolation and service identities still require isolated guest evidence.
+
+When a positive task fails, the driver looks up its controller record read-only.
+It exports only the rejected check name and integer return code after matching
+the failed work, signed grant, profile, task and call count. Missing or
+inconsistent evidence keeps the original failure blocking. Raw receipts,
+signatures and candidate output remain private. No diagnostic record replaces
+the required task, cleanup, STOP, accounting or formal qualification evidence.
