@@ -8,6 +8,8 @@ import json
 import os
 from pathlib import Path
 import shutil
+import socket
+import struct
 import sqlite3
 import subprocess
 import time
@@ -20,7 +22,10 @@ from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric import ec
 
 from tools import autonomy_guardian
-from tools.autonomy_broker import Denied, Ledger
+from tools.autonomy_broker import Denied, Ledger, canonical, decode_request
+from tools.autonomy_broker_ipc import handle
+from tools.autonomy_broker_operator import OperatorDispatcher
+from tools.autonomy_broker_runtime import audited_dispatch
 from tools import supervised_development_staging as staging
 from tools import supervised_development_staging_scenarios as driver
 from tools import supervised_development_staging_io as wire
@@ -86,7 +91,8 @@ def source_tree(root):
 
 class Realm:
     """Real disposable SQLite grants, admission, worker, git and receipt review.
-    Kernel, systemd, verification commands, IPC and time are simulated.
+    Service identities, systemd, verification commands and time are simulated.
+    Owner traffic traverses a private Unix socket pair and real broker framing.
     """
 
     def __init__(self, tmp, patch):
@@ -178,6 +184,17 @@ class Realm:
         self.broker = service.ProtectedImprovementService(self.operator, policy, self)
         self.broker.product.notify = self.notify
         self.grants = self.broker.grants
+        self.frame_sizes = []
+        self.dispatcher = OperatorDispatcher(
+            self.operator,
+            relay_uid=1000,
+            autonomy_uid=995,
+            public_keys={kid: keybytes},
+            guardian=self.status,
+            stop=None,
+            resume=None,
+            improvement_product=self.broker.product.dispatch,
+        )
         admission = DevelopmentAdmissionBroker(
             self.admission,
             relay_uid=0,
@@ -191,13 +208,7 @@ class Realm:
         )
         patch.setattr(autonomy_guardian, "Guardian", lambda: self)
         patch.setattr(product, "readonly_ledger", self.readonly)
-        patch.setattr(
-            service,
-            "root_request",
-            lambda command, **body: self.broker.root_dispatch(
-                {"action": "bounded_coordinator", "command": command, **body}, 0
-            ),
-        )
+        patch.setattr(service, "root_request", self.coordinator)
         patch.setattr(
             runtime, "_execution_readiness", lambda task, source, trees: {"simulated": True}
         )
@@ -215,7 +226,7 @@ class Realm:
         patch.setattr(driver, "check_boot_files", lambda: True)
         patch.setattr(driver, "worker_processes", lambda: [])
         patch.setattr(driver, "owner", self.owner)
-        patch.setattr(driver, "ipc", self.stop)
+        patch.setattr(driver, "ipc", self.emergency)
         patch.setattr(driver, "systemctl", self.systemctl)
         patch.setattr(
             driver,
@@ -333,24 +344,64 @@ class Realm:
                 self.progress -= 1
                 if not self.progress:
                     self.complete_failure()
-        try:
-            return {"ok": True, "result": self.broker.product.dispatch(body, 1000)}
-        except Denied:
-            return {"ok": False, "category": "request_denied"}
+        return self.transport(body, self.dispatcher.dispatch, 1000)
+
+    def coordinator(self, command, **fields):
+        body = {"action": "bounded_coordinator", "command": command, **fields}
+        reply = self.transport(
+            body,
+            lambda raw, actor: self.broker.root_dispatch(decode_request(raw), actor),
+            0,
+            coordinator=True,
+        )
+        if reply.get("ok") is not True:
+            raise Denied("improvement_operator_denied")
+        return reply["result"]
+
+    def emergency(self, body):
+        def stop(raw, actor):
+            assert actor == 0 and raw == canonical({"emergency_stop": True})
+            return self.stop(decode_request(raw))["result"]
+
+        return self.transport(body, stop, 0)
+
+    def transport(self, body, dispatch, fixture_actor, *, coordinator=False):
+        # No pathname, production endpoint or elevated account. The kernel
+        # authenticates this test process. Model the guest roles only inside
+        # the disposable test ledger, never from a field supplied by the client.
+        def local(raw, uid):
+            assert uid == os.getuid()
+            return audited_dispatch(self.operator, dispatch, raw, fixture_actor)
+
+        client, server = socket.socketpair()
+        with client, server:
+            client.settimeout(3)
+            request = wire.encoded(body)
+            client.sendall(struct.pack("!I", len(request)) + request)
+            handle(server, local)
+            # Root coordinator has a different, deliberately small client path.
+            if coordinator:
+                from tools.autonomy_broker_ipc import receive
+
+                reply = json.loads(receive(client))
+            else:
+                reply = driver.receive_operator_reply(client)
+            self.frame_sizes.append((len(request), len(canonical(reply))))
+            return reply
 
     def begin(self):
-        body = self.grants.next_queued()
+        body = service.RemoteGrants().next_queued()
         if not body:
             return
         task_id = body["task_id"]
         self.current = task_id
         self.body = body
         grant = body["request_id"]
-        proposal = self.grants.get_proposal(body["improvement_id"], body["revision"])
+        proposal = service.RemoteGrants().get_proposal(body["improvement_id"], body["revision"])
         task = task_from_grant(body, proposal["goal"])
         c = self.controller
         c.create_grant_task(body, task.objective)
-        self.grants.claim(grant, c.snapshot(task_id)["parameters"], actor=0)
+        service.RemoteGrants().claim(grant, c.snapshot(task_id)["parameters"], actor=0)
         self.state.update(
             state="ACTIVE",
             generation=uid(),
@@ -360,7 +411,7 @@ class Realm:
                 "expires_at": int(time.time()) + 420,
             },
         )
-        self.grants.bind_lease(grant, self.status(), actor=0)
+        service.RemoteGrants().bind_lease(grant, self.status(), actor=0)
         c.start(task_id, current_base_sha=task.source_sha)
         fixture = staging.OfflineFixture(
             wire.read_json(driver.FIXTURES / (task_id + ".json"))["fixture"]
@@ -891,7 +942,9 @@ def test_operator_wire_identity_and_protocol(monkeypatch, fault):
     import contextlib
 
     sent = []
-    payload = b'{"ok":true}' if fault != "duplicate" else b'{"ok":true,"ok":true}'
+    payload = (
+        b'{"ok":true,"result":{}}' if fault != "duplicate" else b'{"ok":true,"ok":true,"result":{}}'
+    )
     data = bytearray(
         struct.pack("!I", len(payload)) + (payload[:2] if fault == "truncated" else payload)
     )
@@ -920,7 +973,7 @@ def test_operator_wire_identity_and_protocol(monkeypatch, fault):
         ),
     )
     if fault == "clean":
-        assert driver.ipc({}) == {"ok": True}
+        assert driver.ipc({}) == {"ok": True, "result": {}}
         assert sent == [struct.pack("!I", 2) + b"{}"]
     else:
         with pytest.raises((Denied, ValueError, RuntimeError)):

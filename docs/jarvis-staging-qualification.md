@@ -678,3 +678,37 @@ outcome is `DIAGNOSTIC_COMPLETE`. The formal reader rejects diagnostic
 events, including relabelled final statuses. Formal qualification stays
 `NOT_RUN` with zero credit. The diagnostic report cannot authorize any
 production operation.
+
+## Owner IPC after the first bounded diagnostic
+
+The December 13 diagnostic on `69e0263fe950dce27120307c670077c8362a23ff`
+prepared the base and completed infrastructure. Serial evidence shows two
+rejection probes, five correctly denied requests and three further published
+offers before a status read failed. The operator client had read a four-byte
+reply header and passed its length to the broker's inbound request reader.
+That reader enforces 8,192 bytes. The operator can return up to 65,536 bytes.
+The failure occurred on the sixth offer, before a positive authorization or
+worker call. STOP was confirmed. The missing planned grant and call counts
+were consequences of early termination.
+
+The staged client now enforces the separate request and response constants
+from the existing broker. One three-second budget covers the complete reply,
+including its header. The guest still checks the fixed systemd socket and
+its kernel credentials before sending. Invalid envelopes, duplicate fields,
+unavailable replies, oversized pages and incomplete reads cannot establish
+success. A failed exchange must never trigger an automatic resubmission.
+
+The driver contracts use private Unix socket pairs, the broker's actual frame
+handler, audited dispatcher and disposable signed grants. Guest roles are
+simulated inside the test ledger after checking the local kernel identity.
+Separate tests exercise a real untrusted Unix peer, fragmented child-process
+delivery, protocol bounds and the six-offer regression. Tests run without
+production endpoints, credentials or service changes.
+
+Keep the earlier infrastructure report, serial stream and matching launch
+records as historical diagnostic evidence. The scope binds the source,
+media, operation inventory and fresh guest identities. Correcting either the
+driver or its packaged contracts changes that binding. A different manifest
+requires a fresh base and infrastructure checks. Never copy a successful
+phase, reuse an old guest or resume the consumed approval. Formal qualification
+remains NOT_RUN.

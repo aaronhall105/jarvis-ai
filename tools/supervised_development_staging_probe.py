@@ -345,11 +345,10 @@ class DiagnosticDriver(driver.Driver):
     def cleanup_evidence(self):
         driver.controller_idle()
         calls = driver.calls()
+        require(self.stopped(), "diagnostic_stop_unconfirmed")
         require(
-            self.stopped()
-            and len(calls) == CALLS[self.scenario]
-            and self.grants == GRANTS[self.scenario],
-            "diagnostic_accounting_or_stop",
+            len(calls) == CALLS[self.scenario] and self.grants == GRANTS[self.scenario],
+            f"diagnostic_accounting_incomplete:trusted_stop=True:calls={len(calls)}/{CALLS[self.scenario]}:grant_attempts={self.grants}/{GRANTS[self.scenario]}",
         )
         require(len({c["task_id"] for c in calls}) == len(calls), "duplicate_fixture_call")
         return {

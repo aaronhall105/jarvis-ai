@@ -82,10 +82,92 @@ def run_captured(*args, **kwargs):
     return capture(capture_root, subprocess.run, *args, **kwargs)
 
 
+def receive_operator_reply(connection):
+    """Read one broker response within a single deadline, including its header."""
+    from tools.autonomy_broker import MAX_RESPONSE_BYTES, Denied
+
+    deadline = time.monotonic() + 3
+
+    def exact(size):
+        data = bytearray()
+        while len(data) < size:
+            left = deadline - time.monotonic()
+            if left <= 0:
+                raise Denied("operator_response_deadline")
+            connection.settimeout(left)
+            part = connection.recv(size - len(data))
+            if not part:
+                raise Denied(f"operator_response_incomplete:{len(data)}/{size}")
+            data.extend(part)
+        return bytes(data)
+
+    size = struct.unpack("!I", exact(4))[0]
+    if not 0 < size <= MAX_RESPONSE_BYTES:
+        raise Denied(f"operator_response_size:{size}/{MAX_RESPONSE_BYTES}")
+    raw = exact(size)
+    reply = json.loads(raw.decode("utf-8"), object_pairs_hook=unique)
+    # The fixed broker emits canonical JSON, never NaN, duplicate keys or
+    # ambiguous success/error envelopes. Do not expose raw frames in errors.
+    require(isinstance(reply, dict) and encoded(reply) == raw, "operator_response_encoding")
+    if reply.get("ok") is True:
+        require(
+            set(reply) == {"ok", "result"} and isinstance(reply["result"], dict),
+            "operator_success_schema",
+        )
+    else:
+        require(
+            reply.get("ok") is False
+            and set(reply) == {"ok", "category"}
+            and reply["category"] in ("request_denied", "broker_unavailable_or_uncertain"),
+            "operator_error_schema",
+        )
+    return reply
+
+
+def status_request():
+    return {"version": 1, "action": "improvement_status", "limit": 50, "offset": 0}
+
+
+def status_result(reply):
+    require(
+        isinstance(reply, dict) and reply.get("ok") is True and set(reply) == {"ok", "result"},
+        "status_denied",
+    )
+    page = reply["result"]
+    require(
+        isinstance(page, dict)
+        and set(page) == {"version", "protocol", "offers", "work"}
+        and type(page["version"]) is int
+        and page["version"] == 1
+        and page["protocol"] == "bounded-improvement-v1",
+        "status_protocol",
+    )
+    for key, identity in (("offers", "id"), ("work", "task_id")):
+        rows = page[key]
+        require(
+            isinstance(rows, list) and len(rows) <= status_request()["limit"], "status_page_bounds"
+        )
+        seen = set()
+        for row in rows:
+            require(
+                isinstance(row, dict)
+                and isinstance(row.get(identity), str)
+                and row[identity]
+                and row[identity] not in seen
+                and isinstance(row.get("state"), str)
+                and row["state"],
+                "status_row_identity",
+            )
+            seen.add(row[identity])
+    return page
+
+
 def ipc(body):
-    from tools.autonomy_broker_ipc import receive
+    from tools.autonomy_broker import MAX_REQUEST_BYTES, Denied
 
     raw = encoded(body)
+    if not isinstance(body, dict) or not 0 < len(raw) <= MAX_REQUEST_BYTES:
+        raise Denied("operator_request_size")
     with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as connection:
         connection.settimeout(5)
         connection.connect(SOCKET)
@@ -94,7 +176,7 @@ def ipc(body):
         )
         require((pid, uid, gid) == (1, 0, 0), "operator_server_identity")
         connection.sendall(struct.pack("!I", len(raw)) + raw)
-        return json.loads(receive(connection), object_pairs_hook=unique)
+        return receive_operator_reply(connection)
 
 
 def sign(body, *, wrong=False, identity_only=False):
@@ -354,11 +436,7 @@ class Driver:
         self.assertions.append(name)
 
     def status(self):
-        reply = owner(
-            "ipc", {"version": 1, "action": "improvement_status", "limit": 50, "offset": 0}
-        )
-        require(reply.get("ok") is True, "status_denied")
-        return reply["result"]
+        return status_result(owner("ipc", status_request()))
 
     def stopped(self):
         value = self.guardian.status()

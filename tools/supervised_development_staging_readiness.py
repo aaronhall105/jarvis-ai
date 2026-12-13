@@ -27,6 +27,9 @@ from tools.supervised_development_staging_scenarios import (
     DATABASE,
     SENTINEL,
     owner,
+    SOCKET,
+    status_request,
+    status_result,
     systemctl,
     tasks,
     calls,
@@ -36,7 +39,7 @@ from tools.supervised_development_staging_scenarios import (
 SYSTEM = Path("/etc/systemd/system")
 OWNER = Path("/home/aaron/.local/share/jarvis-staging")
 SOCKETS = {
-    "jarvis-autonomy-broker-operator": ("/run/jarvis-autonomy-broker/operator.sock", 1000),
+    "jarvis-autonomy-broker-operator": (SOCKET, 1000),
     "jarvis-autonomy-broker-development-admission": (
         "/run/jarvis-autonomy-broker/development-admission.sock",
         980,
@@ -277,11 +280,9 @@ def verify_peers(guardian):
         owner("guardian", {}) == {"trusted": True, "state": "STOPPED", "generation": generation},
         "guardian_peer",
     )
-    reply = owner("ipc", {"version": 1, "action": "improvement_status", "limit": 50, "offset": 0})
+    page = status_result(owner("ipc", status_request()))
     require(
-        reply.get("ok") is True
-        and reply["result"]
-        == {"version": 1, "protocol": "bounded-improvement-v1", "offers": [], "work": []},
+        page == {"version": 1, "protocol": "bounded-improvement-v1", "offers": [], "work": []},
         "operator_peer",
     )
     require(
