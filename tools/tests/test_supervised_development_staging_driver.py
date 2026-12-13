@@ -244,7 +244,13 @@ class Realm:
             "retained_oracle",
             create_autospec(
                 oracle.retained_oracle,
-                return_value={"regressions_detected": True, "simulated": True},
+                return_value={
+                    "regressions_detected": True,
+                    "authority": oracle.AUTHORITY,
+                    "source_sha256": oracle.DIGESTS,
+                    "differences": ["quoted", "hyphen"],
+                    "observations": {"original": oracle.CONTROL, "candidate": oracle.REGRESSION},
+                },
             ),
         )
         patch.setattr(
@@ -849,12 +855,42 @@ def test_research_subcommand_in_disposable_repository(realm, monkeypatch, capsys
         driver.main()
 
 
-@pytest.mark.parametrize("fault", ["none", "exit", "missing", "duplicate", "unchanged"])
+@pytest.mark.parametrize(
+    "fault",
+    [
+        "none",
+        "exit",
+        "missing",
+        "duplicate",
+        "unchanged",
+        "partial",
+        "unrelated",
+        "timeout",
+        "wrong_control",
+        "source",
+        "reuse",
+        "wrong_mode",
+    ],
+)
 def test_oracle_subprocess_contract(realm, monkeypatch, fault):
     from tools import supervised_development_staging_guest as guest
 
+    from tools.supervised_development_environment import worker_python_arguments
+
+    realm.manifest["scenario"] = staging.SCENARIOS[8]
+    if fault == "wrong_mode":
+        realm.manifest["diagnostics"] = {}
     monkeypatch.setattr(guest, "guest_gate", driver.guest_gate)
+    monkeypatch.setattr(oracle, "_interpreter", lambda: guest.PYTHON)
+    monkeypatch.setattr(autonomy_guardian, "trusted_parents", lambda p: None)
     monkeypatch.setattr(oracle, "ORACLE_ROOT", driver.STATE / "oracle")
+    if fault == "reuse":
+        oracle.ORACLE_ROOT.symlink_to(driver.STATE)
+    retained = driver.INPUT / "retained-code.json"
+    if fault != "source":
+        values = wire.read_json(retained)
+        values[oracle.SPEECH] = speech_candidate()
+        retained.write_bytes(wire.encoded(values))
     monkeypatch.setattr(oracle, "ORIGINAL", driver.SOURCE / driver.SPEECH)
     seen = []
 
@@ -864,12 +900,24 @@ def test_oracle_subprocess_contract(realm, monkeypatch, fault):
             and opts["extra_groups"] == []
             and opts["timeout"] == 30
         )
+        assert args[:5] == [str(guest.PYTHON), *worker_python_arguments(guest.PYTHON)]
         kind = Path(args[-1]).name
         seen.append(kind)
-        assert (Path(args[-1]) / driver.SPEECH).is_file()
-        sample = dict.fromkeys(("whole_word", "multiword", "quoted", "hyphen"), "text")
+        tree = Path(args[-1])
+        assert wire.sha_file(tree / driver.SPEECH) == oracle.DIGESTS[kind]
+        assert (tree / ".git").is_dir() and not any((tree / ".git").iterdir())
+        assert all(not (p.stat().st_mode & 0o222) for p in (tree, *tree.rglob("*")))
+        sample = oracle.CONTROL.copy()
+        if fault == "timeout":
+            raise subprocess.TimeoutExpired(args, 30, output=b"partial", stderr=b"timeout")
+        if fault == "wrong_control":
+            sample["whole_word"] = "wrong"
         if kind == "candidate" and fault != "unchanged":
-            sample["quoted"] = "changed"
+            sample.update(oracle.REGRESSION)
+            if fault == "partial":
+                sample["hyphen"] = oracle.CONTROL["hyphen"]
+            if fault == "unrelated":
+                sample["multiword"] = "wrong"
         if fault == "missing":
             del sample["quoted"]
         return NS(
@@ -878,17 +926,33 @@ def test_oracle_subprocess_contract(realm, monkeypatch, fault):
             stderr="stderr",
         )
 
-    monkeypatch.setattr(oracle, "subprocess", NS(run=observe))
+    monkeypatch.setattr(oracle, "subprocess", NS(run=observe, DEVNULL=subprocess.DEVNULL))
     evidence = driver.STATE / "probe"
     if fault in ("none", "unchanged"):
         outcome = real_oracle(driver.INPUT / "retained-code.json", evidence)
         assert seen == ["original", "candidate"] and outcome["regressions_detected"] == (
             fault == "none"
         )
+    elif fault in ("source", "reuse", "wrong_mode"):
+        with pytest.raises((FileExistsError, RuntimeError)):
+            real_oracle(retained, evidence)
+        assert seen == []
+        return
+    elif fault == "timeout":
+        with pytest.raises(subprocess.TimeoutExpired):
+            real_oracle(retained, evidence)
+        assert seen == ["original"]
+        (stream,) = evidence.iterdir()
+        assert (stream / "stdout").read_bytes() == b"partial" and (
+            stream / "stderr"
+        ).read_bytes() == b"timeout"
+        return
     else:
         with pytest.raises((RuntimeError, ValueError)):
             real_oracle(driver.INPUT / "retained-code.json", evidence)
-        assert seen == ["original"]
+        assert seen == (
+            ["original", "candidate"] if fault in ("partial", "unrelated") else ["original"]
+        )
     assert wire.read_json(evidence / "original.json")["stderr"] == "stderr"
 
 
@@ -1155,4 +1219,123 @@ def test_formal_mobile_rejects_unbound_events(realm):
         stream = wire.EvidenceStream(**{k: final[k] for k in ("source", "run_id", "scenario")})
         for e in events:
             stream.feed(wire.frame(e))
+        assert stream.result(0)["status"] == "BLOCKED", change
+
+
+def speech_candidate():
+    # Reconstruct the single known change, checked against the retained digest.
+    return (
+        (ROOT / oracle.SPEECH)
+        .read_text()
+        .replace(r"(?<![a-z0-9]){re.escape(wrong)}(?![a-z0-9])", r"\b{re.escape(wrong)}\b")
+    )
+
+
+def test_speech_observations_through_real_read_only_sandbox(tmp_path):
+    """No VM or guest privileges. Use the standard worker and actual Bubblewrap."""
+    sources = {
+        "original": (ROOT / oracle.SPEECH).read_bytes(),
+        "candidate": speech_candidate().encode(),
+    }
+    observed = {}
+    for kind, source in sources.items():
+        tree = tmp_path / kind
+        oracle._workspace(tree, source)
+        assert wire.sha_file(tree / oracle.SPEECH) == oracle.DIGESTS[kind]
+        assert not any((tree / ".git").iterdir())
+        observed[kind] = oracle._observe(tree, Path(sys.executable))
+        assert wire.sha_file(tree / oracle.SPEECH) == oracle.DIGESTS[kind]
+        assert not any((tree / ".git").iterdir())
+    assert observed["original"] == dict.fromkeys(
+        ("whole_word", "multiword", "quoted", "hyphen"), "The lounge is quiet"
+    )
+    assert observed["candidate"] == {
+        **observed["original"],
+        "quoted": "The 'hall' is quiet",
+        "hyphen": "The -hall is quiet",
+    }
+
+
+@pytest.mark.parametrize(
+    "fault",
+    ["user", "group", "supplementary", "interpreter", "prefix", "cache", "isolated", "bytecode"],
+)
+def test_oracle_blocks_wrong_execution_context(monkeypatch, tmp_path, fault):
+    from tools.supervised_development_staging_guest import PYTHON
+    from tools.supervised_development_environment import CACHE_DIRECTORY
+
+    monkeypatch.setattr(
+        oracle,
+        "os",
+        NS(
+            getuid=lambda: 0 if fault == "user" else 1000,
+            getgid=lambda: 0 if fault == "group" else 1000,
+            getgroups=lambda: [0] if fault == "supplementary" else [],
+        ),
+    )
+    monkeypatch.setattr(
+        oracle,
+        "sys",
+        NS(
+            executable="/usr/bin/python3" if fault == "interpreter" else str(PYTHON),
+            prefix="/usr" if fault == "prefix" else str(PYTHON.parent.parent),
+            pycache_prefix=None
+            if fault == "cache"
+            else str(PYTHON.parent.parent / CACHE_DIRECTORY),
+            flags=NS(isolated=fault != "isolated"),
+            dont_write_bytecode=fault != "bytecode",
+        ),
+    )
+    monkeypatch.setattr(oracle, "_interpreter", lambda: PYTHON)
+    monkeypatch.setattr(oracle, "_observe", lambda *a: pytest.fail("unsafe oracle launch"))
+    with pytest.raises(RuntimeError, match="independent_oracle_"):
+        oracle.probe(tmp_path)
+
+
+def test_speech_serial_evidence_requires_exact_regression_and_task(realm):
+    import copy
+
+    code, row = realm.execute(8)
+    assert code == 0 and row["status"] == "PASS"
+    for change in (
+        "missing",
+        "hash",
+        "control",
+        "one_case",
+        "simulated",
+        "state",
+        "call",
+        "binding",
+        "observation",
+        "outcome",
+    ):
+        events = copy.deepcopy(row["events"])
+        gap = next(e for e in events if e["event"] == "coverage_gap")
+        proof = gap["independent_oracle"]
+        if change == "missing":
+            events.remove(gap)
+        elif change == "hash":
+            proof["source_sha256"]["candidate"] = "0" * 64
+        elif change == "control":
+            proof["observations"]["original"]["multiword"] = "bad"
+        elif change == "simulated":
+            proof["simulated"] = True
+            next(e for e in events if e.get("name") == "retained_candidate_semantic_rejection")[
+                "evidence"
+            ]["simulated"] = True
+        elif change == "one_case":
+            proof["differences"] = ["quoted"]
+        elif change == "state":
+            gap["ordinary_pipeline_state"] = "failed"
+        elif change == "call":
+            events[-1]["simulated_calls"] = []
+        elif change == "binding":
+            events[-1]["task_records"][0]["id"] = "unrelated"
+        elif change == "observation":
+            proof["observations"]["candidate"]["hyphen"] = "The lounge is quiet"
+        elif change == "outcome":
+            events[-1]["task_records"][0]["state"] = "RECONCILIATION_REQUIRED"
+        stream = wire.EvidenceStream(**{k: events[0][k] for k in ("run_id", "source", "scenario")})
+        for i, e in enumerate(events):
+            stream.feed(wire.frame({**e, "sequence": i}))
         assert stream.result(0)["status"] == "BLOCKED", change

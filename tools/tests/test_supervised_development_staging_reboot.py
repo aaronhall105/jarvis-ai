@@ -329,20 +329,23 @@ def test_retirement_genuine_manager_error_preserves_definition(monkeypatch, tmp_
 
 
 @pytest.fixture(scope="module")
-def synthetic_mobile(tmp_path_factory):
+def synthetic_results(tmp_path_factory):
     # Exercise both full driver contracts rather than fabricating assertion names.
     from tools.tests.test_supervised_development_staging_driver import Realm
 
-    with pytest.MonkeyPatch.context() as patch:
-        realm = Realm(tmp_path_factory.mktemp("mobile-events"), patch)
-        try:
-            code, outcome = realm.execute(19)
-            assert code == 0 and outcome["status"] == "PASS"
-            return outcome["events"]
-        finally:
-            realm.controller.close()
-            realm.admission.close()
-            realm.operator.close()
+    def execute(index):
+        with pytest.MonkeyPatch.context() as patch:
+            realm = Realm(tmp_path_factory.mktemp("staging-events"), patch)
+            try:
+                code, outcome = realm.execute(index)
+                assert code == 0 and outcome["status"] == "PASS"
+                return outcome["events"]
+            finally:
+                realm.controller.close()
+                realm.admission.close()
+                realm.operator.close()
+
+    return {i: execute(i) for i in (8, 19)}
 
 
 @pytest.mark.parametrize(
@@ -370,7 +373,7 @@ def synthetic_mobile(tmp_path_factory):
     ],
 )
 def test_complete_campaign_orchestration_and_resume_with_synthetic_transport(
-    monkeypatch, tmp_path, interrupt, synthetic_mobile
+    monkeypatch, tmp_path, interrupt, synthetic_results
 ):
     """Real journal/files, fake VM transport: NEVER actual qualification evidence."""
     import shutil
@@ -542,8 +545,8 @@ def test_complete_campaign_orchestration_and_resume_with_synthetic_transport(
                     },
                 }
             )
-        elif scenario == SCENARIOS[19]:
-            for event in synthetic_mobile:
+        elif scenario in (SCENARIOS[8], SCENARIOS[19]):
+            for event in synthetic_results[SCENARIOS.index(scenario)]:
                 emit({**event, "source": "fixture", "run_id": run})
             events[0]["evidence"] = {**events[0]["evidence"], "source": "fixture", "run_id": run}
         else:

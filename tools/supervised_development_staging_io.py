@@ -263,6 +263,11 @@ class EvidenceStream:
         from tools.supervised_development_staging import REQUIRED_ASSERTIONS, SCENARIOS
 
         row = self.assess(exit_status, REQUIRED_ASSERTIONS, "PASS", "isolated replica")
+        if row["status"] == "PASS" and self.expected["scenario"] == SCENARIOS[8]:
+            from tools.supervised_development_staging_oracle import valid_results
+
+            if not valid_results(self.events):
+                row.update(status="BLOCKED", error="incomplete_speech_oracle")
         if row["status"] == "PASS" and self.expected["scenario"] == SCENARIOS[19]:
             if not valid_mobile_results(self.events):
                 row.update(status="BLOCKED", error="incomplete_mobile_handoffs")

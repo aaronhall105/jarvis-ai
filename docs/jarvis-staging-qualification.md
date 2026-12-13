@@ -3,7 +3,7 @@
 This implementation prepares a reproducible, on-demand QEMU/KVM VM. The approved
 19 host packages, protective QEMU mask and first input media are now installed.
 The first transaction stopped before VM start at an unconditional `reset-failed`
-against an unloaded unit. **No guest has booted; all 21 scenarios remain NOT_RUN.**
+against an unloaded unit. That first transaction booted no guest. Later formal results are recorded by harness below.
 The corrected, evidence-bound continuation requires a new exact-manifest approval. PR169 remains
 unmerged; passing source tests never substitute for real guest evidence.
 
@@ -826,3 +826,60 @@ authority.
 The existing 2,400-second VM limit applies separately to each launch. The
 60-minute aggregate was specific to diagnostics. Worker budgets, kernel
 restrictions, sealed verification and per-task deadlines are unchanged.
+
+## Scenario 9 correction and source impact
+
+The formal campaign at `d7d650ec9985db7ffcaf2bed785e6354afa31125`,
+manifest `b0b4b033a90abf28912f3b9da22d2a43edd36b929a29d471fceec2f34dc9575c`,
+stopped at scenario 9. Its original coverage is eight passes, one blocked
+and twelve unrun. Keep that transaction, all progress receipts, serial
+streams, images and journals unchanged. No earlier diagnostic is eligible
+for formal credit.
+
+### Cause and scope
+
+The ordinary checks accepted the retained candidate for review. The
+separate semantic comparison failed before loading the original speech
+code. The standard sandbox masks Git metadata at /workspace/.git after
+binding the workspace read-only. The two minimal trees lacked that mount
+point. Local reproduction found a second failure after adding the empty
+directory alone. The parent system Python had prefix /usr, so the sandbox
+did not mount the verified interpreter under /opt.
+
+Only the isolated oracle prepares these two trees. It uses the authenticated
+read-only input image, checks the hashes of both speech modules, and creates
+an exclusive guest-root directory under /var/lib with no owner-writable
+ancestor. Each tree includes an empty .git mount point. The guest starts
+the probe under the verified interpreter as UID/GID 1000 without extra
+groups. The usual sandbox mounts its sealed prefix and masks Git metadata.
+The probe checks both mounts are read-only and the Git mask is empty.
+Subprocess evidence is retained on the private guest disk.
+
+Scenario 9 requires unchanged whole-word and multiword behavior, plus both
+known failures on quoted and hyphenated phrases. The host checks the raw
+observations and hashes against the expected comparison, with the worker
+decision and task accounting recorded separately. A successful oracle does
+not convert an accepted candidate into a rejection by the ordinary checks.
+The coverage gap must be considered before a production decision.
+
+### Credit decision
+
+| Original scenarios | Functional impact | Credit on a different harness |
+| --- | --- | --- |
+| 1–3, boot and authorization | No oracle invocation or change to identity or admission policy | Original passes retained only for d7d650ec99 |
+| 4–7, worker, baseline, candidate and handoff | Same application, worker, reviewer and services | Original passes retained only for d7d650ec99 |
+| 8, deliberate verification failure | Follows the non-retained branch and never calls the oracle | Original pass retained only for d7d650ec99 |
+| 9, retained speech | Corrected oracle and scenario-specific host evidence validation | Fresh execution required |
+| 10–21 | No execution under the original manifest | Fresh execution required |
+
+The host reader adds a branch only for scenario 9. Nevertheless the two
+changed staging modules are fingerprinted and installed in **every** overlay
+by staging_guest.STAGING_MODULES and checked by staging_readiness.code_and_environment.
+The harness archive, input media, installation manifest and journal identity
+therefore change. staging_campaign.identity binds those values. run_stage and
+qualify_stage fence a stopped campaign, and install requires the complete
+ordered base and scenario launch inventory in one journal. No cross-manifest
+credit rule exists. A 9–21 continuation would require changing these controls.
+Preserve the earlier results as source-specific evidence and use a fresh base
+and all 21 scenarios only under separate exact-package approval. Never resume
+the old transaction, copy receipts into the new one or retry its guest tasks.
