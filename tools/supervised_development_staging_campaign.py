@@ -187,6 +187,12 @@ def verify_vm_report(host, value, scenario, evidence, launch):
             and report.get("evidence_class") == diag.CLASS,
             "diagnostic_mode_changed",
         )
+    else:
+        require(
+            "diagnostic_id" not in report
+            and all("diagnostic_id" not in event for event in report.get("events", [])),
+            "diagnostic_report_cannot_qualify",
+        )
     if report["status"] in (success, "PREPARED"):
         require(
             not any(e.get("event") == "bootstrap_failure" for e in report.get("events", [])),
@@ -359,6 +365,20 @@ def run_stage(host, value, journal, transaction, scenario, base, base_sha):
                 == host.vm_unit(descriptor["run_id"], seconds=descriptor["runtime_seconds"]),
                 "diagnostic_unit_changed",
             )
+        else:
+            require(
+                "runtime_seconds" not in descriptor
+                and descriptor["content"] == host.vm_unit(descriptor["run_id"]),
+                "qualification_unit_changed",
+            )
+        require(
+            not any(
+                event["event"] == "LAUNCH_INTENT"
+                and event["result"]["run_id"] == descriptor["run_id"]
+                for event in journal.verify()[0]
+            ),
+            "duplicate_launch_identity",
+        )
         journal.append("LAUNCH_INTENT", stage, inputs, descriptor)
         # Exclusive, independently fsynced second record before issuing start.
         save_new(witness, descriptor)
@@ -507,6 +527,11 @@ def qualify_stage(host, value, journal, transaction, scenario, base, base_sha, a
                 if is_base:
                     result["base_preparation"] = row
                 else:
+                    key = row["events"][0]["evidence"]["key_id"]
+                    require(
+                        all(prev["events"][0]["evidence"]["key_id"] != key for prev in results),
+                        "reused_guest_operator_key",
+                    )
                     progress_started = True
                     save_new(
                         attempt / f"progress-{len(results) + 1}.json", {"results": [*results, row]}
@@ -824,17 +849,14 @@ def install(host, directory, digest, *, diagnostic_end=None):
             )
             if diagnostic:
                 deadlines.remaining(diagnostic_end)
-                launches = [e for e in journal.verify()[0] if e["event"] == "LAUNCH_INTENT"]
-                require(
-                    [e["stage"] for e in launches] == ["base", *inventory_names]
-                    and len({e["result"]["run_id"] for e in launches}) == 1 + len(inventory_names),
-                    "diagnostic_launch_inventory",
-                )
-                keys = [r["events"][0]["evidence"]["key_id"] for r in results]
-                require(
-                    all(keys) and len(set(keys)) == len(inventory_names),
-                    "diagnostic_identity_reuse",
-                )
+            launches = [e for e in journal.verify()[0] if e["event"] == "LAUNCH_INTENT"]
+            require(
+                [e["stage"] for e in launches] == ["base", *inventory_names]
+                and len({e["result"]["run_id"] for e in launches}) == 1 + len(inventory_names),
+                "campaign_launch_inventory",
+            )
+            keys = [r["events"][0]["evidence"]["key_id"] for r in results]
+            require(all(keys) and len(set(keys)) == len(inventory_names), "campaign_identity_reuse")
             result["status"] = diag.COMPLETE if diagnostic else "PASS"
     except BaseException:
         result["error"] = result.get("error", "") + traceback.format_exc()[-16000:]

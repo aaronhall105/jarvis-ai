@@ -204,13 +204,18 @@ def provision():
     manifest = guest_gate(root=True)
     require(not STATE.exists(), "guest_already_provisioned")
     STATE.mkdir(mode=0o700)
+    from tools import supervised_development_staging_scenarios as before_install
+
     if "diagnostics" in manifest:
         from tools.supervised_development_staging_diagnostics import verify_seed
-        from tools import supervised_development_staging_scenarios as before_install
 
         verify_seed(manifest)
-        before_install.capture_root = STATE / "provision-streams"
-        before_install.capture_root.mkdir(mode=0o700)
+    else:
+        from tools.supervised_development_staging import SCENARIOS
+
+        require(manifest["scenario"] in SCENARIOS, "unknown_formal_scenario")
+    before_install.capture_root = STATE / "provision-streams"
+    before_install.capture_root.mkdir(mode=0o700)
     source = INPUT / "source"
     assets = read_json(INPUT / "assets.json", 32 * 1024**2)
     # Byte-bound assets only. No live host filesystem or protected records.
@@ -439,15 +444,13 @@ def provision():
     sys.path[0] = "/usr/local/libexec/jarvis-autonomy-broker"
     from tools.supervised_development_staging_readiness import validate_runtime
 
-    if "diagnostics" in manifest:
-        from tools import supervised_development_staging_scenarios as installed
+    from tools import supervised_development_staging_scenarios as installed
 
-        installed.capture_root = STATE / "provision-streams"
-        try:
-            return validate_runtime(key_id)
-        finally:
-            installed.capture_root = None
-    return validate_runtime(key_id)
+    installed.capture_root = STATE / "provision-streams"
+    try:
+        return validate_runtime(key_id)
+    finally:
+        installed.capture_root = None
 
 
 def start_services():

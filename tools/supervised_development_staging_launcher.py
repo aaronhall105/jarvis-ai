@@ -1,4 +1,4 @@
-"""Pinned diagnostic template. The packaged copy accepts exactly one operation."""
+"""Pinned staging template. The packaged copy accepts exactly one operation."""
 
 import hashlib
 import io
@@ -21,7 +21,7 @@ SIZE = int("@SIZE@") if "@SIZE@".isdigit() else 0
 
 def main():
     args = sys.argv[1:]
-    if args != ["--diagnose"] or not SIZE:
+    if args != ["@OPERATION@"] or not SIZE:
         raise RuntimeError("unsupported_arguments")
     if not (
         os.geteuid() == 0
@@ -48,7 +48,9 @@ def main():
                     raise RuntimeError("unsafe_reviewed_archive_member")
             archive.extractall(tmp, filter="data")
         env = {"PATH": "/usr/sbin:/usr/bin:/sbin:/bin", "LANG": "C.UTF-8", "HOME": "/nonexistent"}
-        env.update(SUDO_USER="aaron", SUDO_UID="1000", JARVIS_DIAGNOSTIC_START_NS=str(start))
+        env.update(SUDO_USER="aaron", SUDO_UID="1000")
+        if "@SUCCESS@" == "DIAGNOSTIC_COMPLETE":
+            env["JARVIS_DIAGNOSTIC_START_NS"] = str(start)
         command = [
             "/usr/bin/python3",
             "-I",
@@ -69,9 +71,9 @@ def main():
             metadata = parent.lstat()
             if parent.is_symlink() or metadata.st_uid != 0 or metadata.st_mode & 0o022:
                 raise RuntimeError("untrusted_staging_evidence_directory")
-        log = evidence / ("diagnostic-launch-" + uuid.uuid4().hex + ".log")
+        log = evidence / ("@LABEL@-launch-" + uuid.uuid4().hex + ".log")
         fd = os.open(log, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
-        print("Running isolated diagnostics only. Please leave this terminal open.", flush=True)
+        print("Running isolated @LABEL@ only. Please leave this terminal open.", flush=True)
         with os.fdopen(fd, "wb") as output:
             try:
                 result = subprocess.run(
@@ -93,17 +95,17 @@ def main():
                 raise ValueError("oversized_launcher_output")
             summary = json.loads(raw)
             status = (
-                "DIAGNOSTIC_COMPLETE"
-                if result.returncode == 0 and summary.get("status") == "DIAGNOSTIC_COMPLETE"
+                "@SUCCESS@"
+                if result.returncode == 0 and summary.get("status") == "@SUCCESS@"
                 else "BLOCKED"
             )
             report = summary.get("report", str(log))
         except (ValueError, UnicodeError):
             status, report = "BLOCKED", str(log)
-        print("STAGING_DIAGNOSTICS=" + status)
+        print("@RESULT@=" + status)
         print("Detailed report: " + report)
         print("Launcher evidence: " + str(log))
-        return 0 if status == "DIAGNOSTIC_COMPLETE" else 1
+        return 0 if status == "@SUCCESS@" else 1
 
 
 if __name__ == "__main__":

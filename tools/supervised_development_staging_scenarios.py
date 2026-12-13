@@ -70,7 +70,7 @@ TERMINAL = {
 SENTINEL = "staging-offline-no-provider-credential"
 
 
-# Activated only by the fixed guest diagnostic entry, after guest_gate.
+# Activated by the fixed guest entry after guest_gate.
 capture_root: Path | None = None
 
 
@@ -1243,6 +1243,20 @@ class Driver:
             SCENARIOS[19]: self.mobile,
             SCENARIOS[20]: self.finish_evidence,
         }
+        global capture_root
+        if "diagnostics" in self.manifest:
+            # DiagnosticDriver manages its separate private evidence directory.
+            return self._execute(cases)
+        require(capture_root is None, "already_recording")
+        directory = STATE / "qualification-streams"
+        directory.mkdir(mode=0o700)
+        capture_root = directory
+        try:
+            return self._execute(cases)
+        finally:
+            capture_root = None
+
+    def _execute(self, cases):
         failures: list[str] = []
         monitor = threading.Thread(target=self.monitor, daemon=True)
         try:

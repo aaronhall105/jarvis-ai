@@ -328,6 +328,23 @@ def test_retirement_genuine_manager_error_preserves_definition(monkeypatch, tmp_
     assert unit.exists()
 
 
+@pytest.fixture(scope="module")
+def synthetic_mobile(tmp_path_factory):
+    # Exercise both full driver contracts rather than fabricating assertion names.
+    from tools.tests.test_supervised_development_staging_driver import Realm
+
+    with pytest.MonkeyPatch.context() as patch:
+        realm = Realm(tmp_path_factory.mktemp("mobile-events"), patch)
+        try:
+            code, outcome = realm.execute(19)
+            assert code == 0 and outcome["status"] == "PASS"
+            return outcome["events"]
+        finally:
+            realm.controller.close()
+            realm.admission.close()
+            realm.operator.close()
+
+
 @pytest.mark.parametrize(
     "interrupt",
     [
@@ -347,10 +364,13 @@ def test_retirement_genuine_manager_error_preserves_definition(monkeypatch, tmp_
         "progress_error",
         "base_failure",
         "last_failure",
+        "reused_key",
+        "duplicate_run",
+        "wrong_unit",
     ],
 )
 def test_complete_campaign_orchestration_and_resume_with_synthetic_transport(
-    monkeypatch, tmp_path, interrupt
+    monkeypatch, tmp_path, interrupt, synthetic_mobile
 ):
     """Real journal/files, fake VM transport: NEVER actual qualification evidence."""
     import shutil
@@ -469,7 +489,11 @@ def test_complete_campaign_orchestration_and_resume_with_synthetic_transport(
         calls.append(scenario)
         target.mkdir()
         run = str(uuid.uuid4())
+        if scenario == failed and interrupt == "duplicate_run":
+            run = io.read_json(target.parent / "launch-base.json")["run_id"]
         content = h.vm_unit(run)
+        if scenario == failed and interrupt == "wrong_unit":
+            content += " wrong"
         descriptor = {
             "source": "fixture",
             "run_id": run,
@@ -518,7 +542,16 @@ def test_complete_campaign_orchestration_and_resume_with_synthetic_transport(
                     },
                 }
             )
+        elif scenario == SCENARIOS[19]:
+            for event in synthetic_mobile:
+                emit({**event, "source": "fixture", "run_id": run})
+            events[0]["evidence"] = {**events[0]["evidence"], "source": "fixture", "run_id": run}
         else:
+            key = hashlib.sha256(run.encode()).hexdigest()
+            if scenario == failed and interrupt == "reused_key":
+                key = io.read_json(target.parent / SCENARIOS[0] / "report.json")["events"][0][
+                    "evidence"
+                ]["key_id"]
             names = [
                 *REQUIRED_ASSERTIONS[scenario],
                 "fixture_a",
@@ -536,8 +569,8 @@ def test_complete_campaign_orchestration_and_resume_with_synthetic_transport(
                 "status": "PASS",
                 "production_authority": False,
                 "worker": 995,
-                "key_id": "b" * 64,
-                "checks": {k: "b" * 64 for k in io.READINESS_CHECKS},
+                "key_id": key,
+                "checks": {k: key for k in io.READINESS_CHECKS},
             }
             for name in ("units", "journal"):
                 emit(

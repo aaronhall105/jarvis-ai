@@ -612,6 +612,13 @@ def test_complete_driver_contract(realm, index):
     assert code == 0 and outcome["status"] == "PASS", outcome.get("error")
     assert realm.stops >= 1 and realm.state["state"] == "STOPPED"
     assert report.summary([outcome])["passed"] == 1
+    assert driver.capture_root is None
+    logs = list((driver.STATE / "qualification-streams").iterdir())
+    assert len(logs) >= 2
+    for location in logs:
+        receipt = wire.read_json(location / "result.json")
+        for key in ("stdout", "stderr"):
+            assert wire.sha_file(location / key) == receipt[key]["sha256"]
     assert [wire.read_json(p) for p in sorted(driver.STATE.glob("event-*.json"))] == outcome[
         "events"
     ]
@@ -1076,3 +1083,76 @@ def test_fixture_preserves_mobile_resources(realm, profile):
     assert ElementTree.canonicalize(original, strip_text=True) == ElementTree.canonicalize(
         edit["new_text"], strip_text=True
     )
+
+
+def test_formal_mobile_rejects_unbound_events(realm):
+    import copy
+
+    code, row = realm.execute(19)
+    assert code == 0 and row["status"] == "PASS"
+    for change in (
+        "missing",
+        "test_counts",
+        "hash",
+        "swapped",
+        "review",
+        "diff",
+        "counts",
+        "grant",
+        "call",
+        "cost",
+        "deadline",
+        "late",
+        "state",
+        "diagnostic",
+        "failed",
+    ):
+        events = copy.deepcopy(row["events"])
+        one, two = [e for e in events if e["event"] == "mobile_verification"]
+        final = events[-1]
+        review = next(
+            e for e in events if e.get("name") == "independent_review_and_protected_result"
+        )
+        if change == "missing":
+            del one["task_id"]
+        elif change == "test_counts":
+            for e in (one, review):
+                e["evidence"]["tests"]["checks"][1]["test_counts"]["executed"] = 0
+        elif change == "hash":
+            for e in (one, review):
+                e["evidence"]["tests"]["checks"][1]["environment_sha256"] = "1" * 64
+        elif change == "swapped":
+            one["task_id"], two["task_id"] = two["task_id"], one["task_id"]
+        elif change == "review":
+            one["evidence"]["independent_review"]["verified"] = False
+        elif change == "diff":
+            for e in (one, review):
+                e["evidence"]["diff"] += "tamper"
+        elif change == "counts":
+            final["task_records"].pop()
+        elif change == "grant":
+            next(e for e in events if e.get("name") == "genuine_test_owner_approval")["evidence"][
+                "result"
+            ]["grant_id"] = "wrong"
+        elif change == "call":
+            final["simulated_calls"][0]["call_id"] = final["simulated_calls"][1]["call_id"]
+        elif change == "cost":
+            final["simulated_calls"][0]["actual_cost_usd"] = 0
+        elif change == "deadline":
+            next(e for e in events if e.get("name") == "durable_task_deadline_preserved")[
+                "evidence"
+            ]["updated_at"] += 421
+        elif change == "late":
+            for e in (one, review):
+                e["evidence"]["tests"]["checks"][0]["duration_ms"] = 300001
+        elif change == "state":
+            final["task_records"][1]["state"] = "RECONCILIATION_REQUIRED"
+        elif change == "diagnostic":
+            final["diagnostic_id"] = "not-formal"
+        elif change == "failed":
+            for e in (one, review):
+                e["evidence"]["tests"]["checks"][1]["returncode"] = 1
+        stream = wire.EvidenceStream(**{k: final[k] for k in ("source", "run_id", "scenario")})
+        for e in events:
+            stream.feed(wire.frame(e))
+        assert stream.result(0)["status"] == "BLOCKED", change

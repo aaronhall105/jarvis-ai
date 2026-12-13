@@ -260,9 +260,13 @@ class EvidenceStream:
             raise ValueError("evidence_line_bound")
 
     def result(self, exit_status: int) -> dict:
-        from tools.supervised_development_staging import REQUIRED_ASSERTIONS
+        from tools.supervised_development_staging import REQUIRED_ASSERTIONS, SCENARIOS
 
-        return self.assess(exit_status, REQUIRED_ASSERTIONS, "PASS", "isolated replica")
+        row = self.assess(exit_status, REQUIRED_ASSERTIONS, "PASS", "isolated replica")
+        if row["status"] == "PASS" and self.expected["scenario"] == SCENARIOS[19]:
+            if not valid_mobile_results(self.events):
+                row.update(status="BLOCKED", error="incomplete_mobile_handoffs")
+        return row
 
     def assess(self, exit_status, requirements, success, evidence_class):
         final = self.events[-1] if self.events else {}
@@ -396,3 +400,118 @@ def valid_scenario_events(events, expected):
         else:
             return False
     return diagnostics == ["units", "journal"]
+
+
+def valid_mobile_results(events):
+    """Apply the same two-task evidence contract in both modes, never transfer credit."""
+    from tools.supervised_development_profiles import CHECKS, MOBILE_PATHS
+
+    try:
+        tasks = events[-1]["task_records"]
+        calls = events[-1]["simulated_calls"]
+        offers = [e for e in events if e["event"] == "offer"]
+        results = [e["work"] for e in events if e["event"] == "task_result"]
+        handoffs = [e for e in events if e["event"] == "mobile_verification"]
+        checks: dict[str, list] = {}
+        for e in events:
+            if e["event"] == "assertion":
+                checks.setdefault(e["name"], []).append(e.get("evidence"))
+        ids = {t["id"] for t in tasks}
+        if (
+            any(len(group) != 2 for group in (tasks, calls, offers, results, handoffs))
+            or len(ids) != 2
+            or any(not isinstance(k, str) or not k for k in ids)
+            or any({r["task_id"] for r in group} != ids for group in (calls, offers, results))
+            or len({r["grant_id"] for r in results}) != 2
+            or len({r["call_id"] for r in calls}) != 2
+            or any(
+                t["state"] != "REVIEW_REQUIRED"
+                or type(t["provider_calls"]) is not int
+                or t["provider_calls"] != 1
+                for t in tasks
+            )
+            or any(
+                not isinstance(c["call_id"], str)
+                or not c["call_id"]
+                or c["outcome"] != "completed"
+                or c["actual_cost_usd"] != 0.00014
+                for c in calls
+            )
+            or any(
+                len(checks[key]) != 2
+                for key in (
+                    "genuine_test_owner_approval",
+                    "complete_pipeline_ready_for_owner_release",
+                    "independent_review_and_protected_result",
+                    "task_lease_and_result_bound",
+                    "one_offline_call",
+                    "durable_task_deadline_preserved",
+                    "guardian_stopped_after_task",
+                )
+            )
+        ):
+            return False
+        for i, profile in enumerate(("android-presentation-v1", "watch-presentation-v1")):
+            offer, task, event = offers[i], results[i], handoffs[i]
+            proof = event["evidence"]
+            stages = proof["tests"]["checks"]
+            review = proof["independent_review"]
+            timing = checks["durable_task_deadline_preserved"][i]
+            for digest in ("environment_sha256", "output_sha256"):
+                hashes = {c[digest] for c in stages}
+                if len(hashes) != 1 or not re.fullmatch("[a-f0-9]{64}", hashes.pop()):
+                    return False
+            for c in stages[:3]:
+                totals = c["test_counts"]
+                if (
+                    any(
+                        type(totals[name]) is not int
+                        for name in ("executed", "collected", "failed", "skipped")
+                    )
+                    or totals["executed"] <= 0
+                    or totals["failed"] != 0
+                    or totals["skipped"] < 0
+                    or totals["collected"] != totals["executed"] + totals["skipped"]
+                ):
+                    return False
+            if (
+                offer["profile"] != profile
+                or task["profile"] != profile
+                or event["profile"] != profile
+                or offer["id"] != task["improvement_id"]
+                or not offer["task_id"] == task["task_id"] == event["task_id"]
+                or not isinstance(task["grant_id"], str)
+                or not task["grant_id"]
+                or encoded(checks["genuine_test_owner_approval"][i])
+                != encoded(
+                    {"ok": True, "result": {"grant_id": task["grant_id"], "state": "queued"}}
+                )
+                or task["state"] != "ready_for_release"
+                or task["required_checks"] != list(CHECKS[profile])
+                or encoded(task) != encoded(checks["complete_pipeline_ready_for_owner_release"][i])
+                or encoded(proof) != encoded(checks["independent_review_and_protected_result"][i])
+                or any(type(timing[k]) is not int for k in ("started_at", "updated_at"))
+                or not 0 <= timing["updated_at"] - timing["started_at"] <= 420
+                or review["verified"] is not True
+                or proof["changed_files"] != review["changed_files"]
+                or not proof["changed_files"]
+                or not set(proof["changed_files"]) <= MOBILE_PATHS[profile]
+                or not hashlib.sha256(proof["diff"].encode()).hexdigest()
+                == proof["diff_sha256"]
+                == review["diff_sha256"]
+                or proof["tests"]["passed"] is not True
+                or proof["security"]["passed"] is not True
+                or [c["name"] for c in stages] != list(CHECKS[profile][:-1])
+                or any(
+                    c["command"] != ["sealed-mobile-verifier", c["name"]]
+                    or type(c["returncode"]) is not int
+                    or c["returncode"] != 0
+                    or type(c["duration_ms"]) is not int
+                    or not 0 <= c["duration_ms"] <= 300_000
+                    for c in stages
+                )
+            ):
+                return False
+        return True
+    except (AttributeError, IndexError, KeyError, TypeError, ValueError):
+        return False

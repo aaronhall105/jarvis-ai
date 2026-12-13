@@ -8,7 +8,7 @@ import html
 import re
 
 from tools.supervised_development_staging import SCENARIOS, REQUIRED_ASSERTIONS, contract
-from tools.supervised_development_staging_io import EvidenceStream, encoded
+from tools.supervised_development_staging_io import EvidenceStream, encoded, valid_mobile_results
 
 CLASS = "isolated diagnostics only"
 COMPLETE = "DIAGNOSTIC_COMPLETE"
@@ -144,12 +144,12 @@ def verify_mode(value, diagnose):
     if not diagnose:
         if "diagnostics" in value or value.get("evidence_class") == CLASS:
             raise ValueError("diagnostic_manifest_cannot_qualify")
-        return
-    overlays(value)
+    else:
+        overlays(value)
     expected = contract()
     if (
-        value.get("evidence_class") != CLASS
-        or not value.get("driver_failure")
+        value.get("evidence_class") != (CLASS if diagnose else expected["evidence_class"])
+        or (diagnose and not value.get("driver_failure"))
         or any(
             encoded(value.get(k)) != encoded(expected[k])
             for k in (
@@ -168,7 +168,9 @@ def verify_mode(value, diagnose):
             )
         )
     ):
-        raise ValueError("diagnostic_authority_mismatch")
+        raise ValueError(
+            "diagnostic_authority_mismatch" if diagnose else "qualification_authority_mismatch"
+        )
 
 
 class DiagnosticStream(EvidenceStream):
@@ -267,51 +269,7 @@ class DiagnosticStream(EvidenceStream):
         if name == BROKER:
             return counts["invalid_approval_rejected"] == 5
         if name == MOBILE:
-            # Require each grant to reach its own protected handoff. A pair
-            # of calls alone cannot prove either verification result.
-            profiles = ["android-presentation-v1", "watch-presentation-v1"]
-            work = [e.get("work", {}) for e in self.events if e["event"] == "task_result"]
-            handoffs = [e for e in self.events if e["event"] == "mobile_verification"]
-            if not (
-                all(r.get("state") == "REVIEW_REQUIRED" for r in tasks)
-                and [w.get("profile") for w in work] == profiles
-                and all(w.get("state") == "ready_for_release" for w in work)
-                and {w.get("task_id") for w in work} == {r["id"] for r in tasks}
-                and [e.get("profile") for e in handoffs] == profiles
-                and all(
-                    counts[key] == 2
-                    for key in (
-                        "complete_pipeline_ready_for_owner_release",
-                        "independent_review_and_protected_result",
-                        "task_lease_and_result_bound",
-                        "one_offline_call",
-                        "durable_task_deadline_preserved",
-                        "guardian_stopped_after_task",
-                    )
-                )
-            ):
-                return False
-            from tools.supervised_development_profiles import CHECKS
-
-            reviews = [
-                e["evidence"]
-                for e in checks
-                if e["name"] == "independent_review_and_protected_result"
-            ]
-            for event, task, review in zip(handoffs, work, reviews, strict=True):
-                proof = event["evidence"]
-                stages = proof["tests"]["checks"]
-                if (
-                    event.get("task_id") != task["task_id"]
-                    or encoded(proof) != encoded(review)
-                    or proof["independent_review"]["verified"] is not True
-                    or proof["tests"]["passed"] is not True
-                    or proof["security"]["passed"] is not True
-                    or [c["name"] for c in stages] != list(CHECKS[event["profile"]][:-1])
-                    or any(type(c["returncode"]) is not int or c["returncode"] != 0 for c in stages)
-                ):
-                    return False
-            return True
+            return valid_mobile_results(self.events)
         return counts["task_lease_and_result_bound"] == 1
 
 

@@ -774,3 +774,47 @@ def test_mobile_only_handoff_and_fail_closed_reporting(isolated, monkeypatch):
         else:
             del handoff[field]
         assert decode(isolated, records)["status"] == "BLOCKED"
+
+
+@pytest.mark.parametrize(
+    "field",
+    (
+        "guest",
+        "host",
+        "limits",
+        "controller_properties",
+        "fixture_transport",
+        "scenarios",
+        "canonical_source",
+        "candidate_source",
+        "paid_provider_calls",
+        "qualification",
+        "production_authority",
+        "evidence_class",
+    ),
+)
+def test_formal_contract_blocks_drift(field):
+    value = diag.contract()
+    diag.verify_mode(value, False)
+    value[field] = None
+    with pytest.raises(ValueError, match="qualification_authority_mismatch"):
+        diag.verify_mode(value, False)
+
+
+def test_formal_launcher_is_pinned_to_one_operation(tmp_path):
+    bundle = tmp_path / "fixture"
+    sub = bundle / "media/source/tools"
+    sub.mkdir(parents=True)
+    template = Path(launcher.__file__)
+    shutil.copyfile(template, sub / template.name)
+    archive = bundle / "harness-source.tar"
+    archive.write_bytes(b"unit fixture")
+    pin = prepare.write_launcher(bundle, "b" * 64, diagnostic=False)
+    path = Path(pin["launcher"])
+    code = path.read_text()
+    assert wire.sha_file(path) == pin["launcher_sha256"]
+    assert "--install-and-qualify" in code and "--diagnose" not in code
+    assert "STAGING_REBOOT_QUALIFICATION=" in code and 'summary.get("status") == "PASS"' in code
+    assert "b" * 64 in code and wire.sha_file(archive) in code
+    with pytest.raises(FileExistsError):
+        prepare.write_launcher(bundle, "b" * 64, diagnostic=False)

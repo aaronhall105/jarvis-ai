@@ -793,3 +793,36 @@ bundle, disposable workspaces and the reviewed cgroup limits completed in
 30 protocol tests. These measurements include a local receipt review with
 a substitute ledger. Actual guest identity, systemd lifecycle, timing,
 persistence, independent handoff and cleanup still need VM evidence.
+
+## Formal qualification after the offline diagnostics
+
+The successful infrastructure, broker and Python probes at bb27daf1a2
+and the mobile probe at 3c3035f709 are historical diagnostics. The earlier
+blocked mobile attempt stays blocked. None of these results, guest keys,
+approvals, leases, calls or prepared disks count towards qualification.
+
+Prepare with the reviewed inputs and `--continue-predecessor` alone. The
+generated qualification launcher accepts only `--install-and-qualify`. It
+checks the owner and harness archive before import. Authenticate its exact
+bytes against the separately reviewed SHA256 before use. The host compares
+the complete execution contract with the pinned source and checks the
+existing installation and retained history. A formal run needs a fresh
+base with two boot IDs and 21 ordered overlays. Each has its own launch
+witness, VM identity and test operator key. A repeated ID is blocked before
+launch and a repeated key stops the campaign before another scenario.
+No automatic retry is permitted. Keep both the journal and retained disks
+after an interruption. Reauthentication and evidence review are required
+before any continuation.
+
+Guest provisioning and formal driver subprocess streams stay on the private
+guest disk, including timeout output. The formal reader rejects diagnostic
+markers, even on the prepared base. Both readers independently require
+two distinct mobile grants, calls and task IDs, the exact per-profile
+checks, successful test and security results, the reviewed diff digest,
+task-bound handoff and the persisted deadlines. A ready result still
+requires a separate release decision. No formal outcome confers production
+authority.
+
+The existing 2,400-second VM limit applies separately to each launch. The
+60-minute aggregate was specific to diagnostics. Worker budgets, kernel
+restrictions, sealed verification and per-task deadlines are unchanged.

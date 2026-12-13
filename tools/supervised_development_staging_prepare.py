@@ -126,12 +126,17 @@ def offline_guest_closure(image, digest, packages, evidence):
 
 
 def write_diagnostic_launcher(bundle, manifest):
+    return write_launcher(bundle, manifest, diagnostic=True)
+
+
+def write_launcher(bundle, manifest, *, diagnostic):
     """Keep the launcher outside the inventory to avoid a circular digest."""
     archive = bundle / "harness-source.tar"
     template = (
         bundle / "media/source/tools/supervised_development_staging_launcher.py"
     ).read_text()
-    target = bundle.parent / (bundle.name + "-diagnostic.py")
+    label = "diagnostic" if diagnostic else "qualification"
+    target = bundle.parent / (bundle.name + "-" + label + ".py")
     if not re.fullmatch(r"/[A-Za-z0-9_./-]+", str(bundle)) or bundle.resolve() != bundle:
         raise ValueError("unsafe_diagnostic_bundle_path")
     values = {
@@ -139,6 +144,10 @@ def write_diagnostic_launcher(bundle, manifest):
         "MANIFEST": manifest,
         "ARCHIVE": sha_file(archive),
         "SIZE": str(archive.stat().st_size),
+        "LABEL": label,
+        "OPERATION": "--diagnose" if diagnostic else "--install-and-qualify",
+        "SUCCESS": "DIAGNOSTIC_COMPLETE" if diagnostic else "PASS",
+        "RESULT": "STAGING_DIAGNOSTICS" if diagnostic else "STAGING_REBOOT_QUALIFICATION",
     }
     for name, replacement in values.items():
         key = "@" + name + "@"
@@ -147,7 +156,7 @@ def write_diagnostic_launcher(bundle, manifest):
         template = template.replace(key, replacement)
     if not 0 < len(template.encode()) <= 65536:
         raise ValueError("launcher_size")
-    compile(template, "diagnostic-launcher", "exec")
+    compile(template, label + "-launcher", "exec")
     with target.open("x") as f:
         f.write(template)
         f.flush()
@@ -585,8 +594,10 @@ def prepare(
     save_new(destination / "installation.json", value)
     return {
         **(
-            write_diagnostic_launcher(destination, sha_file(destination / "installation.json"))
-            if diagnostic
+            write_launcher(
+                destination, sha_file(destination / "installation.json"), diagnostic=diagnostic
+            )
+            if continue_predecessor
             else {}
         ),
         "directory": str(destination),
