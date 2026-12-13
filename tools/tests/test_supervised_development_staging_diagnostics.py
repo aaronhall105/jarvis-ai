@@ -746,10 +746,26 @@ def test_mobile_only_handoff_and_fail_closed_reporting(isolated, monkeypatch):
     assert "Mobile only" in diag.render(
         [result], inventory=inventory, overall_status=diag.COMPLETE, overall_error=""
     )
-    for field in ("state", "checks", "security", "independent_review", "binding"):
+    for field in (
+        "state",
+        "checks",
+        "security",
+        "independent_review",
+        "binding",
+        "swapped_task",
+        "swapped_proof",
+        "missing_task",
+    ):
         records = copy.deepcopy(result["events"])
-        handoff = next(e["evidence"] for e in records if e["event"] == "mobile_verification")
-        if field == "state":
+        first, second = [e for e in records if e["event"] == "mobile_verification"]
+        handoff = first["evidence"]
+        if field == "swapped_task":
+            first["task_id"], second["task_id"] = second["task_id"], first["task_id"]
+        elif field == "missing_task":
+            del first["task_id"]
+        elif field == "swapped_proof":
+            first["evidence"], second["evidence"] = second["evidence"], first["evidence"]
+        elif field == "state":
             records[-1]["task_records"][0]["state"] = "RECONCILIATION_REQUIRED"
         elif field == "checks":
             handoff["tests"]["checks"].pop()

@@ -1161,7 +1161,12 @@ class Driver:
             _, _, row = self.good(profile=profile)
             self.check(time.monotonic() - start <= 420, profile + "_combined_deadline")
             controller_idle()
-            self.event("mobile_verification", profile=profile, evidence=json.loads(row["evidence"]))
+            self.event(
+                "mobile_verification",
+                profile=profile,
+                task_id=row["id"],
+                evidence=json.loads(row["evidence"]),
+            )
 
     def finish_evidence(self):
         offer, signed, row = self.good()

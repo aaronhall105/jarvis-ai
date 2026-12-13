@@ -293,15 +293,22 @@ class DiagnosticStream(EvidenceStream):
                 return False
             from tools.supervised_development_profiles import CHECKS
 
-            for event in handoffs:
+            reviews = [
+                e["evidence"]
+                for e in checks
+                if e["name"] == "independent_review_and_protected_result"
+            ]
+            for event, task, review in zip(handoffs, work, reviews, strict=True):
                 proof = event["evidence"]
-                checks = proof["tests"]["checks"]
+                stages = proof["tests"]["checks"]
                 if (
-                    proof["independent_review"]["verified"] is not True
+                    event.get("task_id") != task["task_id"]
+                    or encoded(proof) != encoded(review)
+                    or proof["independent_review"]["verified"] is not True
                     or proof["tests"]["passed"] is not True
                     or proof["security"]["passed"] is not True
-                    or [c["name"] for c in checks] != list(CHECKS[event["profile"]][:-1])
-                    or any(type(c["returncode"]) is not int or c["returncode"] != 0 for c in checks)
+                    or [c["name"] for c in stages] != list(CHECKS[event["profile"]][:-1])
+                    or any(type(c["returncode"]) is not int or c["returncode"] != 0 for c in stages)
                 ):
                     return False
             return True
