@@ -101,7 +101,7 @@ The VM has no NIC, host network, port forwarding, 9p/virtiofs, shared directory,
 clipboard, guest agent, SSH-agent forwarding, USB passthrough or Docker socket.
 Production homes, credentials, Guardian/broker state and sockets are inaccessible
 to its host process. No production database, journal, signing key, approval or
-spending record enters the VM. Only a single-commit snapshot of reviewed public source and explicitly
+spending record enters the VM. Only the pinned canonical source, its one pinned public product baseline and explicitly
 inventoried sealed dependencies are imported on a read-only ISO.
 
 The initial approved installation added 19 packages with no upgrades/removals.
@@ -744,3 +744,52 @@ the failed work, signed grant, profile, task and call count. Missing or
 inconsistent evidence keeps the original failure blocking. Raw receipts,
 signatures and candidate output remain private. No diagnostic record replaces
 the required task, cleanup, STOP, accounting or formal qualification evidence.
+
+## Mobile baseline and scoped diagnostics
+
+The mobile probe at `bb27daf1a206f7832ad02ed91062b86f12600866` stopped on
+its first task after one simulated call. The journal recorded an unclassified
+worker failure. The private exception was absent from the exported events.
+The packaged one-commit checkout cannot resolve any of the six protected
+source comparisons required by the product verifier. This also fails on an
+unchanged tree. The sealed worker reproduced `mobile_product_baseline_failed`
+before launching Gradle. A lifecycle exception preserves the task for
+reconciliation. The second grant never started. Never replay that task or
+treat the accounting failure as permission to proceed.
+
+The media now carries exactly two shallow public commits. The canonical
+checkout remains `bfba07aaf56cc1fb9674269c53a0e3298e04db96`. A local
+lightweight ref keeps the required baseline
+`f708d9564fbe14f797cbbae3c205d270f4cd5fc4` reachable during both Git
+transfers. No intermediate history or remote is retained. Packaging checks
+Git integrity, rejects extra refs, rehearses both transfers and runs the
+unchanged, byte-checked product verifier. Guest readiness checks both Git
+trees, the pinned manifest and all six file comparisons before task approval.
+The JVM continues to have no access to Git metadata. The verifier, worker,
+controller, grant policy and production deployment payload remain unchanged.
+
+The optional preparation flag `--mobile-only` requires both `--diagnostic`
+and `--continue-predecessor`. It creates a separate, single-use diagnostic
+scope. Its only permitted launches are a fresh base (900 seconds, at most one
+guest reboot) and one fresh mobile overlay (1,200 seconds). The existing
+3,600-second outer deadline includes protected preflight and transitions.
+All execution and spending ceilings are unchanged. No earlier guest, grant,
+journal, lease or success is imported. Infrastructure, broker and Python
+results remain historical evidence only. The full diagnostic inventory and
+formal 21-scenario campaign remain separate.
+
+A scoped run repeats the mandatory guest readiness checks, STOP, peer and
+isolation checks, snapshots and cleanup. It requires two distinct guest-only
+grants and two fixture calls in order, Android then Wear OS. Each candidate
+must pass the product baseline, three test suites, both lint tasks, both
+unsigned builds, independent receipt review and protected result handoff.
+Both terminal records must reach REVIEW_REQUIRED. Missing checks, incomplete
+accounting, early exits and uncertain results block completion. There is no
+automatic retry and no formal qualification credit.
+
+Two non-privileged development fixtures with real Gradle, the sealed offline
+bundle, disposable workspaces and the reviewed cgroup limits completed in
+167.08 and 176.72 seconds. Each executed 395 phone tests, one Watch test and
+30 protocol tests. These measurements include a local receipt review with
+a substitute ledger. Actual guest identity, systemd lifecycle, timing,
+persistence, independent handoff and cleanup still need VM evidence.

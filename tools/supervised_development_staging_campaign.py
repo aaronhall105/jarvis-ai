@@ -319,6 +319,8 @@ class RetentionFailed(RuntimeError):
 
 
 def run_stage(host, value, journal, transaction, scenario, base, base_sha):
+    if "diagnostics" in value:
+        require(scenario in (diag.BASE, *diag.overlays(value)), "diagnostic_phase_outside_scope")
     stage = "base" if scenario == "image_preparation" else scenario
     evidence = transaction / stage
     inputs = {"scenario": scenario, "base_sha256": base_sha, "source": value["harness_source"]}
@@ -640,6 +642,7 @@ def install(host, directory, digest, *, diagnostic_end=None):
     value = host.validate_bundle(directory, digest)
     diagnostic = diagnostic_end is not None
     diag.verify_mode(value, diagnostic)
+    inventory_names = diag.overlays(value) if diagnostic else SCENARIOS
     if diagnostic:
         deadlines.consume(host, value, digest, diagnostic_end)
         value = {**value, "diagnostic_end": diagnostic_end}
@@ -809,7 +812,6 @@ def install(host, directory, digest, *, diagnostic_end=None):
             freeze,
             verify_base,
         )
-        inventory_names = diag.OVERLAYS if diagnostic else SCENARIOS
         for scenario in inventory_names:
             if not qualify_stage(
                 host, value, journal, transaction, scenario, base, frozen["sha256"], attempt, result
@@ -824,12 +826,15 @@ def install(host, directory, digest, *, diagnostic_end=None):
                 deadlines.remaining(diagnostic_end)
                 launches = [e for e in journal.verify()[0] if e["event"] == "LAUNCH_INTENT"]
                 require(
-                    [e["stage"] for e in launches] == ["base", *diag.OVERLAYS]
-                    and len({e["result"]["run_id"] for e in launches}) == 5,
+                    [e["stage"] for e in launches] == ["base", *inventory_names]
+                    and len({e["result"]["run_id"] for e in launches}) == 1 + len(inventory_names),
                     "diagnostic_launch_inventory",
                 )
                 keys = [r["events"][0]["evidence"]["key_id"] for r in results]
-                require(len(set(keys)) == 4, "diagnostic_identity_reuse")
+                require(
+                    all(keys) and len(set(keys)) == len(inventory_names),
+                    "diagnostic_identity_reuse",
+                )
             result["status"] = diag.COMPLETE if diagnostic else "PASS"
     except BaseException:
         result["error"] = result.get("error", "") + traceback.format_exc()[-16000:]
@@ -859,11 +864,12 @@ def install(host, directory, digest, *, diagnostic_end=None):
                 evidence_class=diag.CLASS,
                 diagnostic_id=value["diagnostics"]["id"],
             )
+        options = {"inventory": inventory_names} if diagnostic else {}
         render = diag.render if diagnostic else formal.render
         summary = diag.summary if diagnostic else formal.summary
 
         result.update(
-            coverage=summary(results),
+            coverage=summary(results, **options),
             transaction=str(transaction),
             actual_provider_spend_usd=0,
             production_authority=False,
@@ -874,6 +880,7 @@ def install(host, directory, digest, *, diagnostic_end=None):
                 render(
                     results,
                     overall_status=result["status"],
+                    **options,
                     overall_error=result.get("error", result.get("host_observation_error", "")),
                 )
             )

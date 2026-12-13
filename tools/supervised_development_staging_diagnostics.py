@@ -88,7 +88,7 @@ GRANTS = {INFRA: 0, BROKER: 4, PYTHON: 2, MOBILE: 2}
 CALLS = {INFRA: 0, BROKER: 1, PYTHON: 2, MOBILE: 2}
 
 
-def scope(source, media):
+def scope(source, media, *, mobile_only=False):
     if not re.fullmatch("[0-9a-f]{40}", source) or not re.fullmatch("[0-9a-f]{64}", media):
         raise ValueError("invalid_diagnostic_inputs")
     spec = {
@@ -116,16 +116,27 @@ def scope(source, media):
         "automatic_retries": 0,
         "single_use": True,
     }
+    if mobile_only:
+        # A different, non-crediting scope, never a resume of the full one.
+        spec["subset"] = "mobile-only-v1"
+        spec["simulated_driver_contracts"] = []
+        spec["phases"] = [phase for phase in spec["phases"] if phase["name"] in (BASE, MOBILE)]
     return {**spec, "id": hashlib.sha256(encoded(spec)).hexdigest()}
 
 
+def overlays(value):
+    record = value.get("diagnostics")
+    if not isinstance(record, dict):
+        raise ValueError("diagnostic_authority_mismatch")
+    narrow = record.get("subset") == "mobile-only-v1"
+    expected = scope(value["harness_source"], value["media_sha256"], mobile_only=narrow)
+    if encoded(record) != encoded(expected):
+        raise ValueError("diagnostic_authority_mismatch")
+    return (MOBILE,) if narrow else OVERLAYS
+
+
 def verify_seed(value):
-    expected = scope(value["harness_source"], value["media_sha256"])
-    if (
-        encoded(value["diagnostics"]) != encoded(expected)
-        or value["scenario"] not in OVERLAYS
-        or value["production_authority"] is not False
-    ):
+    if value["scenario"] not in overlays(value) or value["production_authority"] is not False:
         raise ValueError("invalid_diagnostic_seed")
 
 
@@ -134,12 +145,11 @@ def verify_mode(value, diagnose):
         if "diagnostics" in value or value.get("evidence_class") == CLASS:
             raise ValueError("diagnostic_manifest_cannot_qualify")
         return
+    overlays(value)
     expected = contract()
     if (
         value.get("evidence_class") != CLASS
         or not value.get("driver_failure")
-        or encoded(value.get("diagnostics"))
-        != encoded(scope(value["harness_source"], value["media_sha256"]))
         or any(
             encoded(value.get(k)) != encoded(expected[k])
             for k in (
@@ -171,8 +181,13 @@ class DiagnosticStream(EvidenceStream):
         row.update(
             qualification="NOT_RUN", production_authority=False, diagnostic_id=self.diagnostic_id
         )
-        if row["status"] == COMPLETE and not self.complete():
-            row.update(status="BLOCKED", error="incomplete_diagnostic_observations")
+        if row["status"] == COMPLETE:
+            try:
+                complete = self.complete()
+            except (AttributeError, KeyError, TypeError, ValueError):
+                complete = False
+            if not complete:
+                row.update(status="BLOCKED", error="incomplete_diagnostic_observations")
         return row
 
     def complete(self):
@@ -252,23 +267,62 @@ class DiagnosticStream(EvidenceStream):
         if name == BROKER:
             return counts["invalid_approval_rejected"] == 5
         if name == MOBILE:
-            return counts["task_lease_and_result_bound"] == 2 and [
-                e["profile"] for e in self.events if e["event"] == "mobile_verification"
-            ] == ["android-presentation-v1", "watch-presentation-v1"]
+            # Require each grant to reach its own protected handoff. A pair
+            # of calls alone cannot prove either verification result.
+            profiles = ["android-presentation-v1", "watch-presentation-v1"]
+            work = [e.get("work", {}) for e in self.events if e["event"] == "task_result"]
+            handoffs = [e for e in self.events if e["event"] == "mobile_verification"]
+            if not (
+                all(r.get("state") == "REVIEW_REQUIRED" for r in tasks)
+                and [w.get("profile") for w in work] == profiles
+                and all(w.get("state") == "ready_for_release" for w in work)
+                and {w.get("task_id") for w in work} == {r["id"] for r in tasks}
+                and [e.get("profile") for e in handoffs] == profiles
+                and all(
+                    counts[key] == 2
+                    for key in (
+                        "complete_pipeline_ready_for_owner_release",
+                        "independent_review_and_protected_result",
+                        "task_lease_and_result_bound",
+                        "one_offline_call",
+                        "durable_task_deadline_preserved",
+                        "guardian_stopped_after_task",
+                    )
+                )
+            ):
+                return False
+            from tools.supervised_development_profiles import CHECKS
+
+            for event in handoffs:
+                proof = event["evidence"]
+                checks = proof["tests"]["checks"]
+                if (
+                    proof["independent_review"]["verified"] is not True
+                    or proof["tests"]["passed"] is not True
+                    or proof["security"]["passed"] is not True
+                    or [c["name"] for c in checks] != list(CHECKS[event["profile"]][:-1])
+                    or any(type(c["returncode"]) is not int or c["returncode"] != 0 for c in checks)
+                ):
+                    return False
+            return True
         return counts["task_lease_and_result_bound"] == 1
 
 
 def stream(value, **binding):
     if "diagnostics" in value and binding["scenario"] != BASE:
+        if binding["scenario"] not in overlays(value):
+            raise ValueError("diagnostic_phase_outside_scope")
         return DiagnosticStream(diagnostic_id=value["diagnostics"]["id"], **binding)
     return EvidenceStream(**binding)
 
 
-def summary(results):
-    rows: list[dict] = []
-    if len(results) > len(OVERLAYS):
+def summary(results, *, inventory=OVERLAYS):
+    if inventory not in (OVERLAYS, (MOBILE,)):
         raise ValueError("diagnostic_inventory")
-    for i, name in enumerate(OVERLAYS):
+    rows: list[dict] = []
+    if len(results) > len(inventory):
+        raise ValueError("diagnostic_inventory")
+    for i, name in enumerate(inventory):
         status = "NOT_RUN"
         reason = ""
         if i < len(results):
@@ -287,10 +341,13 @@ def summary(results):
     }
 
 
-def render(results, *, overall_status, overall_error):
-    view = summary(results)
+def render(results, *, overall_status, overall_error, inventory=OVERLAYS):
+    view = summary(results, inventory=inventory)
     lines = [
         CLASS,
+        "Mobile only. No previous result credited."
+        if inventory == (MOBILE,)
+        else "Full diagnostic scope.",
         overall_status,
         "Formal qualification NOT_RUN. No execution or release authority.",
         overall_error,

@@ -659,3 +659,102 @@ def test_failure_export_rejects_unbound_or_invalid_evidence(monkeypatch, change)
     monkeypatch.setattr(driver, "rows", lambda *args: [row])
     with pytest.raises(RuntimeError, match="failure_"):
         driver.verification_failure(signed, work)
+
+
+def mobile_scope():
+    return diag.scope("f" * 40, "1" * 64, mobile_only=True)
+
+
+def test_mobile_scope_never_resumes_or_broadens(monkeypatch, tmp_path):
+    app = manifest()
+    full = app["diagnostics"]
+    scope = mobile_scope()
+    app["diagnostics"] = scope
+    assert scope["id"] != full["id"]
+    assert scope["phases"] == [full["phases"][0], full["phases"][-1]]
+    assert scope["simulated_driver_contracts"] == []
+    diag.verify_mode(app, True)
+    assert diag.overlays(app) == (diag.MOBILE,)
+    with pytest.raises(ValueError):
+        diag.verify_mode(app, False)
+    for name in (diag.INFRA, diag.BROKER, diag.PYTHON):
+        with pytest.raises(ValueError):
+            diag.verify_seed(dict(app, scenario=name))
+        with pytest.raises(ValueError):
+            diag.stream(app, scenario=name)
+        with pytest.raises(RuntimeError, match="outside_scope"):
+            campaign.run_stage(host, app, None, tmp_path, name, None, None)
+        with pytest.raises(ValueError):
+            diag.summary(
+                [{"scenario": name, "status": diag.COMPLETE}], inventory=diag.overlays(app)
+            )
+    h = NS(ROOT=tmp_path / "root", ROOT_PARENT=tmp_path, EVIDENCE=tmp_path)
+    monkeypatch.setattr(deadline, "trusted", lambda p: None)
+    monkeypatch.setattr(deadline.shutil, "disk_usage", lambda p: NS(free=400 * 1024**3))
+    end = deadline.clock() + 60
+    deadline.consume(h, app, "a" * 64, end)
+    with pytest.raises(FileExistsError):
+        deadline.consume(h, app, "a" * 64, end)
+    with pytest.raises(ValueError):
+        prepare.prepare(tmp_path, tmp_path / "invalid", mobile_only=True)
+
+
+@pytest.mark.parametrize(
+    "mutation",
+    ["phase", "contract", "call", "grant", "scope", "authority", "assertion", "deadline"],
+)
+def test_changed_mobile_diagnostic_rejected(mutation):
+    record = mobile_scope()
+    app = dict(manifest(), diagnostics=record, scenario=diag.MOBILE)
+    phase = record["phases"][-1]
+    if mutation == "phase":
+        record["phases"].append(manifest()["diagnostics"]["phases"][1])
+    elif mutation == "contract":
+        record["simulated_driver_contracts"] = [diag.SCENARIOS[0]]
+    elif mutation == "call":
+        phase["fixture_calls"] = 1
+    elif mutation == "grant":
+        phase["grants"] = 1
+    elif mutation == "scope":
+        del record["subset"]
+    elif mutation == "authority":
+        record["formal_credit"] = True
+    elif mutation == "assertion":
+        phase["requires"].pop()
+    else:
+        phase["seconds"] += 1
+    with pytest.raises(ValueError):
+        diag.verify_mode(app, True)
+    with pytest.raises(ValueError):
+        diag.verify_seed(app)
+
+
+def test_mobile_only_handoff_and_fail_closed_reporting(isolated, monkeypatch):
+    original = manifest()
+    original["diagnostics"] = mobile_scope()
+    monkeypatch.setattr(sys.modules[__name__], "manifest", lambda: original)
+    d = create_driver(isolated, diag.MOBILE)
+    assert d.execute() == 0
+    result = decode(isolated)
+    assert result["status"] == diag.COMPLETE
+    assert result["qualification"] == "NOT_RUN" and result["production_authority"] is False
+    assert d.grants == 2 and len(result["events"][-1]["simulated_calls"]) == 2
+    inventory = diag.overlays(isolated.manifest)
+    result["scenario"] = isolated.manifest["scenario"]  # Host envelope around the serial result.
+    rows = diag.summary([result], inventory=inventory)
+    assert rows["formal_credits"] == 0 and len(rows["phases"]) == 1
+    assert "Mobile only" in diag.render(
+        [result], inventory=inventory, overall_status=diag.COMPLETE, overall_error=""
+    )
+    for field in ("state", "checks", "security", "independent_review", "binding"):
+        records = copy.deepcopy(result["events"])
+        handoff = next(e["evidence"] for e in records if e["event"] == "mobile_verification")
+        if field == "state":
+            records[-1]["task_records"][0]["state"] = "RECONCILIATION_REQUIRED"
+        elif field == "checks":
+            handoff["tests"]["checks"].pop()
+        elif field == "binding":
+            next(e["work"] for e in records if e["event"] == "task_result")["task_id"] = "unrelated"
+        else:
+            del handoff[field]
+        assert decode(isolated, records)["status"] == "BLOCKED"

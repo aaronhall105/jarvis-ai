@@ -31,6 +31,7 @@ STAGING_MODULES = (
     "staging_scenarios",
     "staging_oracle",
     "staging_readiness",
+    "staging_lineage",
     "staging_diagnostics",
     "staging_probe",
 )

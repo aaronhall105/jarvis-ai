@@ -161,6 +161,8 @@ def code_and_environment():
         "system_python_target",
     )
     require(env.verify_worker_environment() == PYTHON, "worker_interpreter")
+    from tools.supervised_development_staging_lineage import verify_lineage
+
     snapshot = _sealed_worker_source(CANONICAL_SOURCE)
     for tree in (snapshot, CANONICAL):
         require(
@@ -168,8 +170,15 @@ def code_and_environment():
             and not _trusted_source_git(tree, "status", "--porcelain", "--untracked-files=all"),
             "source_drift:" + str(tree),
         )
+        verify_lineage(tree)
     mobile = SealedMobileVerifier().preflight(CANONICAL_SOURCE, 300)
-    return {"lock": str(lock), "sha256": sha_file(lock), "mobile": mobile, "payload": len(pins)}
+    return {
+        "lock": str(lock),
+        "sha256": sha_file(lock),
+        "mobile": mobile,
+        "payload": len(pins),
+        "product_lineage_verified": True,
+    }
 
 
 def security(parity):

@@ -28,6 +28,7 @@ from tools.supervised_development_staging_io import (
 ROOT = Path(__file__).resolve().parents[1]
 PYTHON_ROOT = Path("/opt/jarvis-supervised-worker-473c353b00a7f96b3786")
 MOBILE_ROOT = Path("/opt/jarvis-supervised-mobile-v1")
+PRODUCTION_REPOSITORY = "file:///home/aaron/jarvis-unified-production-worktree"
 IMAGE = "ubuntu-26.04-server-cloudimg-amd64.img"
 
 
@@ -154,7 +155,137 @@ def write_diagnostic_launcher(bundle, manifest):
     return {"launcher": str(target), "launcher_sha256": sha_file(target)}
 
 
-def prepare(inputs: Path, destination: Path, *, continue_predecessor=False, diagnostic=False):
+def prepare_snapshot(snapshot: Path) -> None:
+    from tools.supervised_development_staging_lineage import BASELINE_TAG, REFERENCE, verify_lineage
+
+    repository = PRODUCTION_REPOSITORY
+    git_env = {
+        "PATH": "/usr/bin:/bin",
+        "LANG": "C.UTF-8",
+        "HOME": "/nonexistent",
+        "GIT_CONFIG_NOSYSTEM": "1",
+        "GIT_CONFIG_GLOBAL": "/dev/null",
+        "GIT_TERMINAL_PROMPT": "0",
+        "GIT_NO_REPLACE_OBJECTS": "1",
+        "GIT_ALLOW_PROTOCOL": "file",
+    }
+    subprocess.run(
+        [
+            "git",
+            "clone",
+            "--depth=1",
+            "--single-branch",
+            "--no-tags",
+            "--branch=jarvis/unified-production",
+            repository,
+            str(snapshot),
+        ],
+        check=True,
+        capture_output=True,
+        env=git_env,
+    )
+    subprocess.run(
+        ["git", "-C", str(snapshot), "remote", "remove", "origin"],
+        check=True,
+        capture_output=True,
+        env=git_env,
+    )
+
+    # Keep the exact public reference reachable across both --no-local clones.
+    # This local lightweight ref has no signature, remote or release semantics.
+    subprocess.run(
+        [
+            "git",
+            "-C",
+            str(snapshot),
+            "fetch",
+            "--depth=1",
+            "--no-tags",
+            "--no-write-fetch-head",
+            repository,
+            f"{REFERENCE}:{BASELINE_TAG}",
+        ],
+        env=git_env,
+        check=True,
+        capture_output=True,
+        timeout=60,
+    )
+
+    def snapshot_git(*args):
+        return subprocess.check_output(
+            ["git", "-C", str(snapshot), *args], text=True, env=git_env
+        ).strip()
+
+    if (
+        snapshot_git("rev-parse", "HEAD") != CANONICAL_SOURCE
+        or snapshot_git("rev-list", "--count", "--all") != "2"
+        or snapshot_git("remote")
+        or snapshot_git("status", "--porcelain")
+    ):
+        raise RuntimeError("canonical_snapshot_source_changed")
+    if snapshot_git("fsck", "--full", "--no-reflogs", "--unreachable"):
+        raise RuntimeError("staging_unexpected_git_objects")
+    if any(p.is_symlink() for p in snapshot.rglob("*")):
+        raise RuntimeError("canonical_snapshot_symlink")
+    verify_lineage(snapshot)
+    # Exercise both transport hops. Missing objects must block packaging
+    # before authentication, even if the first repository can resolve them.
+    with tempfile.TemporaryDirectory(prefix="jarvis-lineage-") as tmp:
+        sealed, candidate = Path(tmp) / "snapshot", Path(tmp) / "candidate"
+        for original, target in ((snapshot, sealed), (sealed, candidate)):
+            subprocess.run(
+                [
+                    "git",
+                    "clone",
+                    "--no-local",
+                    "--no-hardlinks",
+                    "--no-checkout",
+                    str(original),
+                    str(target),
+                ],
+                env=git_env,
+                check=True,
+                capture_output=True,
+                timeout=60,
+            )
+            subprocess.run(
+                ["git", "-C", str(target), "remote", "remove", "origin"],
+                env=git_env,
+                check=True,
+                capture_output=True,
+                timeout=10,
+            )
+            subprocess.run(
+                ["git", "-C", str(target), "checkout", "--detach", CANONICAL_SOURCE],
+                env=git_env,
+                check=True,
+                capture_output=True,
+                timeout=10,
+            )
+            verify_lineage(target)
+        verifier = "tools/verify_product_baseline.py"
+        if (candidate / verifier).read_bytes() != (ROOT / verifier).read_bytes():
+            raise RuntimeError("staging_verifier_drift")
+        subprocess.run(
+            ["/usr/bin/python3", "-I", "-B", verifier, "--skip-ref"],
+            cwd=candidate,
+            env=git_env,
+            check=True,
+            timeout=30,
+            capture_output=True,
+        )
+
+
+def prepare(
+    inputs: Path,
+    destination: Path,
+    *,
+    continue_predecessor=False,
+    diagnostic=False,
+    mobile_only=False,
+):
+    if mobile_only and not (diagnostic and continue_predecessor):
+        raise ValueError("mobile_only_requires_diagnostic_continuation")
     if destination.exists():
         raise RuntimeError("preparation_destination_exists")
     status = subprocess.check_output(["git", "status", "--porcelain"], cwd=ROOT, text=True)
@@ -198,60 +329,8 @@ def prepare(inputs: Path, destination: Path, *, continue_predecessor=False, diag
         t.extractall(source, filter="data")
     if any(p.is_symlink() for p in source.rglob("*")):
         raise RuntimeError("source_archive_symlink")
-    # A single-commit snapshot avoids exporting unrelated repository history.
-    # Preserve its genuine commit/tree hashes and Git shallow boundary; a shallow
-    # Git bundle cannot represent that boundary and must not be used here.
     snapshot = media / "canonical-source"
-    git_env = {
-        "PATH": "/usr/bin:/bin",
-        "LANG": "C.UTF-8",
-        "HOME": "/nonexistent",
-        "GIT_CONFIG_NOSYSTEM": "1",
-        "GIT_CONFIG_GLOBAL": "/dev/null",
-        "GIT_TERMINAL_PROMPT": "0",
-    }
-    subprocess.run(
-        [
-            "git",
-            "clone",
-            "--depth=1",
-            "--single-branch",
-            "--no-tags",
-            "--branch=jarvis/unified-production",
-            "file:///home/aaron/jarvis-unified-production-worktree",
-            str(snapshot),
-        ],
-        check=True,
-        capture_output=True,
-        env=git_env,
-    )
-    subprocess.run(
-        ["git", "-C", str(snapshot), "remote", "remove", "origin"],
-        check=True,
-        capture_output=True,
-        env=git_env,
-    )
-
-    def snapshot_git(*args):
-        return subprocess.check_output(
-            ["git", "-C", str(snapshot), *args], text=True, env=git_env
-        ).strip()
-
-    if (
-        snapshot_git("rev-parse", "HEAD") != CANONICAL_SOURCE
-        or snapshot_git("rev-list", "--count", "--all") != "1"
-        or snapshot_git("remote")
-        or snapshot_git("status", "--porcelain")
-    ):
-        raise RuntimeError("canonical_snapshot_source_changed")
-    subprocess.run(
-        ["git", "-C", str(snapshot), "fsck", "--full", "--no-reflogs"],
-        check=True,
-        capture_output=True,
-        env=git_env,
-    )
-    if any(p.is_symlink() for p in snapshot.rglob("*")):
-        raise RuntimeError("canonical_snapshot_symlink")
+    prepare_snapshot(snapshot)
     from tools.supervised_development_staging_assets import cloud_image, packages
 
     proof = {
@@ -499,7 +578,10 @@ def prepare(inputs: Path, destination: Path, *, continue_predecessor=False, diag
             raise RuntimeError("diagnostics_require_preserved_history")
         from tools.supervised_development_staging_diagnostics import scope, CLASS
 
-        value.update(diagnostics=scope(harness, value["media_sha256"]), evidence_class=CLASS)
+        value.update(
+            diagnostics=scope(harness, value["media_sha256"], mobile_only=mobile_only),
+            evidence_class=CLASS,
+        )
     save_new(destination / "installation.json", value)
     return {
         **(
@@ -520,6 +602,7 @@ def main():
     p.add_argument("--destination", type=Path, required=True)
     p.add_argument("--continue-predecessor", action="store_true")
     p.add_argument("--diagnostic", action="store_true")
+    p.add_argument("--mobile-only", action="store_true")
     args = p.parse_args()
     print(
         json.dumps(
@@ -528,6 +611,7 @@ def main():
                 args.destination,
                 continue_predecessor=args.continue_predecessor,
                 diagnostic=args.diagnostic,
+                mobile_only=args.mobile_only,
             ),
             indent=2,
         )
