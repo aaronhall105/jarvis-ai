@@ -1800,7 +1800,11 @@ def _bind_pr145_fixture_to_production_identity(paths, guardian, expected=install
     layout = (
         installer.historical_reconciliation_payload_paths()
         if expected
-        in (installer.HISTORICAL_RECONCILIATION_BUNDLE, installer.CORRECTED_RECONCILIATION_BUNDLE)
+        in (
+            installer.HISTORICAL_RECONCILIATION_BUNDLE,
+            installer.CORRECTED_RECONCILIATION_BUNDLE,
+            installer.QUALIFICATION_PREDECESSOR_BUNDLE,
+        )
         else installer.alpha52_payload_paths()
         if expected == installer.ALPHA52_BUNDLE
         else installer.timed_review_payload_paths()
@@ -1818,7 +1822,11 @@ def _bind_pr145_fixture_to_production_identity(paths, guardian, expected=install
     assert len(installed) == (
         49
         if expected
-        in (installer.HISTORICAL_RECONCILIATION_BUNDLE, installer.CORRECTED_RECONCILIATION_BUNDLE)
+        in (
+            installer.HISTORICAL_RECONCILIATION_BUNDLE,
+            installer.CORRECTED_RECONCILIATION_BUNDLE,
+            installer.QUALIFICATION_PREDECESSOR_BUNDLE,
+        )
         else 48
         if expected == installer.ALPHA52_BUNDLE
         else 40
@@ -1893,6 +1901,7 @@ def test_manual_review_predecessor_exact_pin():
         ("ff352ca4410fe43edcb66568d00f92af1dfe9d6d", installer.ALPHA52_BUNDLE),
         ("9e7c1701bcce5ea9157f3f47e2f07b12c3d4e84c", installer.HISTORICAL_RECONCILIATION_BUNDLE),
         ("559fdf8483b549bc343623fc0935f885c34d9fa2", installer.CORRECTED_RECONCILIATION_BUNDLE),
+        ("bfba07aaf56cc1fb9674269c53a0e3298e04db96", installer.QUALIFICATION_PREDECESSOR_BUNDLE),
     ],
 )
 def test_manual_review_bundle_upgrade_preserves_pending_task_bytes(
@@ -1902,7 +1911,11 @@ def test_manual_review_bundle_upgrade_preserves_pending_task_bytes(
     old = (
         _historical_reconciliation_frozen_payload(commit)
         if expected
-        in (installer.HISTORICAL_RECONCILIATION_BUNDLE, installer.CORRECTED_RECONCILIATION_BUNDLE)
+        in (
+            installer.HISTORICAL_RECONCILIATION_BUNDLE,
+            installer.CORRECTED_RECONCILIATION_BUNDLE,
+            installer.QUALIFICATION_PREDECESSOR_BUNDLE,
+        )
         else _alpha52_frozen_payload()
         if expected == installer.ALPHA52_BUNDLE
         else _pr145_frozen_payload(commit=commit)
@@ -1911,6 +1924,9 @@ def test_manual_review_bundle_upgrade_preserves_pending_task_bytes(
     # independently reconstructs and verifies the production fingerprint.
     installer.install(old, policy)
     _bind_pr145_fixture_to_production_identity(paths, guardian, expected=expected)
+    resource_override = None
+    if expected == installer.QUALIFICATION_PREDECESSOR_BUNDLE:
+        resource_override = _add_activated_resource_receipt(paths, guardian)
     monkeypatch.setattr(installer, "UPGRADE_BUNDLE", installer.fingerprint(files))
     database = paths["BASE"] / "work/supervised-development.sqlite3"
     database.parent.mkdir(parents=True, exist_ok=True)
@@ -1951,6 +1967,13 @@ def test_manual_review_bundle_upgrade_preserves_pending_task_bytes(
     monkeypatch.setattr(subprocess, "run", integration_stopped)
     commands.reset_mock()
     installer.upgrade(files, policy)
+    if resource_override is not None:
+        assert (
+            hashlib.sha256(resource_override.read_bytes()).hexdigest()
+            == installer.ACTIVATED_MOBILE_RESOURCE_SHA
+        )
+        marker = json.loads((paths["BASE"] / "installed.json").read_bytes())
+        assert marker["files"][str(resource_override)] == installer.ACTIVATED_MOBILE_RESOURCE_SHA
     assert database.read_bytes() == before
     assert all(path.read_bytes() == raw for path, raw in retained.items())
     assert guardian.state() == old_state
@@ -2027,6 +2050,9 @@ def test_reconciliation_predecessor_pin_and_inventory_remain_frozen():
     assert changed == {
         installer.LIB / "tools/supervised_development_reconciliation.py",
         installer.LIB / "tools/supervised_development_grants.py",
+        installer.LIB / "tools/supervised_development_worker.py",
+        installer.LIB / "tools/supervised_development_runtime.py",
+        installer.LIB / "tools/supervised_development_edits.py",
     }
 
 
@@ -2046,7 +2072,7 @@ def test_reconciliation_modified_source_cannot_repin_itself(rehearsal):
         installer._verified_current_install(files)
 
 
-def test_corrected_recovery_predecessor_is_frozen_and_only_grants_change():
+def test_corrected_recovery_predecessor_is_frozen_and_reviewed_changes_are_exact():
     old = _historical_reconciliation_frozen_payload("559fdf8483b549bc343623fc0935f885c34d9fa2")
     assert (
         installer.CORRECTED_RECONCILIATION_BUNDLE
@@ -2055,7 +2081,10 @@ def test_corrected_recovery_predecessor_is_frozen_and_only_grants_change():
     assert installer.fingerprint(old) == installer.CORRECTED_RECONCILIATION_BUNDLE
     assert installer.fingerprint(installer.payload()) == installer.UPGRADE_BUNDLE
     assert {p for p in old if old[p] != installer.payload()[p]} == {
-        installer.LIB / "tools/supervised_development_grants.py"
+        installer.LIB / "tools/supervised_development_grants.py",
+        installer.LIB / "tools/supervised_development_worker.py",
+        installer.LIB / "tools/supervised_development_runtime.py",
+        installer.LIB / "tools/supervised_development_edits.py",
     }
 
 
@@ -2075,4 +2104,100 @@ def test_corrected_recovery_predecessor_cannot_repin_modified_payload(rehearsal)
     record["files"][str(target)] = hashlib.sha256(target.read_bytes()).hexdigest()
     marker.write_bytes(canonical(record))
     with pytest.raises(Denied, match="upgrade_source_bundle_not_reviewed"):
+        installer._verified_current_install(files)
+
+
+def test_verifier_correction_preserves_activated_predecessor_and_changes_only_reviewed_modules():
+    assert installer.QUALIFICATION_PREDECESSOR_BUNDLE == (
+        "f35fa383a3a031f339cd5046e24baaaa6c3aea109b949c073baf608448df7cee"
+    )
+    previous = dict(installer.payload())
+    for name in (
+        "supervised_development_worker.py",
+        "supervised_development_runtime.py",
+        "supervised_development_edits.py",
+    ):
+        path = installer.LIB / "tools" / name
+        original = subprocess.check_output(
+            [
+                "git",
+                "-C",
+                str(installer.ROOT),
+                "show",
+                "bfba07aaf56cc1fb9674269c53a0e3298e04db96:tools/" + name,
+            ]
+        )
+        assert previous[path][0] != original
+        previous[path] = (original, previous[path][1])
+    assert len(previous) == 49
+    assert installer.fingerprint(previous) == installer.QUALIFICATION_PREDECESSOR_BUNDLE
+    assert installer.fingerprint(installer.payload()) == installer.UPGRADE_BUNDLE
+
+
+def test_activated_verifier_predecessor_uses_existing_verified_upgrade_path(rehearsal):
+    files, policy, guardian, _, _, paths = rehearsal
+    old = _historical_reconciliation_frozen_payload("bfba07aaf56cc1fb9674269c53a0e3298e04db96")
+    production_paths = installer.historical_reconciliation_payload_paths()
+    assert (
+        installer.fingerprint({production_paths[p]: value for p, value in old.items()})
+        == installer.QUALIFICATION_PREDECESSOR_BUNDLE
+    )
+    installer.install(old, policy)
+    _bind_pr145_fixture_to_production_identity(
+        paths, guardian, installer.QUALIFICATION_PREDECESSOR_BUNDLE
+    )
+    assert (
+        installer._verified_current_install(files)["bundle"]
+        == installer.QUALIFICATION_PREDECESSOR_BUNDLE
+    )
+    target = paths["LIB"] / "tools/supervised_development_worker.py"
+    target.write_bytes(target.read_bytes() + b"\n# tampered predecessor\n")
+    with pytest.raises(Denied, match="modified"):
+        installer._verified_current_install(files)
+
+
+def _add_activated_resource_receipt(paths, guardian):
+    resource = paths["UNITS"] / (installer.CONTROLLER_UNIT + ".d/95-mobile-verification.conf")
+    resource.parent.mkdir(parents=True, exist_ok=True)
+    raw = (installer.ROOT / "systemd/autonomy/mobile-verification.conf.example").read_bytes()
+    assert hashlib.sha256(raw).hexdigest() == installer.ACTIVATED_MOBILE_RESOURCE_SHA
+    resource.write_bytes(raw)
+    resource.chmod(0o644)
+    marker = paths["BASE"] / "installed.json"
+    record = json.loads(marker.read_bytes())
+    record["files"][str(resource)] = installer.ACTIVATED_MOBILE_RESOURCE_SHA
+    assert len(record["files"]) == 52
+    marker.write_bytes(canonical(record))
+    guardian_marker = guardian.base / "installed.json"
+    parent = json.loads(guardian_marker.read_bytes())
+    parent["files"][str(marker)] = hashlib.sha256(marker.read_bytes()).hexdigest()
+    guardian_marker.write_bytes(canonical(parent))
+    assert guardian.status()["trusted"] is True
+    return resource
+
+
+@pytest.mark.parametrize("attack", ["changed_resource", "self_repinned_resource", "extra_file"])
+def test_activated_manifest_does_not_accept_unreviewed_configuration(rehearsal, attack):
+    files, policy, guardian, _, _, paths = rehearsal
+    installer.install(
+        _historical_reconciliation_frozen_payload("bfba07aaf56cc1fb9674269c53a0e3298e04db96"),
+        policy,
+    )
+    _bind_pr145_fixture_to_production_identity(
+        paths, guardian, installer.QUALIFICATION_PREDECESSOR_BUNDLE
+    )
+    resource = _add_activated_resource_receipt(paths, guardian)
+    assert (
+        installer._verified_current_install(files)["bundle"]
+        == installer.QUALIFICATION_PREDECESSOR_BUNDLE
+    )
+    marker = paths["BASE"] / "installed.json"
+    record = json.loads(marker.read_bytes())
+    if attack == "extra_file":
+        resource = resource.parent / "96-unreviewed.conf"
+    resource.write_bytes(b"[Service]\nMemoryMax=infinity\n")
+    if attack != "changed_resource":
+        record["files"][str(resource)] = hashlib.sha256(resource.read_bytes()).hexdigest()
+        marker.write_bytes(canonical(record))
+    with pytest.raises(Denied):
         installer._verified_current_install(files)

@@ -25,24 +25,49 @@ ProviderCall = Callable[[str, str, int], tuple[str, dict[str, Any]]]
 LEGACY_CHECK_NAMES = ("pytest", "ruff", "bandit", "compile")
 CHECK_NAMES = ("pytest", "ruff", "ruff_format", "bandit", "compile")
 PYTEST_RESULT_PREFIX = "JARVIS_EXECUTED_TESTS="
-PYTEST_BOOTSTRAP = """import importlib.metadata,json,sys,pytest
+DEVELOPMENT_FILE_BYTES = 1_048_576
+VERIFICATION_FILE_BYTES = 2_097_152
+PYTEST_BOOTSTRAP = """import gc,importlib.metadata,json,os,sys,pytest
 completion_marker = sys.argv.pop(1)
 # Load verifier and installed plugins before application import paths.
 plugins = [entry.load() for entry in importlib.metadata.entry_points(group='pytest11')]
 class Results:
-    executed = failed = skipped = collected = 0
+    @pytest.hookimpl(wrapper=True, tryfirst=True)
+    def pytest_runtest_protocol(self, item, nextitem):
+        try:
+            return (yield)
+        finally:
+            # CPython 3.14 defers cyclic collection. Reclaim only unreachable
+            # test-owned connections/event loops after fixture teardown, while
+            # preserving the existing 128-descriptor hard ceiling.
+            open_descriptors = 0
+            for descriptor in range(128):
+                try:
+                    os.fstat(descriptor)
+                    open_descriptors += 1
+                except OSError:
+                    pass
+            if open_descriptors >= 64:
+                gc.collect()
+    executed = set()
+    failed = set()
+    skipped = set()
+    collected = 0
     def pytest_runtest_logreport(self, report):
+        # Pytest 9 emits reports for unittest subtests as well as their parent.
+        # Count collected test identities, preserving any subtest failure.
         if report.skipped:
-            self.skipped += 1
+            self.skipped.add(report.nodeid)
         if report.when == 'call' and not report.skipped:
-            self.executed += 1
-            self.failed += int(report.failed)
+            self.executed.add(report.nodeid)
+            if report.failed:
+                self.failed.add(report.nodeid)
     def pytest_sessionfinish(self, session, exitstatus):
         self.collected = session.testscollected
 record = Results()
 sys.path[:0] = ['/workspace', '/workspace/bridge']
 code = pytest.main(sys.argv[1:], plugins=[*plugins, record])
-print(completion_marker + json.dumps({name: getattr(record,name) for name in ('executed','failed','skipped','collected')}, sort_keys=True))
+print(completion_marker + json.dumps({'executed':len(record.executed),'failed':len(record.failed),'skipped':len(record.skipped),'collected':record.collected}, sort_keys=True))
 raise SystemExit(code)
 """
 
@@ -239,13 +264,35 @@ class BoundedDevelopmentWorker:
             raise LifecycleError(str(exc)) from exc
 
     @staticmethod
-    def _sandbox_command(workspace: Path, command: list[str]) -> list[str]:
+    def _sandbox_command(
+        workspace: Path, command: list[str], *, git_fixture: Path | None = None
+    ) -> list[str]:
         executable = Path("/usr/bin/bwrap")
         if not executable.is_file() or executable.is_symlink():
             raise LifecycleError("verification_sandbox_unavailable")
         st = executable.stat()
         if st.st_uid != 0 or st.st_mode & 0o022:
             raise LifecycleError("verification_sandbox_untrusted")
+        # Public operating-system data, never worker supplied. Keep application
+        # timezone lookups inside the same credential-free read-only namespace.
+        timezone = Path("/usr/share/zoneinfo")
+        from tools.supervised_development_environment import _trusted_path
+
+        _trusted_path(timezone, directory=True)
+        _trusted_path(timezone / "Europe/London", directory=False)
+        entries = list(timezone.rglob("*"))
+        if len(entries) > 4096:
+            raise LifecycleError("verification_timezone_inventory_invalid")
+        for entry in entries:
+            if entry.is_symlink():
+                metadata = entry.lstat()
+                if metadata.st_uid != 0 or not entry.resolve().is_relative_to(timezone):
+                    raise LifecycleError("verification_timezone_inventory_invalid")
+                _trusted_path(entry.resolve())
+            else:
+                _trusted_path(entry)
+                if not (entry.is_file() or entry.is_dir()):
+                    raise LifecycleError("verification_timezone_inventory_invalid")
         args = [
             str(executable),
             "--unshare-user",
@@ -266,6 +313,9 @@ class BoundedDevelopmentWorker:
             "--ro-bind",
             "/usr/lib64",
             "/usr/lib64",
+            "--ro-bind",
+            str(timezone),
+            str(timezone),
             "--symlink",
             "usr/bin",
             "/bin",
@@ -318,10 +368,11 @@ class BoundedDevelopmentWorker:
             "--ro-bind",
             str(workspace),
             "/workspace",
-            "--tmpfs",
-            "/workspace/.git",
-            "--remount-ro",
-            "/workspace/.git",
+            *(
+                ["--ro-bind", str(git_fixture), "/workspace/.git"]
+                if git_fixture is not None
+                else ["--tmpfs", "/workspace/.git", "--remount-ro", "/workspace/.git"]
+            ),
             "--chdir",
             "/workspace",
             "--clearenv",
@@ -359,21 +410,47 @@ class BoundedDevelopmentWorker:
             *command,
         ]
 
-    def _sandbox_run(self, workspace: Path, command: list[str], deadline: float) -> tuple[int, str]:
+    def _sandbox_run(
+        self,
+        workspace: Path,
+        command: list[str],
+        deadline: float,
+        *,
+        verification: bool = False,
+    ) -> tuple[int, str]:
         remaining = deadline - time.monotonic()
         if remaining <= 0:
             raise LifecycleError("deadline_expired")
 
         def limits() -> None:
             resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
-            resource.setrlimit(resource.RLIMIT_FSIZE, (1_048_576, 1_048_576))
+            # Only trusted verification dispatch receives the scratch allowance.
+            # Source is still read-only; development and patch limits stay 1 MiB.
+            file_limit = VERIFICATION_FILE_BYTES if verification else DEVELOPMENT_FILE_BYTES
+            resource.setrlimit(resource.RLIMIT_FSIZE, (file_limit, file_limit))
             resource.setrlimit(resource.RLIMIT_NOFILE, (128, 128))
             resource.setrlimit(resource.RLIMIT_NPROC, (512, 512))
             resource.setrlimit(resource.RLIMIT_CPU, (math.ceil(remaining), math.ceil(remaining)))
 
+        with tempfile.TemporaryDirectory(prefix="jarvis-verifier-git-") as directory:
+            # The test suite checks source .gitignore rules. Supply a disposable
+            # empty repository, not the worker's real objects, index, config,
+            # refs, remotes, hooks or history. The fixture is mounted read-only.
+            git_fixture = None
+            if PYTEST_BOOTSTRAP in command:
+                git_fixture = Path(directory)
+                (git_fixture / "objects").mkdir()
+                (git_fixture / "refs").mkdir()
+                (git_fixture / "HEAD").write_text("ref: refs/heads/verification-fixture\n")
+                (git_fixture / "config").write_text(
+                    "[core]\n\trepositoryformatversion = 0\n\tbare = false\n"
+                )
+            return self._run_sandbox_process(workspace, command, remaining, limits, git_fixture)
+
+    def _run_sandbox_process(self, workspace, command, remaining, limits, git_fixture):
         with tempfile.TemporaryFile() as output:
             process = subprocess.Popen(
-                self._sandbox_command(workspace, command),
+                self._sandbox_command(workspace, command, git_fixture=git_fixture),
                 stdin=subprocess.DEVNULL,
                 stdout=output,
                 stderr=subprocess.STDOUT,
@@ -383,9 +460,12 @@ class BoundedDevelopmentWorker:
             )
             try:
                 process.wait(timeout=remaining)
-            except BaseException:
+            except BaseException as error:
                 os.killpg(process.pid, signal.SIGKILL)
                 process.wait()
+                if isinstance(error, subprocess.TimeoutExpired):
+                    output.seek(0)
+                    error.output = output.read(1_048_576).decode("utf-8", "replace")
                 raise
             output.seek(0)
             return process.returncode, output.read(1_048_576).decode("utf-8", "replace")
@@ -430,12 +510,18 @@ class BoundedDevelopmentWorker:
             raise LifecycleError("no_relevant_tests_discovered")
         return sorted(targets)
 
-    def _verify(self, workspace: Path, task: Any, deadline: float) -> dict[str, Any]:
+    def _verify(
+        self, workspace: Path, task: Any, deadline: float, *, baseline: bool = False
+    ) -> dict[str, Any]:
         if getattr(task, "approval_version", 1) == 3 and task.profile != "python-v1":
             from tools.supervised_development_mobile import SealedMobileVerifier
 
             return (self.mobile_verifier or SealedMobileVerifier()).run(workspace, task, deadline)
-        changed = self._run_git("diff", "--name-only", "HEAD", cwd=workspace).splitlines()
+        changed = (
+            [path for path in task.allowed_paths if (workspace / path).is_file()]
+            if baseline
+            else self._run_git("diff", "--name-only", "HEAD", cwd=workspace).splitlines()
+        )
         targets = self._test_targets(workspace, task, changed)
         python_paths = [p for p in changed if p.endswith((".py", ".pyi"))]
         if not python_paths:
@@ -491,7 +577,7 @@ class BoundedDevelopmentWorker:
         for name, command in commands.items():
             started = time.monotonic()
             try:
-                code, output = self._sandbox_run(workspace, command, deadline)
+                code, output = self._sandbox_run(workspace, command, deadline, verification=True)
             except (OSError, subprocess.SubprocessError) as exc:
                 raise LifecycleError("verification_interrupted") from exc
             checks.append(
@@ -501,6 +587,9 @@ class BoundedDevelopmentWorker:
                     "returncode": code,
                     "duration_ms": max(0, int((time.monotonic() - started) * 1000)),
                     "output_sha256": hashlib.sha256(output.encode()).hexdigest(),
+                    # Bounded evidence survives rejected checks; generated code
+                    # cannot access the sibling diagnostic receipt.
+                    "output_excerpt": output[-8192:],
                 }
             )
             if name == "pytest":
@@ -521,17 +610,35 @@ class BoundedDevelopmentWorker:
                     )
                     or counts["executed"] <= 0
                     or counts["collected"] < counts["executed"]
-                    or counts["failed"] != 0
                 ):
                     self._failure_feedback = (
                         "pytest did not complete real passing test cases:\n" + output[-8192:]
                     )
                     return {"passed": False, "checks": checks, "error": "executed_tests_unverified"}
                 checks[-1]["test_counts"] = counts
+                if counts["failed"]:
+                    self._failure_feedback = "pytest failed:\n" + output[-8192:]
+                    return {"passed": False, "checks": checks, "error": "tests_failed"}
             if code:
                 self._failure_feedback = f"{name} failed:\n" + output[-8192:]
                 return {"passed": False, "checks": checks}
         return {"passed": True, "checks": checks}
+
+    @staticmethod
+    def _write_diagnostic(workspace: Path, stage: str, evidence: dict[str, Any]) -> None:
+        if stage not in {"baseline", "candidate"}:
+            raise LifecycleError("verification_stage_invalid")
+        path = workspace.parent / (workspace.name + "." + stage + "-checks.json")
+        # Each attempt is retained separately. Never truncate a previous result.
+        descriptor = os.open(
+            str(path) + "." + uuid.uuid4().hex,
+            os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW,
+            0o600,
+        )
+        with os.fdopen(descriptor, "w") as stream:
+            json.dump(evidence, stream, sort_keys=True)
+            stream.flush()
+            os.fsync(stream.fileno())
 
     @staticmethod
     def _payload(raw: str) -> dict[str, Any]:
@@ -637,6 +744,11 @@ class BoundedDevelopmentWorker:
         self._run_git("checkout", "--detach", task.source_sha, cwd=workspace)
         if not mobile:
             self._sandbox_preflight(workspace, deadline)
+            if bounded_grant:
+                baseline = self._verify(workspace, task, deadline, baseline=True)
+                self._write_diagnostic(workspace, "baseline", baseline)
+                if not baseline["passed"]:
+                    raise LifecycleError("baseline_verification_failed")
         total_cost, totals, attempts = 0.0, {"input_tokens": 0, "output_tokens": 0}, []
         for _ in range(task.max_calls):
             if total_cost + worst > task.max_cost_usd:
@@ -693,6 +805,11 @@ class BoundedDevelopmentWorker:
                 task,
                 min(verification_deadline, time.monotonic() + allowance) if allowance else deadline,
             )
+            self._write_diagnostic(workspace, "candidate", tests)
+            # Keep raw excerpts in private diagnostics only, not the bounded
+            # controller/publication envelope or signed review receipt.
+            for check in tests["checks"]:
+                check.pop("output_excerpt", None)
             attempts.append(
                 {
                     "call_id": call_id,

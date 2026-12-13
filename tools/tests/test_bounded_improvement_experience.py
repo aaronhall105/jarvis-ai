@@ -34,7 +34,9 @@ def experience(tmp_path, fixture, bounded, monkeypatch):
     (source / "bridge/tests").mkdir(parents=True)
     (source / "bridge/app/example.py").write_text("def answer():\n    return 0\n")
     (source / "bridge/tests/test_example.py").write_text(
-        "from app.example import answer\n\ndef test_answer():\n    assert answer() == 42\n"
+        # The unchanged baseline is healthy but lacks the new semantic case.
+        # The deterministic candidate must add the strict 42 regression below.
+        "from app.example import answer\n\n\ndef test_answer_interface():\n    assert isinstance(answer(), int)\n"
     )
 
     def git(*args):
@@ -75,7 +77,12 @@ def experience(tmp_path, fixture, bounded, monkeypatch):
                         "path": "bridge/app/example.py",
                         "old_text": "return 0",
                         "new_text": "return " + str(behavior["answer"]),
-                    }
+                    },
+                    {
+                        "path": "bridge/tests/test_example.py",
+                        "old_text": "    assert isinstance(answer(), int)\n",
+                        "new_text": "    assert isinstance(answer(), int)\n\n\ndef test_correct_answer():\n    assert answer() == 42\n",
+                    },
                 ],
             }
         ), {"input_tokens": 20, "output_tokens": 20}
@@ -111,7 +118,7 @@ def experience(tmp_path, fixture, bounded, monkeypatch):
         body = proposal(
             index,
             source_sha=source_sha,
-            allowed_paths=["bridge/app/example.py"],
+            allowed_paths=["bridge/app/example.py", "bridge/tests/test_example.py"],
             offer_sha256=digest(details),
             max_input_tokens=4000,
             revocation_epoch=bounded.state()["revocation_epoch"],
