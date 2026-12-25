@@ -90,7 +90,7 @@ class IdentityStatusTool(llm.Tool):
         return llm.ToolResult(
             data={
                 "integration": "jarvis_intelligence",
-                "version": "0.5.0",
+                "version": "0.5.1",
                 "context_available": context is not None,
                 "user_id_present": bool(user_id),
                 "account_resolved": user is not None,

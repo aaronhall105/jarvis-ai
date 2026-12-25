@@ -1,7 +1,7 @@
 {
   "domain": "jarvis_intelligence",
   "name": "Jarvis Intelligence",
-  "version": "0.5.0",
+  "version": "0.5.1",
   "documentation": "https://github.com/aaronhall105/jarvis-ai",
   "codeowners": [
     "@aaronhall105"
