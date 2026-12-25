@@ -1933,23 +1933,58 @@ class RealtimeVoiceProxy:
         metadata["session_id"] = session_id
         metadata["voice_endpoint_kind"] = "voice_pe" if client_kind == "voice_pe" else "android"
 
-        for key in ("device_id", "area_id", "user_name"):
-            value = auth_payload.get(key)
-            if isinstance(value, str) and value.strip():
-                metadata[key] = value.strip()[:200]
+        if client_kind == "mobile":
+            # The authenticated mobile credential maps to a
+            # server-owned principal, never a client claim.
+            from app.config import get_settings
 
-        supplied_user_id = auth_payload.get("user_id")
-        if isinstance(supplied_user_id, str):
-            candidate = re.sub(
-                r"[^a-z0-9_-]+",
-                "_",
-                supplied_user_id.strip().lower(),
-            ).strip("_")[:80]
-            if candidate:
-                metadata["user_id"] = candidate
-                metadata["user_is_admin"] = bool(
-                    self.config.user_is_admin and candidate == self.config.user_id
+            principal = (
+                get_settings()
+                .jarvis_integrations_owner_principal
+                .strip()
+            )
+
+            if principal not in {"aaron", "amber"}:
+                await self._send_json(
+                    client,
+                    {
+                        "type": "auth.error",
+                        "message": "Mobile account is not configured",
+                    },
                 )
+                await self._close(client, 4403)
+                return
+
+            metadata["user_id"] = principal
+            metadata["user_name"] = principal.capitalize()
+
+            # A mobile token alone does not grant administrator
+            # authority.
+            metadata["user_is_admin"] = False
+
+            for key in ("device_id", "area_id"):
+                value = auth_payload.get(key)
+                if isinstance(value, str) and value.strip():
+                    metadata[key] = value.strip()[:200]
+
+        else:
+            for key in ("device_id", "area_id", "user_name"):
+                value = auth_payload.get(key)
+                if isinstance(value, str) and value.strip():
+                    metadata[key] = value.strip()[:200]
+
+            supplied_user_id = auth_payload.get("user_id")
+            if isinstance(supplied_user_id, str):
+                candidate = re.sub(
+                    r"[^a-z0-9_-]+",
+                    "_",
+                    supplied_user_id.strip().lower(),
+                ).strip("_")[:80]
+                if candidate:
+                    metadata["user_id"] = candidate
+                    metadata["user_is_admin"] = bool(
+                        self.config.user_is_admin and candidate == self.config.user_id
+                    )
 
         if client_kind == "voice_pe" and self.speaker_identity.enabled:
             # The Voice PE token authenticates the device, not the human.
