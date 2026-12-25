@@ -1,4 +1,4 @@
-"""Read-only HTTPS client for Jarvis personal memory."""
+"""Authenticated HTTPS client for Jarvis personal memory."""
 
 import re
 import ssl
@@ -136,6 +136,128 @@ class PersonalMemoryClient:
                         "success": True,
                         "count": len(memories),
                         "memories": memories,
+                    }
+
+        except PersonalMemoryError:
+            raise
+        except Exception:
+            raise PersonalMemoryError(
+                "Personal memory service unavailable"
+            ) from None
+
+
+    async def save(self, account_id, category, subject, content):
+        backend_subject = self._accounts.get(account_id)
+
+        if backend_subject is None:
+            raise PersonalMemoryError(
+                "Personal memory access denied"
+            )
+
+        payload = {}
+
+        for key, value, maximum in (
+            ("category", category, 50),
+            ("subject", subject, 150),
+            ("content", content, 2000),
+        ):
+            if not isinstance(value, str):
+                raise PersonalMemoryError(
+                    "Invalid memory information"
+                )
+
+            value = value.strip()
+
+            if not value or len(value) > maximum:
+                raise PersonalMemoryError(
+                    "Invalid memory information"
+                )
+
+            payload[key] = value
+
+        envelope = sign_request(
+            self._secret,
+            backend_subject,
+            "memory.save",
+            payload,
+        )
+
+        timeout = aiohttp.ClientTimeout(
+            total=10,
+            connect=5,
+        )
+
+        try:
+            async with aiohttp.ClientSession(
+                timeout=timeout,
+                trust_env=False,
+            ) as session:
+
+                async with session.post(
+                    "https://192.168.1.41:8443"
+                    "/api/personal/v1/memory/save",
+                    json=envelope,
+                    ssl=self._ssl,
+                    allow_redirects=False,
+                ) as response:
+
+                    if response.status != 200:
+                        raise PersonalMemoryError(
+                            "Memory creation rejected"
+                        )
+
+                    body = bytearray()
+
+                    async for chunk in response.content.iter_chunked(4096):
+                        body.extend(chunk)
+
+                        if len(body) > 16384:
+                            raise PersonalMemoryError(
+                                "Memory response exceeds limit"
+                            )
+
+                    import json
+
+                    result = json.loads(body)
+
+                    if (
+                        not isinstance(result, dict)
+                        or result.get("success") is not True
+                        or not isinstance(result.get("memory"), dict)
+                    ):
+                        raise PersonalMemoryError(
+                            "Invalid memory creation response"
+                        )
+
+                    memory = result["memory"]
+
+                    if (
+                        type(memory.get("id")) is not int
+                        or memory["id"] <= 0
+                        or any(
+                            not isinstance(memory.get(key), str)
+                            for key in (
+                                "category",
+                                "subject",
+                                "content",
+                            )
+                        )
+                    ):
+                        raise PersonalMemoryError(
+                            "Invalid saved memory record"
+                        )
+
+                    return {
+                        "success": True,
+                        "memory": {
+                            key: memory[key]
+                            for key in (
+                                "id",
+                                "category",
+                                "subject",
+                                "content",
+                            )
+                        },
                     }
 
         except PersonalMemoryError:

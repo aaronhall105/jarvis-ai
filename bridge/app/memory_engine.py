@@ -660,7 +660,13 @@ class MemoryEngine:
         expires_at: str | None = None,
         *,
         private_only: bool = False,
+        create_only: bool = False,
     ) -> dict[str, Any]:
+        if create_only and not private_only:
+            raise MemoryError(
+                "Create-only mode requires private ownership."
+            )
+
         if private_only:
             if owner_key not in self.HOUSEHOLD_USERS:
                 raise MemoryError("Verified ownership is required.")
@@ -769,6 +775,12 @@ class MemoryEngine:
                     category=category,
                     subject=subject,
                 )
+                if create_only and existing is not None:
+                    raise MemoryError(
+                        "Memory already exists. "
+                        "An explicit update or restore is required."
+                    )
+
                 if existing is not None and self._can_edit(existing, owner):
                     self._record_history(connection, existing, "updated", owner, now)
                     connection.execute(

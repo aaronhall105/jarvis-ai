@@ -102,9 +102,10 @@ class PersonalMemoryService:
             owner_key=owner,
             subject_key=owner,
             visibility="private",
-            source="inferred",
-            confidence=0.8,
+            source="explicit_user",
+            confidence=1.0,
             private_only=True,
+            create_only=True,
         )
 
         return {

@@ -60,6 +60,12 @@ class IdentityStatusTool(llm.Tool):
             and getattr(user, "is_active", False)
         )
 
+        personal_authorised = (
+            await authorised_memory_account(
+                hass, llm_context
+            )
+        ) is not None
+
         return llm.ToolResult(
             data={
                 "integration": "jarvis_intelligence",
@@ -76,12 +82,13 @@ class IdentityStatusTool(llm.Tool):
                 ),
                 "platform": llm_context.platform,
                 "speaker_verified": False,
-                "personal_access_authorised": False,
-                "access_level": "household",
+                "personal_access_authorised": personal_authorised,
+                "access_level": ("personal" if personal_authorised else "household"),
                 "message": (
-                    "Account context is diagnostic only. "
-                    "Personal access requires additional "
-                    "trusted identity enforcement."
+                    "Personal memory access is account-authorised. "
+                    "Physical speaker identity is not verified."
+                    if personal_authorised else
+                    "Personal memory access is not authorised."
                 ),
             }
         )
