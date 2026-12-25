@@ -5,6 +5,16 @@ import probatio
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.chat_session import current_session
 
+from homeassistant.components.conversation.chat_log import (
+    current_chat_log,
+    UserContent,
+)
+
+from .memory_authorisation import (
+    get_current_memory_request,
+    MemoryWriteRegistry,
+)
+
 from .memory_client import PersonalMemoryError
 from homeassistant.helpers import llm
 
@@ -69,7 +79,7 @@ class IdentityStatusTool(llm.Tool):
         return llm.ToolResult(
             data={
                 "integration": "jarvis_intelligence",
-                "version": "0.2.0",
+                "version": "0.3.0",
                 "context_available": context is not None,
                 "user_id_present": bool(user_id),
                 "account_resolved": user is not None,
@@ -213,6 +223,108 @@ class PersonalMemorySearchTool(llm.Tool):
         return llm.ToolResult(data=result)
 
 
+
+class PersonalMemoryRememberTool(llm.Tool):
+    """Validate explicit memory requests before enabling writes."""
+
+    name = "jarvis_personal_memory_remember"
+    title = "Jarvis Remember"
+
+    description = (
+        "Use when the current user explicitly asks Jarvis "
+        "to remember personal information. "
+        "This development version validates the original "
+        "request but does not permanently save information. "
+        "Never claim that a memory has been saved."
+    )
+
+    integration = DOMAIN
+
+    parameters = probatio.Schema({})
+
+    annotations = llm.ToolAnnotations(
+        read_only=True,
+        destructive=False,
+        idempotent=False,
+        open_world=False,
+    )
+
+    async def async_call(
+        self,
+        hass: HomeAssistant,
+        tool_input: llm.ToolInput,
+        llm_context: llm.LLMContext,
+    ) -> llm.ToolResult:
+
+        account = await authorised_memory_account(
+            hass, llm_context
+        )
+
+        if account is None or tool_input.tool_args:
+            return llm.ToolResult(
+                data={
+                    "success": False,
+                    "saved": False,
+                    "message": "Memory authorisation denied.",
+                },
+                error=True,
+            )
+
+        request = get_current_memory_request(
+            account,
+            llm_context.context,
+            current_session.get(),
+            current_chat_log.get(),
+            UserContent,
+        )
+
+        if request is None:
+            return llm.ToolResult(
+                data={
+                    "success": False,
+                    "saved": False,
+                    "message": (
+                        "No authorised explicit memory "
+                        "request in the current turn."
+                    ),
+                },
+                error=True,
+            )
+
+        registry = hass.data[DOMAIN].setdefault(
+            "memory_write_registry",
+            MemoryWriteRegistry(),
+        )
+
+        content = registry.consume(
+            request,
+            request["content"],
+        )
+
+        if content is None:
+            return llm.ToolResult(
+                data={
+                    "success": False,
+                    "saved": False,
+                    "message": "Memory authorisation unavailable.",
+                },
+                error=True,
+            )
+
+        return llm.ToolResult(
+            data={
+                "success": True,
+                "authorised": True,
+                "saved": False,
+                "mode": "diagnostic",
+                "message": (
+                    "Explicit memory request authorised. "
+                    "Permanent writing is not enabled."
+                ),
+            }
+        )
+
+
 class JarvisIntelligenceAPI(llm.API):
     """Expose native Jarvis tools to conversation agents."""
 
@@ -227,6 +339,7 @@ class JarvisIntelligenceAPI(llm.API):
             self.hass, llm_context
         ) is not None:
             tools.append(PersonalMemorySearchTool())
+            tools.append(PersonalMemoryRememberTool())
 
         return llm.APIInstance(
             api=self,
