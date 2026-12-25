@@ -323,9 +323,18 @@ def verify_natural_confirmation(
     if request["turn_id"] == proposal.turn_id:
         return False
 
-    if classify_memory_confirmation(
-        request["content"]
-    ) != "confirm":
+    import re
+
+    confirmation = request["content"].strip().casefold()
+    confirmation = re.sub(r"[,!.?]", " ", confirmation)
+    confirmation = " ".join(confirmation.split())
+
+    if confirmation not in {
+        "yes save it",
+        "yes please save it",
+        "confirm memory",
+        "save it",
+    }:
         return False
 
     start = request["turn_start"]

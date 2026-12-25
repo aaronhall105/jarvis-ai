@@ -90,7 +90,7 @@ class IdentityStatusTool(llm.Tool):
         return llm.ToolResult(
             data={
                 "integration": "jarvis_intelligence",
-                "version": "0.5.1",
+                "version": "0.5.2",
                 "context_available": context is not None,
                 "user_id_present": bool(user_id),
                 "account_resolved": user is not None,
@@ -476,13 +476,32 @@ class PersonalMemoryConfirmTool(llm.Tool):
             request["conversation_id"],
         )
 
-        if proposal is None or not verify_natural_confirmation(
+        if proposal is not None and not verify_natural_confirmation(
             request,
             proposal,
             current_chat_log.get(),
             AssistantContent,
             ToolResultContent,
         ):
+            pending.cancel(
+                account,
+                request["conversation_id"],
+            )
+
+            return llm.ToolResult(
+                data={
+                    "success": False,
+                    "saved": False,
+                    "message": (
+                        "Confirmation was not accepted. "
+                        "The previous proposal has been cancelled. "
+                        "Ask the user to repeat the memory request."
+                    ),
+                },
+                error=True,
+            )
+
+        if proposal is None:
             return llm.ToolResult(
                 data={
                     "success": False,
