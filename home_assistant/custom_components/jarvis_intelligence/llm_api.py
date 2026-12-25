@@ -13,9 +13,14 @@ from homeassistant.components.conversation.chat_log import (
 from .memory_authorisation import (
     get_current_memory_request,
     MemoryWriteRegistry,
+    get_current_user_request,
+    proposal_confirmation_code,
+    verify_proposal_confirmation,
+    classify_memory_confirmation,
 )
 
 from .memory_client import PersonalMemoryError
+from .pending_memory import PendingMemoryRegistry
 from homeassistant.helpers import llm
 
 
@@ -79,7 +84,7 @@ class IdentityStatusTool(llm.Tool):
         return llm.ToolResult(
             data={
                 "integration": "jarvis_intelligence",
-                "version": "0.3.0",
+                "version": "0.4.0",
                 "context_available": context is not None,
                 "user_id_present": bool(user_id),
                 "account_resolved": user is not None,
@@ -224,49 +229,44 @@ class PersonalMemorySearchTool(llm.Tool):
 
 
 
+
 class PersonalMemoryRememberTool(llm.Tool):
-    """Validate explicit memory requests before enabling writes."""
 
     name = "jarvis_personal_memory_remember"
     title = "Jarvis Remember"
 
     description = (
-        "Use when the current user explicitly asks Jarvis "
-        "to remember personal information. "
-        "This development version validates the original "
-        "request but does not permanently save information. "
-        "Never claim that a memory has been saved."
+        "Prepare a private memory when the current user "
+        "explicitly asks to remember information. "
+        "Present the exact proposed subject, content and "
+        "confirmation command returned by this tool. "
+        "Do not claim the information has been saved."
     )
 
     integration = DOMAIN
 
-    parameters = probatio.Schema({})
+    parameters = probatio.Schema({
+        "category": str,
+        "subject": str,
+    })
 
     annotations = llm.ToolAnnotations(
-        read_only=True,
+        read_only=False,
         destructive=False,
         idempotent=False,
         open_world=False,
     )
 
     async def async_call(
-        self,
-        hass: HomeAssistant,
-        tool_input: llm.ToolInput,
-        llm_context: llm.LLMContext,
-    ) -> llm.ToolResult:
-
+        self, hass, tool_input, llm_context
+    ):
         account = await authorised_memory_account(
             hass, llm_context
         )
 
-        if account is None or tool_input.tool_args:
+        if account is None:
             return llm.ToolResult(
-                data={
-                    "success": False,
-                    "saved": False,
-                    "message": "Memory authorisation denied.",
-                },
+                data={"success": False, "saved": False},
                 error=True,
             )
 
@@ -283,11 +283,34 @@ class PersonalMemoryRememberTool(llm.Tool):
                 data={
                     "success": False,
                     "saved": False,
-                    "message": (
-                        "No authorised explicit memory "
-                        "request in the current turn."
-                    ),
+                    "message": "Explicit memory request required.",
                 },
+                error=True,
+            )
+
+        args = tool_input.tool_args
+
+        if set(args) != {"category", "subject"}:
+            return llm.ToolResult(
+                data={"success": False, "saved": False},
+                error=True,
+            )
+
+        category = args["category"]
+        subject = args["subject"]
+
+        if (
+            not isinstance(category, str)
+            or category not in {
+                "personal", "preference",
+                "home", "project", "general",
+            }
+            or not isinstance(subject, str)
+            or not subject.strip()
+            or len(subject) > 150
+        ):
+            return llm.ToolResult(
+                data={"success": False, "saved": False},
                 error=True,
             )
 
@@ -296,30 +319,233 @@ class PersonalMemoryRememberTool(llm.Tool):
             MemoryWriteRegistry(),
         )
 
-        content = registry.consume(
-            request,
-            request["content"],
+        if registry.consume(
+            request, request["content"]
+        ) is None:
+            return llm.ToolResult(
+                data={"success": False, "saved": False},
+                error=True,
+            )
+
+        pending = hass.data[DOMAIN].setdefault(
+            "pending_memory",
+            PendingMemoryRegistry(),
         )
 
-        if content is None:
+        try:
+            proposal = pending.create(
+                account,
+                request["conversation_id"],
+                request["turn_id"],
+                category,
+                subject.strip(),
+                request["content"],
+            )
+        except ValueError:
             return llm.ToolResult(
                 data={
                     "success": False,
                     "saved": False,
-                    "message": "Memory authorisation unavailable.",
+                    "message": (
+                        "Cancel or confirm the existing "
+                        "memory proposal first."
+                    ),
                 },
+                error=True,
+            )
+
+        code = proposal_confirmation_code(
+            proposal.proposal_id
+        )
+
+        return llm.ToolResult(
+            data={
+                "success": True,
+                "saved": False,
+                "category": proposal.category,
+                "subject": proposal.subject,
+                "content": proposal.content,
+                "confirmation_command": f"Confirm memory {code}",
+                "expires_in_seconds": 120,
+            }
+        )
+
+
+class PersonalMemoryConfirmTool(llm.Tool):
+
+    name = "jarvis_personal_memory_confirm"
+    title = "Jarvis Confirm Memory"
+
+    description = (
+        "Validate a user's explicit memory confirmation "
+        "containing the proposal reference. "
+        "Diagnostic mode only: no permanent write occurs."
+    )
+
+    integration = DOMAIN
+    parameters = probatio.Schema({})
+
+    annotations = llm.ToolAnnotations(
+        read_only=False,
+        destructive=False,
+        idempotent=False,
+        open_world=False,
+    )
+
+    async def async_call(
+        self, hass, tool_input, llm_context
+    ):
+        account = await authorised_memory_account(
+            hass, llm_context
+        )
+
+        if account is None or tool_input.tool_args:
+            return llm.ToolResult(
+                data={"success": False, "saved": False},
+                error=True,
+            )
+
+        request = get_current_user_request(
+            account,
+            llm_context.context,
+            current_session.get(),
+            current_chat_log.get(),
+            UserContent,
+        )
+
+        pending = hass.data[DOMAIN].get(
+            "pending_memory"
+        )
+
+        if request is None or pending is None:
+            return llm.ToolResult(
+                data={"success": False, "saved": False},
+                error=True,
+            )
+
+        proposal = pending.get(
+            account,
+            request["conversation_id"],
+        )
+
+        if proposal is None or not verify_proposal_confirmation(
+            request["content"],
+            proposal.proposal_id,
+        ):
+            return llm.ToolResult(
+                data={
+                    "success": False,
+                    "saved": False,
+                    "message": "Valid memory confirmation required.",
+                },
+                error=True,
+            )
+
+        proposal = pending.consume(
+            account,
+            request["conversation_id"],
+            proposal.proposal_id,
+            request["turn_id"],
+        )
+
+        if proposal is None:
+            return llm.ToolResult(
+                data={"success": False, "saved": False},
                 error=True,
             )
 
         return llm.ToolResult(
             data={
                 "success": True,
-                "authorised": True,
+                "confirmed": True,
                 "saved": False,
                 "mode": "diagnostic",
                 "message": (
-                    "Explicit memory request authorised. "
-                    "Permanent writing is not enabled."
+                    "Memory confirmation verified. "
+                    "Permanent writing remains disabled."
+                ),
+            }
+        )
+
+
+
+class PersonalMemoryCancelTool(llm.Tool):
+
+    name = "jarvis_personal_memory_cancel"
+    title = "Jarvis Cancel Memory"
+
+    description = (
+        "Cancel the current account's pending memory "
+        "proposal when explicitly requested by the user. "
+        "This does not delete existing saved memories."
+    )
+
+    integration = DOMAIN
+    parameters = probatio.Schema({})
+
+    annotations = llm.ToolAnnotations(
+        read_only=False,
+        destructive=False,
+        idempotent=True,
+        open_world=False,
+    )
+
+    async def async_call(
+        self, hass, tool_input, llm_context
+    ):
+        account = await authorised_memory_account(
+            hass, llm_context
+        )
+
+        if account is None or tool_input.tool_args:
+            return llm.ToolResult(
+                data={"success": False},
+                error=True,
+            )
+
+        request = get_current_user_request(
+            account,
+            llm_context.context,
+            current_session.get(),
+            current_chat_log.get(),
+            UserContent,
+        )
+
+        if (
+            request is None
+            or classify_memory_confirmation(
+                request["content"]
+            ) != "cancel"
+        ):
+            return llm.ToolResult(
+                data={
+                    "success": False,
+                    "message": "Explicit cancellation required.",
+                },
+                error=True,
+            )
+
+        pending = hass.data[DOMAIN].get(
+            "pending_memory"
+        )
+
+        cancelled = bool(
+            pending is not None
+            and pending.cancel(
+                account,
+                request["conversation_id"],
+            )
+        )
+
+        return llm.ToolResult(
+            data={
+                "success": True,
+                "cancelled": cancelled,
+                "saved": False,
+                "message": (
+                    "Pending memory cancelled."
+                    if cancelled else
+                    "No pending memory to cancel."
                 ),
             }
         )
@@ -340,6 +566,8 @@ class JarvisIntelligenceAPI(llm.API):
         ) is not None:
             tools.append(PersonalMemorySearchTool())
             tools.append(PersonalMemoryRememberTool())
+            tools.append(PersonalMemoryConfirmTool())
+            tools.append(PersonalMemoryCancelTool())
 
         return llm.APIInstance(
             api=self,

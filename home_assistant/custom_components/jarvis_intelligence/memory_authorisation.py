@@ -82,7 +82,7 @@ class MemoryWriteAuthorisation:
         return self._content
 
 
-def get_current_memory_request(
+def get_current_user_request(
     account,
     context,
     session,
@@ -144,9 +144,12 @@ def get_current_memory_request(
     ):
         return None
 
-    content = extract_explicit_memory(message.content)
+    content = message.content
 
-    if content is None:
+    if not isinstance(content, str):
+        return None
+
+    if not content.strip() or len(content) > 2200:
         return None
 
     return {
@@ -195,3 +198,90 @@ class MemoryWriteRegistry:
             self._consumed.add(key)
 
             return request["content"]
+
+
+
+def get_current_memory_request(
+    account,
+    context,
+    session,
+    chat_log,
+    user_content_type,
+):
+    request = get_current_user_request(
+        account,
+        context,
+        session,
+        chat_log,
+        user_content_type,
+    )
+
+    if request is None:
+        return None
+
+    content = extract_explicit_memory(
+        request["content"]
+    )
+
+    if content is None:
+        return None
+
+    return {**request, "content": content}
+
+
+def classify_memory_confirmation(user_text):
+    """Recognise explicit confirmation or cancellation."""
+
+    if not isinstance(user_text, str):
+        return None
+
+    text = user_text.strip().casefold()
+
+    text = text.rstrip(".!")
+
+    if text in {
+        "confirm memory",
+        "confirm memory save",
+        "yes, save it",
+        "yes save it",
+        "save this memory",
+    }:
+        return "confirm"
+
+    if text in {
+        "cancel memory",
+        "cancel memory save",
+        "no, don't save it",
+        "no don't save it",
+        "do not save this memory",
+    }:
+        return "cancel"
+
+    return None
+
+
+def proposal_confirmation_code(proposal_id):
+    if not isinstance(proposal_id, str):
+        raise ValueError("Invalid proposal identifier")
+
+    if not re.fullmatch(r"[a-f0-9]{32}", proposal_id):
+        raise ValueError("Invalid proposal identifier")
+
+    return proposal_id[:8]
+
+
+def verify_proposal_confirmation(user_text, proposal_id):
+    if not isinstance(user_text, str):
+        return False
+
+    try:
+        code = proposal_confirmation_code(proposal_id)
+    except ValueError:
+        return False
+
+    expected = f"confirm memory {code}"
+
+    return (
+        user_text.strip().casefold().rstrip(".!")
+        == expected
+    )
