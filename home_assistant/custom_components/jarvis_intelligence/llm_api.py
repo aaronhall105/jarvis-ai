@@ -7,6 +7,8 @@ from homeassistant.helpers.chat_session import current_session
 
 from homeassistant.components.conversation.chat_log import (
     current_chat_log,
+    AssistantContent,
+    ToolResultContent,
     UserContent,
 )
 
@@ -14,8 +16,8 @@ from .memory_authorisation import (
     get_current_memory_request,
     MemoryWriteRegistry,
     get_current_user_request,
-    proposal_confirmation_code,
-    verify_proposal_confirmation,
+    memory_confirmation_prompt,
+    verify_natural_confirmation,
     classify_memory_confirmation,
 )
 
@@ -84,7 +86,7 @@ class IdentityStatusTool(llm.Tool):
         return llm.ToolResult(
             data={
                 "integration": "jarvis_intelligence",
-                "version": "0.4.0",
+                "version": "0.5.0",
                 "context_available": context is not None,
                 "user_id_present": bool(user_id),
                 "account_resolved": user is not None,
@@ -238,8 +240,8 @@ class PersonalMemoryRememberTool(llm.Tool):
     description = (
         "Prepare a private memory when the current user "
         "explicitly asks to remember information. "
-        "Present the exact proposed subject, content and "
-        "confirmation command returned by this tool. "
+        "Repeat the confirmation_prompt returned by this "
+        "tool exactly, without adding or changing words. "
         "Do not claim the information has been saved."
     )
 
@@ -354,10 +356,6 @@ class PersonalMemoryRememberTool(llm.Tool):
                 error=True,
             )
 
-        code = proposal_confirmation_code(
-            proposal.proposal_id
-        )
-
         return llm.ToolResult(
             data={
                 "success": True,
@@ -365,7 +363,11 @@ class PersonalMemoryRememberTool(llm.Tool):
                 "category": proposal.category,
                 "subject": proposal.subject,
                 "content": proposal.content,
-                "confirmation_command": f"Confirm memory {code}",
+                "proposal_id": proposal.proposal_id,
+                "confirmation_prompt": memory_confirmation_prompt(
+                    proposal
+                ),
+                "confirmation_command": "Yes, save it",
                 "expires_in_seconds": 120,
             }
         )
@@ -377,8 +379,9 @@ class PersonalMemoryConfirmTool(llm.Tool):
     title = "Jarvis Confirm Memory"
 
     description = (
-        "Validate a user's explicit memory confirmation "
-        "containing the proposal reference. "
+        "Validate the user's explicit confirmation of "
+        "the immediately preceding memory proposal. "
+        "Use when the user says Yes, save it. "
         "Diagnostic mode only: no permanent write occurs."
     )
 
@@ -428,9 +431,12 @@ class PersonalMemoryConfirmTool(llm.Tool):
             request["conversation_id"],
         )
 
-        if proposal is None or not verify_proposal_confirmation(
-            request["content"],
-            proposal.proposal_id,
+        if proposal is None or not verify_natural_confirmation(
+            request,
+            proposal,
+            current_chat_log.get(),
+            AssistantContent,
+            ToolResultContent,
         ):
             return llm.ToolResult(
                 data={
