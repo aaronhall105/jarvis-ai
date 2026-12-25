@@ -1192,6 +1192,263 @@ class MemoryEngine:
             )
         return visible
 
+    async def list_private_memories(
+        self,
+        owner_key: str,
+        limit: int = 100,
+    ) -> list[dict[str, Any]]:
+        if owner_key not in self.HOUSEHOLD_USERS:
+            raise MemoryError("Verified ownership required.")
+
+        if type(limit) is not int or not 1 <= limit <= 500:
+            raise MemoryError("Invalid memory limit.")
+
+        async with self._lock:
+            rows = await asyncio.to_thread(
+                self._accessible_rows_sync,
+                owner_key,
+                limit=limit,
+                private_only=True,
+            )
+
+        return [
+            self._row_to_dict(row, owner_key)
+            for row in rows
+        ]
+
+    def _private_mutation_target(
+        self,
+        connection,
+        owner_key,
+        memory_id,
+        expected_updated_at,
+    ):
+        if owner_key not in self.HOUSEHOLD_USERS:
+            raise MemoryError("Verified ownership required.")
+
+        if type(memory_id) is not int or memory_id <= 0:
+            raise MemoryError("Invalid memory identifier.")
+
+        if (
+            not isinstance(expected_updated_at, str)
+            or not expected_updated_at
+            or len(expected_updated_at) > 64
+        ):
+            raise MemoryError("Invalid memory revision.")
+
+        row = connection.execute(
+            """
+            SELECT * FROM memories
+            WHERE id = ?
+              AND owner_key = ?
+              AND subject_key = ?
+              AND visibility = 'private'
+              AND retired_at IS NULL
+              AND (expires_at IS NULL OR expires_at > ?)
+              AND updated_at = ?
+            """,
+            (
+                memory_id,
+                owner_key,
+                owner_key,
+                self._utc_now(),
+                expected_updated_at,
+            ),
+        ).fetchone()
+
+        if row is None:
+            raise MemoryError(
+                "Memory unavailable or changed. "
+                "Retrieve it again before continuing."
+            )
+
+        return row
+
+    async def update_private_memory(
+        self,
+        owner_key: str,
+        memory_id: int,
+        expected_updated_at: str,
+        content: str,
+    ) -> dict[str, Any]:
+
+        if not isinstance(content, str):
+            raise MemoryError("Invalid memory content.")
+
+        content = self._clean_text(content)
+
+        if not content or len(content) > 2000:
+            raise MemoryError("Invalid memory content.")
+
+        async with self._lock:
+            with self._connect() as connection:
+                connection.execute("BEGIN IMMEDIATE")
+
+                row = self._private_mutation_target(
+                    connection,
+                    owner_key,
+                    memory_id,
+                    expected_updated_at,
+                )
+
+                now = self._utc_now()
+
+                if now <= row["updated_at"]:
+                    raise MemoryError(
+                        "Memory revision clock conflict."
+                    )
+
+                sensitivity = self._infer_sensitivity(
+                    row["category"],
+                    row["subject"],
+                    content,
+                )
+
+                visibility = self._validate_visibility(
+                    owner_key,
+                    owner_key,
+                    "private",
+                    sensitivity,
+                )
+
+                if visibility != "private":
+                    raise MemoryError(
+                        "Private visibility required."
+                    )
+
+                search_text = self._build_search_text(
+                    row["category"],
+                    row["subject"],
+                    content,
+                    owner_key,
+                    owner_key,
+                    "private",
+                )
+
+                self._record_history(
+                    connection,
+                    row,
+                    "updated",
+                    owner_key,
+                    now,
+                )
+
+                cursor = connection.execute(
+                    """
+                    UPDATE memories
+                    SET content = ?,
+                        search_text = ?,
+                        sensitivity = ?,
+                        updated_at = ?,
+                        updated_by = ?,
+                        source = 'explicit_user',
+                        confidence = 1.0,
+                        last_confirmed_at = ?
+                    WHERE id = ?
+                      AND owner_key = ?
+                      AND subject_key = ?
+                      AND visibility = 'private'
+                      AND retired_at IS NULL
+                      AND updated_at = ?
+                    """,
+                    (
+                        content,
+                        search_text,
+                        sensitivity,
+                        now,
+                        owner_key,
+                        now,
+                        memory_id,
+                        owner_key,
+                        owner_key,
+                        expected_updated_at,
+                    ),
+                )
+
+                if cursor.rowcount != 1:
+                    raise MemoryError(
+                        "Memory update conflict."
+                    )
+
+                updated = connection.execute(
+                    "SELECT * FROM memories WHERE id = ?",
+                    (memory_id,),
+                ).fetchone()
+
+                result = self._row_to_dict(
+                    updated, owner_key
+                )
+
+                connection.commit()
+
+        return result
+
+    async def retire_private_memory(
+        self,
+        owner_key: str,
+        memory_id: int,
+        expected_updated_at: str,
+    ) -> bool:
+
+        async with self._lock:
+            with self._connect() as connection:
+                connection.execute("BEGIN IMMEDIATE")
+
+                row = self._private_mutation_target(
+                    connection,
+                    owner_key,
+                    memory_id,
+                    expected_updated_at,
+                )
+
+                now = self._utc_now()
+
+                if now <= row["updated_at"]:
+                    raise MemoryError(
+                        "Memory revision clock conflict."
+                    )
+
+                self._record_history(
+                    connection,
+                    row,
+                    "retired",
+                    owner_key,
+                    now,
+                )
+
+                cursor = connection.execute(
+                    """
+                    UPDATE memories
+                    SET retired_at = ?,
+                        updated_at = ?,
+                        updated_by = ?
+                    WHERE id = ?
+                      AND owner_key = ?
+                      AND subject_key = ?
+                      AND visibility = 'private'
+                      AND retired_at IS NULL
+                      AND updated_at = ?
+                    """,
+                    (
+                        now,
+                        now,
+                        owner_key,
+                        memory_id,
+                        owner_key,
+                        owner_key,
+                        expected_updated_at,
+                    ),
+                )
+
+                if cursor.rowcount != 1:
+                    raise MemoryError(
+                        "Memory deletion conflict."
+                    )
+
+                connection.commit()
+
+        return True
+
     async def count(self, owner_key: str = "aaron") -> int:
         return len(await self.list_memories(limit=500, owner_key=owner_key))
 

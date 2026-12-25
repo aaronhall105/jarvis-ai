@@ -5,8 +5,15 @@ import re
 
 _REMEMBER = re.compile(
     r"^(?:(?:hey\s+)?jarvis[\s,:]+)?"
-    r"(?:(?:please|can you|could you)\s+)?"
-    r"remember(?:\s+that)?\s+"
+    r"(?:(?:please|can you|could you|would you)\s+)?"
+    r"(?:"
+    r"remember|rember|remeber|rememeber|"
+    r"don['’]t forget|do not forget|"
+    r"make a note|take a note|"
+    r"keep in mind|"
+    r"save to memory|store in memory|"
+    r"remember for next time"
+    r")(?:\s+that)?\s+"
     r"(?P<content>.+)$",
     re.IGNORECASE,
 )
@@ -268,7 +275,9 @@ def classify_memory_confirmation(user_text):
 
     text = user_text.strip().casefold()
 
-    text = text.rstrip(".!")
+    text = text.replace("’", "'")
+    text = re.sub(r"[,!.?]", " ", text)
+    text = " ".join(text.split())
 
     if text in {
         "confirm memory",
@@ -280,11 +289,16 @@ def classify_memory_confirmation(user_text):
         return "confirm"
 
     if text in {
+        "no",
+        "no thanks",
+        "cancel",
         "cancel memory",
         "cancel memory save",
-        "no, don't save it",
         "no don't save it",
+        "don't save it",
+        "do not save it",
         "do not save this memory",
+        "never mind",
     }:
         return "cancel"
 
@@ -319,15 +333,31 @@ def verify_proposal_confirmation(user_text, proposal_id):
 
 
 def memory_confirmation_prompt(proposal):
-    """Generate the exact confirmation prompt."""
+    """Present the exact proposed memory operation."""
 
-    return (
-        f"Save this private memory? "
-        f"Category: {proposal.category}. "
-        f"Subject: {proposal.subject}. "
-        f"Content: {proposal.content} "
-        f"Say 'Yes, save it' to confirm."
-    )
+    operation = getattr(proposal, "operation", "save")
+
+    if operation == "save":
+        return (
+            f"Would you like me to remember this? "
+            f"{proposal.content}"
+        )
+
+    if operation == "update":
+        return (
+            f"I currently remember: {proposal.previous_content}. "
+            f"Would you like me to change this to: "
+            f"{proposal.content}?"
+        )
+
+    if operation == "retire":
+        return (
+            f"Would you like me to stop remembering this? "
+            f"{proposal.previous_content}. "
+            f"A recoverable historical copy will remain."
+        )
+
+    raise ValueError("Unsupported memory operation")
 
 
 def verify_natural_confirmation(
@@ -355,10 +385,18 @@ def verify_natural_confirmation(
     confirmation = " ".join(confirmation.split())
 
     if confirmation not in {
+        "yes",
+        "yes please",
         "yes save it",
         "yes please save it",
+        "yes remember it",
+        "absolutely",
+        "go ahead",
+        "confirm",
         "confirm memory",
         "save it",
+        "please save it",
+        "remember it",
     }:
         return False
 
@@ -385,7 +423,16 @@ def verify_natural_confirmation(
     if not isinstance(result, tool_result_type):
         return False
 
-    if result.tool_name != "jarvis_personal_memory_remember":
+    expected_tool = {
+        "save": "jarvis_personal_memory_remember",
+        "update": "jarvis_personal_memory_update",
+        "retire": "jarvis_personal_memory_retire",
+    }.get(proposal.operation)
+
+    if expected_tool is None:
+        return False
+
+    if result.tool_name != expected_tool:
         return False
 
     if result.result.error:
@@ -400,4 +447,10 @@ def verify_natural_confirmation(
         and data.get("category") == proposal.category
         and data.get("subject") == proposal.subject
         and data.get("content") == proposal.content
+        and data.get("operation") == proposal.operation
+        and data.get("memory_id") == proposal.memory_id
+        and data.get("expected_updated_at")
+            == proposal.expected_updated_at
+        and data.get("previous_content")
+            == proposal.previous_content
     )

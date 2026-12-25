@@ -11,7 +11,13 @@ def sign_request(secret, subject, operation, payload):
     if not isinstance(secret, bytes) or len(secret) != 32:
         raise ValueError("Invalid signing credential")
 
-    if operation not in {"memory.search", "memory.save"}:
+    if operation not in {
+        "memory.search",
+        "memory.list",
+        "memory.save",
+        "memory.update",
+        "memory.retire",
+    }:
         raise ValueError("Operation not permitted")
 
     timestamp = int(time.time())

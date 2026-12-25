@@ -56,6 +56,40 @@ class PersonalSavePayload(BaseModel):
     )
 
 
+class PersonalListPayload(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+        strict=True,
+    )
+
+    limit: int = Field(
+        default=20,
+        ge=1,
+        le=100,
+    )
+
+
+class PersonalRetirePayload(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+        strict=True,
+    )
+
+    memory_id: int = Field(gt=0)
+
+    expected_updated_at: str = Field(
+        min_length=1,
+        max_length=64,
+    )
+
+
+class PersonalUpdatePayload(PersonalRetirePayload):
+    content: str = Field(
+        min_length=1,
+        max_length=2000,
+    )
+
+
 def create_personal_memory_router(
     service: PersonalMemoryService,
     verifier: PersonalRequestVerifier,
@@ -180,6 +214,71 @@ def create_personal_memory_router(
         return JSONResponse(
             result,
             headers={"Cache-Control": "no-store"},
+        )
+
+    async def management_operation(
+        request,
+        operation,
+        model,
+        handler,
+    ):
+        principal, payload = await authenticate(
+            request,
+            operation,
+        )
+
+        try:
+            data = model.model_validate(payload)
+
+            result = await handler(
+                principal,
+                **data.model_dump(),
+            )
+
+        except PersonalMemoryAccessDenied:
+            raise HTTPException(
+                status_code=403,
+                detail="Personal access denied.",
+            ) from None
+
+        except (ValidationError, ValueError, MemoryError):
+            raise HTTPException(
+                status_code=422,
+                detail="Memory operation could not be completed.",
+            ) from None
+
+        from fastapi.responses import JSONResponse
+
+        return JSONResponse(
+            result,
+            headers={"Cache-Control": "no-store"},
+        )
+
+    @router.post("/list")
+    async def list_memories(request: Request):
+        return await management_operation(
+            request,
+            "memory.list",
+            PersonalListPayload,
+            service.list_memories,
+        )
+
+    @router.post("/update")
+    async def update_memory(request: Request):
+        return await management_operation(
+            request,
+            "memory.update",
+            PersonalUpdatePayload,
+            service.update,
+        )
+
+    @router.post("/retire")
+    async def retire_memory(request: Request):
+        return await management_operation(
+            request,
+            "memory.retire",
+            PersonalRetirePayload,
+            service.retire,
         )
 
     return router

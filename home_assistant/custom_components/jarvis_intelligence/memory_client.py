@@ -266,3 +266,284 @@ class PersonalMemoryClient:
             raise PersonalMemoryError(
                 "Personal memory service unavailable"
             ) from None
+
+
+    async def _management_request(
+        self,
+        account_id,
+        operation,
+        payload,
+    ):
+        import json
+
+        routes = {
+            "memory.list": "list",
+            "memory.update": "update",
+            "memory.retire": "retire",
+        }
+
+        if operation not in routes:
+            raise PersonalMemoryError(
+                "Invalid memory operation"
+            )
+
+        backend_subject = self._accounts.get(account_id)
+
+        if backend_subject is None:
+            raise PersonalMemoryError(
+                "Personal memory access denied"
+            )
+
+        envelope = sign_request(
+            self._secret,
+            backend_subject,
+            operation,
+            payload,
+        )
+
+        url = (
+            "https://192.168.1.41:8443"
+            "/api/personal/v1/memory/"
+            + routes[operation]
+        )
+
+        timeout = aiohttp.ClientTimeout(
+            total=10,
+            connect=5,
+        )
+
+        try:
+            async with aiohttp.ClientSession(
+                timeout=timeout,
+                trust_env=False,
+            ) as session:
+
+                async with session.post(
+                    url,
+                    json=envelope,
+                    ssl=self._ssl,
+                    allow_redirects=False,
+                ) as response:
+
+                    if response.status != 200:
+                        raise PersonalMemoryError(
+                            "Memory operation rejected"
+                        )
+
+                    body = bytearray()
+
+                    async for chunk in response.content.iter_chunked(4096):
+                        if len(body) + len(chunk) > 262144:
+                            raise PersonalMemoryError(
+                                "Memory response exceeds limit"
+                            )
+
+                        body.extend(chunk)
+
+                    result = json.loads(body)
+
+                    if (
+                        not isinstance(result, dict)
+                        or result.get("success") is not True
+                    ):
+                        raise PersonalMemoryError(
+                            "Invalid memory response"
+                        )
+
+                    return result
+
+        except PersonalMemoryError:
+            raise
+        except Exception:
+            raise PersonalMemoryError(
+                "Personal memory service unavailable"
+            ) from None
+
+    @staticmethod
+    def _validate_record(record):
+        if not isinstance(record, dict):
+            raise PersonalMemoryError(
+                "Invalid memory record"
+            )
+
+        if (
+            type(record.get("id")) is not int
+            or record["id"] <= 0
+        ):
+            raise PersonalMemoryError(
+                "Invalid memory identifier"
+            )
+
+        for key, maximum in (
+            ("category", 50),
+            ("subject", 150),
+            ("content", 2000),
+            ("updated_at", 64),
+        ):
+            value = record.get(key)
+
+            if (
+                not isinstance(value, str)
+                or not value.strip()
+                or len(value) > maximum
+            ):
+                raise PersonalMemoryError(
+                    "Invalid memory record"
+                )
+
+        return {
+            key: record[key]
+            for key in (
+                "id",
+                "category",
+                "subject",
+                "content",
+                "updated_at",
+            )
+        }
+
+    @staticmethod
+    def _mutation_payload(
+        memory_id,
+        expected_updated_at,
+    ):
+        if type(memory_id) is not int or memory_id <= 0:
+            raise PersonalMemoryError(
+                "Invalid memory identifier"
+            )
+
+        if (
+            not isinstance(expected_updated_at, str)
+            or not expected_updated_at.strip()
+            or len(expected_updated_at) > 64
+        ):
+            raise PersonalMemoryError(
+                "Invalid memory revision"
+            )
+
+        return {
+            "memory_id": memory_id,
+            "expected_updated_at": expected_updated_at,
+        }
+
+    async def list_memories(self, account_id, limit=20):
+        if type(limit) is not int or not 1 <= limit <= 20:
+            raise PersonalMemoryError(
+                "Invalid memory result limit"
+            )
+
+        result = await self._management_request(
+            account_id,
+            "memory.list",
+            {"limit": limit},
+        )
+
+        rows = result.get("memories")
+
+        if (
+            not isinstance(rows, list)
+            or len(rows) > limit
+            or type(result.get("count")) is not int
+            or result["count"] != len(rows)
+        ):
+            raise PersonalMemoryError(
+                "Invalid memory listing"
+            )
+
+        memories = [
+            self._validate_record(row)
+            for row in rows
+        ]
+
+        if len({row["id"] for row in memories}) != len(memories):
+            raise PersonalMemoryError(
+                "Duplicate memory identifiers"
+            )
+
+        return {
+            "success": True,
+            "count": len(memories),
+            "memories": memories,
+            "possibly_truncated": len(memories) == limit,
+        }
+
+    async def update(
+        self,
+        account_id,
+        memory_id,
+        expected_updated_at,
+        content,
+    ):
+        payload = self._mutation_payload(
+            memory_id,
+            expected_updated_at,
+        )
+
+        if (
+            not isinstance(content, str)
+            or not content.strip()
+            or len(content) > 2000
+        ):
+            raise PersonalMemoryError(
+                "Invalid memory content"
+            )
+
+        payload["content"] = content.strip()
+
+        result = await self._management_request(
+            account_id,
+            "memory.update",
+            payload,
+        )
+
+        record = self._validate_record(
+            result.get("memory")
+        )
+
+        if (
+            record["id"] != memory_id
+            or record["content"] != payload["content"]
+            or record["updated_at"] == expected_updated_at
+        ):
+            raise PersonalMemoryError(
+                "Memory update could not be verified"
+            )
+
+        return {
+            "success": True,
+            "memory": record,
+        }
+
+    async def retire(
+        self,
+        account_id,
+        memory_id,
+        expected_updated_at,
+    ):
+        payload = self._mutation_payload(
+            memory_id,
+            expected_updated_at,
+        )
+
+        result = await self._management_request(
+            account_id,
+            "memory.retire",
+            payload,
+        )
+
+        if (
+            result.get("retired") is not True
+            or type(result.get("memory_id")) is not int
+            or result["memory_id"] != memory_id
+            or result.get("permanently_erased") is not False
+        ):
+            raise PersonalMemoryError(
+                "Memory retirement could not be verified"
+            )
+
+        return {
+            "success": True,
+            "retired": True,
+            "memory_id": memory_id,
+            "permanently_erased": False,
+        }

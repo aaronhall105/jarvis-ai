@@ -117,3 +117,98 @@ class PersonalMemoryService:
                 "content": row["content"],
             },
         }
+
+
+    @staticmethod
+    def _public_record(row):
+        return {
+            "id": row["id"],
+            "category": row["category"],
+            "subject": row["subject"],
+            "content": row["content"],
+            "updated_at": row["updated_at"],
+        }
+
+    async def list_memories(
+        self,
+        principal: Principal,
+        limit: int = 20,
+    ) -> dict:
+
+        owner = self._require(
+            principal,
+            Permission.MEMORY_READ,
+        )
+
+        if type(limit) is not int or not 1 <= limit <= 100:
+            raise ValueError("Invalid memory limit.")
+
+        rows = await self.engine.list_private_memories(
+            owner_key=owner,
+            limit=limit,
+        )
+
+        memories = [
+            self._public_record(row)
+            for row in rows
+            if row["owner_key"] == owner
+            and row["subject_key"] == owner
+            and row["visibility"] == "private"
+        ]
+
+        return {
+            "success": True,
+            "count": len(memories),
+            "memories": memories,
+            "limit": limit,
+        }
+
+    async def update(
+        self,
+        principal: Principal,
+        memory_id: int,
+        expected_updated_at: str,
+        content: str,
+    ) -> dict:
+
+        owner = self._require(
+            principal,
+            Permission.MEMORY_WRITE,
+        )
+
+        row = await self.engine.update_private_memory(
+            owner_key=owner,
+            memory_id=memory_id,
+            expected_updated_at=expected_updated_at,
+            content=content,
+        )
+
+        return {
+            "success": True,
+            "memory": self._public_record(row),
+        }
+
+    async def retire(
+        self,
+        principal: Principal,
+        memory_id: int,
+        expected_updated_at: str,
+    ) -> dict:
+
+        owner = self._require(
+            principal,
+            Permission.MEMORY_WRITE,
+        )
+
+        retired = await self.engine.retire_private_memory(
+            owner_key=owner,
+            memory_id=memory_id,
+            expected_updated_at=expected_updated_at,
+        )
+
+        return {
+            "success": retired,
+            "retired": retired,
+            "memory_id": memory_id,
+            "permanently_erased": False,
+        }

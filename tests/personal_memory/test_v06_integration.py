@@ -1,0 +1,526 @@
+"""Isolated conversational memory integration regression test."""
+
+import ast
+import asyncio
+import importlib
+import secrets
+import sys
+import tempfile
+import uuid
+
+from pathlib import Path
+from types import SimpleNamespace as NS
+
+import httpx
+from fastapi import FastAPI
+
+from app.memory_engine import MemoryEngine
+from app.personal_memory_service import PersonalMemoryService
+from app.personal_memory_api import create_personal_memory_router
+from app.personal_request_auth import (
+    PersonalRequestVerifier,
+    sign_request,
+)
+from app.personal_replay_store import PersonalReplayStore
+from app.identity_policy import Permission
+
+ROOT = Path("/development")
+BASE = ROOT / (
+    "home_assistant/custom_components/jarvis_intelligence"
+)
+
+sys.path.insert(0, str(BASE))
+
+auth = importlib.import_module("memory_authorisation")
+pending = importlib.import_module("pending_memory")
+metadata = importlib.import_module("memory_metadata")
+
+
+class ContextVariable:
+    def __init__(self):
+        self.value = None
+
+    def get(self):
+        return self.value
+
+
+class UserContent:
+    role = "user"
+
+    def __init__(self, content):
+        self.content = content
+
+
+class AssistantContent:
+    role = "assistant"
+    tool_calls = None
+
+    def __init__(self, content):
+        self.content = content
+
+
+class ToolResultContent:
+    def __init__(self, name, result):
+        self.tool_name = name
+        self.result = result
+
+
+class ToolResult:
+    def __init__(self, data, error=False):
+        self.data = data
+        self.error = error
+
+
+class Session:
+    def __init__(self, account):
+        self.user_id = account
+        self.conversation_id = uuid.uuid4().hex
+        self.in_use = 1
+        self.callbacks = []
+
+    def async_on_cleanup(self, callback):
+        self.callbacks.append(callback)
+
+
+class PersonalMemoryError(Exception):
+    pass
+
+
+class Client:
+    """Test transport using the real signed backend API."""
+
+    def __init__(self, http, secret, bindings):
+        self.http = http
+        self.secret = secret
+        self.bindings = bindings
+
+    def account_allowed(self, account):
+        return account in self.bindings
+
+    async def call(self, account, operation, payload):
+        if account not in self.bindings:
+            raise PersonalMemoryError("Unknown account")
+
+        envelope = sign_request(
+            self.secret,
+            self.bindings[account],
+            "memory." + operation,
+            payload,
+        )
+
+        response = await self.http.post(
+            "/api/personal/v1/memory/" + operation,
+            json=envelope,
+        )
+
+        if response.status_code != 200:
+            raise PersonalMemoryError(
+                str(response.status_code)
+            )
+
+        return response.json()
+
+    @staticmethod
+    def _validate_record(record):
+        assert type(record["id"]) is int
+        assert record["updated_at"]
+        return record
+
+    async def search(self, account, query, limit=5):
+        return await self.call(
+            account, "search",
+            {"query": query, "limit": limit},
+        )
+
+    async def list_memories(self, account, limit=20):
+        return await self.call(
+            account, "list", {"limit": limit},
+        )
+
+    async def save(self, account, category, subject, content):
+        return await self.call(
+            account, "save",
+            {
+                "category": category,
+                "subject": subject,
+                "content": content,
+            },
+        )
+
+    async def update(
+        self, account, memory_id,
+        expected_updated_at, content,
+    ):
+        return await self.call(
+            account, "update",
+            {
+                "memory_id": memory_id,
+                "expected_updated_at": expected_updated_at,
+                "content": content,
+            },
+        )
+
+    async def retire(
+        self, account, memory_id, expected_updated_at,
+    ):
+        return await self.call(
+            account, "retire",
+            {
+                "memory_id": memory_id,
+                "expected_updated_at": expected_updated_at,
+            },
+        )
+
+
+async def main():
+    with tempfile.TemporaryDirectory() as directory:
+        root = Path(directory)
+        secret = secrets.token_bytes(32)
+
+        account = "1" * 32
+        other = "2" * 32
+
+        subject = "a" * 32
+        other_subject = "b" * 32
+
+        verifier = PersonalRequestVerifier(
+            secret,
+            {
+                subject: "aaron",
+                other_subject: "amber",
+            },
+            {
+                subject: frozenset({
+                    Permission.MEMORY_READ,
+                    Permission.MEMORY_WRITE,
+                }),
+                other_subject: frozenset({
+                    Permission.MEMORY_READ,
+                }),
+            },
+            replay_store=PersonalReplayStore(
+                root / "replay.db"
+            ),
+        )
+
+        engine = MemoryEngine(root / "memory.db")
+
+        app = FastAPI()
+
+        app.include_router(
+            create_personal_memory_router(
+                PersonalMemoryService(engine),
+                verifier,
+            )
+        )
+
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app),
+            base_url="http://isolated",
+        ) as http:
+
+            client = Client(
+                http,
+                secret,
+                {
+                    account: subject,
+                    other: other_subject,
+                },
+            )
+
+            session = Session(account)
+
+            current_session = ContextVariable()
+            current_session.value = session
+
+            current_chat_log = ContextVariable()
+
+            async def get_user(user_id):
+                return NS(
+                    id=user_id,
+                    is_active=True,
+                    system_generated=False,
+                )
+
+            hass = NS(
+                auth=NS(async_get_user=get_user),
+                data={
+                    "jarvis_intelligence": {
+                        "memory_client": client,
+                        "memory_write_enabled": True,
+                    },
+                    "chat_session": {
+                        session.conversation_id: session,
+                    },
+                },
+            )
+
+            namespace = {
+                "llm": NS(
+                    Tool=object,
+                    ToolResult=ToolResult,
+                    ToolAnnotations=lambda **kw: NS(**kw),
+                ),
+                "probatio": NS(Schema=lambda value: value),
+                "DOMAIN": "jarvis_intelligence",
+                "DATA_CHAT_SESSION": "chat_session",
+                "current_session": current_session,
+                "current_chat_log": current_chat_log,
+                "UserContent": UserContent,
+                "AssistantContent": AssistantContent,
+                "ToolResultContent": ToolResultContent,
+                "PersonalMemoryError": PersonalMemoryError,
+                "PendingMemoryRegistry":
+                    pending.PendingMemoryRegistry,
+                "normalise_memory_metadata":
+                    metadata.normalise_memory_metadata,
+            }
+
+            for name in (
+                "get_current_user_request",
+                "get_current_memory_request",
+                "MemoryWriteRegistry",
+                "memory_confirmation_prompt",
+                "verify_natural_confirmation",
+                "classify_memory_confirmation",
+            ):
+                namespace[name] = getattr(auth, name)
+
+            tree = ast.parse(
+                (BASE / "llm_api.py").read_text()
+            )
+
+            names = {
+                "authorised_memory_account",
+                "prepare_memory_mutation",
+                "PersonalMemoryRememberTool",
+                "PersonalMemoryConfirmTool",
+                "PersonalMemoryCancelTool",
+                "PersonalMemoryListTool",
+                "PersonalMemoryUpdateTool",
+                "PersonalMemoryRetireTool",
+            }
+
+            nodes = [
+                node for node in tree.body
+                if getattr(node, "name", None) in names
+            ]
+
+            assert len(nodes) == len(names)
+
+            exec(
+                compile(
+                    ast.Module(
+                        body=nodes,
+                        type_ignores=[],
+                    ),
+                    "<native-tools>",
+                    "exec",
+                ),
+                namespace,
+            )
+
+            log = NS(
+                conversation_id=session.conversation_id,
+                turn_active=True,
+                content=[NS(role="system")],
+            )
+
+            current_chat_log.value = log
+
+            def turn(text):
+                context = NS(
+                    platform="openai_conversation",
+                    context=NS(
+                        id=uuid.uuid4().hex,
+                        user_id=account,
+                        parent_id=None,
+                    ),
+                )
+
+                log.turn_start = len(log.content)
+                log.content.append(UserContent(text))
+                log.llm_input_provided_index = len(
+                    log.content
+                )
+                log.llm_api = NS(llm_context=context)
+
+                return context
+
+            async def invoke(name, args, context):
+                tool = namespace[name]()
+
+                return await tool.async_call(
+                    hass,
+                    NS(tool_args=args),
+                    context,
+                )
+
+            def present(tool_name, proposal):
+                assert not proposal.error, proposal.data
+                assert proposal.data["saved"] is False
+
+                log.content.extend([
+                    ToolResultContent(
+                        tool_name, proposal
+                    ),
+                    AssistantContent(
+                        proposal.data["confirmation_prompt"]
+                    ),
+                ])
+
+            proposal = await invoke(
+                "PersonalMemoryRememberTool",
+                {
+                    "category": "preference",
+                    "subject": "Favourite colour",
+                },
+                turn("Rember my favourite colour is purple"),
+            )
+
+            present(
+                "jarvis_personal_memory_remember",
+                proposal,
+            )
+
+            assert (
+                await client.list_memories(account)
+            )["count"] == 0
+
+            print("PASS: Proposal does not save prematurely")
+
+            result = await invoke(
+                "PersonalMemoryConfirmTool",
+                {},
+                turn("Yes"),
+            )
+
+            assert not result.error, result.data
+            assert result.data["saved"] is True
+
+            memory_id = result.data["memory"]["id"]
+
+            print("PASS: Misspelling and simple Yes confirmation")
+
+            proposal = await invoke(
+                "PersonalMemoryUpdateTool",
+                {"memory_id": memory_id},
+                turn("Change my favourite colour to green"),
+            )
+
+            present(
+                "jarvis_personal_memory_update",
+                proposal,
+            )
+
+            result = await invoke(
+                "PersonalMemoryConfirmTool",
+                {},
+                turn("Go ahead"),
+            )
+
+            assert not result.error, result.data
+            assert result.data["updated"] is True
+            assert result.data["memory"]["id"] == memory_id
+
+            print("PASS: Conversational correction")
+
+            result = await invoke(
+                "PersonalMemoryListTool",
+                {},
+                turn("What do you remember about me?"),
+            )
+
+            assert not result.error, result.data
+            assert result.data["count"] == 1
+            assert (
+                result.data["memories"][0]["content"]
+                == "green"
+            )
+
+            print("PASS: Conversational memory listing")
+
+            proposal = await invoke(
+                "PersonalMemoryRetireTool",
+                {"memory_id": memory_id},
+                turn("Forget my favourite colour"),
+            )
+
+            present(
+                "jarvis_personal_memory_retire",
+                proposal,
+            )
+
+            result = await invoke(
+                "PersonalMemoryCancelTool",
+                {},
+                turn("No"),
+            )
+
+            assert result.data["cancelled"] is True
+            assert (
+                await client.list_memories(account)
+            )["count"] == 1
+
+            print("PASS: Natural cancellation preserves memory")
+
+            proposal = await invoke(
+                "PersonalMemoryRetireTool",
+                {"memory_id": memory_id},
+                turn("Forget my favourite colour"),
+            )
+
+            present(
+                "jarvis_personal_memory_retire",
+                proposal,
+            )
+
+            confirmation = turn("Yes")
+
+            results = await asyncio.gather(*[
+                invoke(
+                    "PersonalMemoryConfirmTool",
+                    {},
+                    confirmation,
+                )
+                for _ in range(20)
+            ])
+
+            assert sum(
+                result.data.get("retired") is True
+                for result in results
+            ) == 1
+
+            print("PASS: Exactly one concurrent retirement")
+
+            assert (
+                await client.list_memories(account)
+            )["count"] == 0
+
+            assert not (
+                await client.search(
+                    account, "favourite colour"
+                )
+            )["memories"]
+
+            print("PASS: Retired memory excluded from recall")
+
+            assert (
+                await client.list_memories(other)
+            )["count"] == 0
+
+            print("PASS: Account isolation preserved")
+
+            history = await engine.history(
+                memory_id, owner_key="aaron"
+            )
+
+            assert len(history) >= 2
+
+            print("PASS: Revision history retained")
+
+            print("ALL V0.6 INTEGRATION TESTS PASSED")
+
+
+if __name__ == "__main__":
+    asyncio.run(main())

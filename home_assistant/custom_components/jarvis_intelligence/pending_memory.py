@@ -17,6 +17,10 @@ class PendingMemory:
     subject: str
     content: str
     expires_at: float
+    operation: str = "save"
+    memory_id: int | None = None
+    expected_updated_at: str | None = None
+    previous_content: str | None = None
 
 
 class PendingMemoryRegistry:
@@ -45,7 +49,46 @@ class PendingMemoryRegistry:
         category,
         subject,
         content,
+        *,
+        operation="save",
+        memory_id=None,
+        expected_updated_at=None,
+        previous_content=None,
     ):
+        if operation not in {"save", "update", "retire"}:
+            raise ValueError("Invalid memory operation")
+
+        if operation == "save":
+            if any(
+                value is not None
+                for value in (
+                    memory_id,
+                    expected_updated_at,
+                    previous_content,
+                )
+            ):
+                raise ValueError("Unexpected mutation target")
+        else:
+            if type(memory_id) is not int or memory_id <= 0:
+                raise ValueError("Invalid memory identifier")
+
+            if (
+                not isinstance(expected_updated_at, str)
+                or not expected_updated_at.strip()
+                or len(expected_updated_at) > 64
+            ):
+                raise ValueError("Invalid memory revision")
+
+            if (
+                not isinstance(previous_content, str)
+                or not previous_content.strip()
+                or len(previous_content) > 2000
+            ):
+                raise ValueError("Invalid previous memory")
+
+            if operation == "retire" and content != previous_content:
+                raise ValueError("Retirement content mismatch")
+
         if not all(
             isinstance(value, str) and value.strip()
             for value in (
@@ -93,6 +136,10 @@ class PendingMemoryRegistry:
                 subject=subject,
                 content=content,
                 expires_at=now + self._ttl,
+                operation=operation,
+                memory_id=memory_id,
+                expected_updated_at=expected_updated_at,
+                previous_content=previous_content,
             )
 
             self._pending[key] = proposal
