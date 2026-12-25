@@ -31,12 +31,44 @@ def create_app():
         (config / "accounts.json").read_text()
     )
 
-    # Initial deployment permits reads only.
+    write_enabled = (
+        os.environ.get(
+            "JARVIS_PERSONAL_MEMORY_WRITE_ENABLED", "false"
+        ).lower() == "true"
+    )
+
+    if not isinstance(accounts, dict) or not accounts:
+        raise RuntimeError("Invalid account configuration")
+
+    allowed_permissions = {"memory.read"}
+
+    if write_enabled:
+        allowed_permissions.add("memory.write")
+
     for account in accounts.values():
-        if account.get("permissions") != ["memory.read"]:
-            raise RuntimeError(
-                "Only read permissions are currently permitted"
+        if not isinstance(account, dict):
+            raise RuntimeError("Invalid account binding")
+
+        grants = account.get("permissions")
+
+        if (
+            not isinstance(grants, list)
+            or not grants
+            or any(
+                not isinstance(grant, str)
+                or grant not in allowed_permissions
+                for grant in grants
             )
+            or "memory.read" not in grants
+        ):
+            raise RuntimeError(
+                "Invalid or disabled memory permissions"
+            )
+
+    write_available = any(
+        "memory.write" in account["permissions"]
+        for account in accounts.values()
+    )
 
     settings = Settings(
         _env_file=None,
@@ -51,7 +83,7 @@ def create_app():
 
     app = FastAPI(
         title="Jarvis Personal Memory",
-        version="0.3.0",
+        version="0.5.0",
         docs_url=None,
         redoc_url=None,
         openapi_url=None,
@@ -66,10 +98,10 @@ def create_app():
     async def health():
         return {
             "service": "jarvis-personal-memory",
-            "version": "0.3.0",
+            "version": "0.5.0",
             "status": "healthy",
             "persistent_storage": True,
-            "access": "read-only",
+            "access": "read-write" if write_available else "read-only",
         }
 
     return app
