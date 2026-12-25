@@ -8223,15 +8223,55 @@ async def realtime_voice_websocket(
     )
 
 
+def _authenticate_legacy_ai_request(
+    request: TextCommandRequest,
+    authorization: str | None,
+    admin_token: str | None,
+) -> tuple[TextCommandRequest, bool]:
+    """Bind legacy AI requests to a server-owned identity."""
+
+    principal = _require_mobile_integration_principal(
+        authorization
+    )
+
+    if principal not in {"aaron", "amber"}:
+        raise HTTPException(
+            status_code=403,
+            detail="AI account access denied.",
+        )
+
+    verified_admin = bool(
+        principal == "aaron"
+        and _privileged_admin_token_valid(admin_token)
+    )
+
+    authenticated_request = request.model_copy(
+        update={
+            "user_id": principal,
+            "user_name": principal.capitalize(),
+            "user_is_admin": verified_admin,
+        }
+    )
+
+    return authenticated_request, verified_admin
+
+
 @app.post("/api/assistant/ai")
 async def assistant_ai(
     request: TextCommandRequest,
     x_jarvis_admin_token: str | None = Header(default=None),
+    authorization: str | None = Header(default=None),
 ) -> dict[str, object]:
+    request, privilege_verified = _authenticate_legacy_ai_request(
+        request,
+        authorization,
+        x_jarvis_admin_token,
+    )
+
     try:
         return await _execute_ai_request(
             request,
-            privilege_verified=(_privileged_admin_token_valid(x_jarvis_admin_token)),
+            privilege_verified=privilege_verified,
         )
     except AIEngineError as exc:
         raise HTTPException(
@@ -8244,10 +8284,15 @@ async def assistant_ai(
 async def assistant_ai_stream(
     request: TextCommandRequest,
     x_jarvis_admin_token: str | None = Header(default=None),
+    authorization: str | None = Header(default=None),
 ) -> StreamingResponse:
     """Stream Jarvis text deltas as newline-delimited JSON."""
 
-    privilege_verified = _privileged_admin_token_valid(x_jarvis_admin_token)
+    request, privilege_verified = _authenticate_legacy_ai_request(
+        request,
+        authorization,
+        x_jarvis_admin_token,
+    )
 
     async def stream_events() -> AsyncIterator[str]:
         queue: asyncio.Queue[dict[str, object] | None] = asyncio.Queue(maxsize=256)
