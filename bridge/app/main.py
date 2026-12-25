@@ -8389,17 +8389,17 @@ async def assistant_ai_stream(
 @app.get("/api/conversations")
 async def list_conversations(
     limit: int = 50,
-    user_id: str | None = None,
-    user_name: str | None = None,
+    authorization: str | None = Header(default=None),
 ) -> dict[str, object]:
-    actor = UserContext.from_request(
-        user_id=user_id,
-        user_name=user_name,
-        user_is_admin=False,
-        device_id=None,
-        voice_mode=False,
+    principal = _require_mobile_integration_principal(
+        authorization
     )
-    prefix = f"usr:{actor.user_key}:"
+    if principal not in {"aaron", "amber"}:
+        raise HTTPException(
+            status_code=403,
+            detail="Conversation access denied.",
+        )
+    prefix = f"usr:{principal}:"
     stored_items = await conversations.list_conversations(
         limit=limit,
         conversation_id_prefix=prefix,
@@ -8421,19 +8421,19 @@ async def list_conversations(
 async def get_conversation(
     conversation_id: str,
     limit: int = 100,
-    user_id: str | None = None,
-    user_name: str | None = None,
+    authorization: str | None = Header(default=None),
 ) -> dict[str, object]:
-    actor = UserContext.from_request(
-        user_id=user_id,
-        user_name=user_name,
-        user_is_admin=False,
-        device_id=None,
-        voice_mode=False,
+    principal = _require_mobile_integration_principal(
+        authorization
     )
+    if principal not in {"aaron", "amber"}:
+        raise HTTPException(
+            status_code=403,
+            detail="Conversation access denied.",
+        )
     external_conversation_id, storage_conversation_id = scope_conversation_id(
         conversation_id,
-        actor.user_key,
+        principal,
     )
     conversation = await conversations.get_conversation(storage_conversation_id)
     if conversation is None:
@@ -8467,19 +8467,19 @@ async def get_conversation(
 @app.delete("/api/conversations/{conversation_id}")
 async def delete_conversation(
     conversation_id: str,
-    user_id: str | None = None,
-    user_name: str | None = None,
+    authorization: str | None = Header(default=None),
 ) -> dict[str, object]:
-    actor = UserContext.from_request(
-        user_id=user_id,
-        user_name=user_name,
-        user_is_admin=False,
-        device_id=None,
-        voice_mode=False,
+    principal = _require_mobile_integration_principal(
+        authorization
     )
+    if principal not in {"aaron", "amber"}:
+        raise HTTPException(
+            status_code=403,
+            detail="Conversation access denied.",
+        )
     external_conversation_id, storage_conversation_id = scope_conversation_id(
         conversation_id,
-        actor.user_key,
+        principal,
     )
     existing = await conversations.get_conversation(storage_conversation_id)
     if existing is None:
