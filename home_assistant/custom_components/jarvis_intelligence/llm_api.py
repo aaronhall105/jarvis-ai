@@ -27,6 +27,7 @@ from .memory_authorisation import (
 from .memory_client import PersonalMemoryError
 from .pending_memory import PendingMemoryRegistry
 from .memory_metadata import normalise_memory_metadata
+from .memory_candidates import extract_memory_candidate
 from homeassistant.helpers import llm
 
 
@@ -1088,6 +1089,216 @@ class PersonalMemoryRetireTool(llm.Tool):
         )
 
 
+class PersonalMemorySuggestTool(llm.Tool):
+
+    name = "jarvis_personal_memory_suggest"
+    title = "Jarvis Memory Suggestion"
+
+    description = (
+        "Consider remembering useful long-term information "
+        "explicitly stated by the current user, such as stable "
+        "preferences, employment, projects and routines. "
+        "Do not use for questions, temporary circumstances, "
+        "credentials or sensitive information. "
+        "The original user message determines the candidate. "
+        "If a confirmation_prompt is returned, repeat it exactly. "
+        "Never claim a suggestion has already been saved. "
+        "Avoid interrupting unrelated tasks with suggestions."
+    )
+
+    integration = DOMAIN
+    parameters = probatio.Schema({})
+
+    annotations = llm.ToolAnnotations(
+        read_only=False,
+        destructive=False,
+        idempotent=False,
+        open_world=False,
+    )
+
+    async def async_call(
+        self, hass, tool_input, llm_context
+    ):
+        def denied(message):
+            return llm.ToolResult(
+                data={
+                    "success": False,
+                    "saved": False,
+                    "message": message,
+                },
+                error=True,
+            )
+
+        account = await authorised_memory_account(
+            hass, llm_context
+        )
+
+        if account is None or tool_input.tool_args:
+            return denied("Personal access denied.")
+
+        request = get_current_user_request(
+            account,
+            llm_context.context,
+            current_session.get(),
+            current_chat_log.get(),
+            UserContent,
+        )
+
+        if request is None:
+            return denied("Active user request required.")
+
+        candidate = extract_memory_candidate(
+            request["content"]
+        )
+
+        if candidate is None:
+            return llm.ToolResult(
+                data={
+                    "success": True,
+                    "suggested": False,
+                    "saved": False,
+                }
+            )
+
+        client = hass.data[DOMAIN].get("memory_client")
+
+        if client is None:
+            return denied("Memory service unavailable.")
+
+        try:
+            result = await client.list_memories(
+                account, limit=20
+            )
+
+            if result.get("possibly_truncated"):
+                return denied(
+                    "Memory collection requires a more "
+                    "specific review before suggesting changes."
+                )
+
+            matches = [
+                client._validate_record(row)
+                for row in result["memories"]
+                if row["category"] == candidate["category"]
+                and row["subject"].casefold()
+                    == candidate["subject"].casefold()
+            ]
+
+        except PersonalMemoryError:
+            return denied("Memory retrieval failed.")
+
+        if len(matches) > 1:
+            return denied("Multiple matching memories exist.")
+
+        if await authorised_memory_account(
+            hass, llm_context
+        ) != account:
+            return denied("Personal authorisation changed.")
+
+        current = get_current_user_request(
+            account,
+            llm_context.context,
+            current_session.get(),
+            current_chat_log.get(),
+            UserContent,
+        )
+
+        if current != request:
+            return denied("Conversation context changed.")
+
+        def normalise(value):
+            return " ".join(
+                value.casefold().strip().rstrip(".!?").split()
+            )
+
+        extra = {}
+
+        if matches:
+            memory = matches[0]
+
+            if normalise(memory["content"]) == normalise(
+                candidate["content"]
+            ):
+                return llm.ToolResult(
+                    data={
+                        "success": True,
+                        "suggested": False,
+                        "saved": False,
+                        "already_known": True,
+                    }
+                )
+
+            extra = {
+                "operation": "update",
+                "memory_id": memory["id"],
+                "expected_updated_at": memory["updated_at"],
+                "previous_content": memory["content"],
+            }
+
+        registry = hass.data[DOMAIN].setdefault(
+            "memory_write_registry",
+            MemoryWriteRegistry(),
+        )
+
+        pending = hass.data[DOMAIN].setdefault(
+            "pending_memory",
+            PendingMemoryRegistry(),
+        )
+
+        if registry.consume(
+            request, request["content"]
+        ) is None:
+            return denied("Request already processed.")
+
+        session = current_session.get()
+
+        def cleanup():
+            registry.release_session(
+                account, request["conversation_id"]
+            )
+            pending.cancel(
+                account, request["conversation_id"]
+            )
+
+        session.async_on_cleanup(cleanup)
+
+        try:
+            proposal = pending.create(
+                account,
+                request["conversation_id"],
+                request["turn_id"],
+                candidate["category"],
+                candidate["subject"],
+                candidate["content"],
+                **extra,
+            )
+        except ValueError:
+            return denied(
+                "Confirm or cancel the existing proposal first."
+            )
+
+        return llm.ToolResult(
+            data={
+                "success": True,
+                "suggested": True,
+                "saved": False,
+                "operation": proposal.operation,
+                "proposal_id": proposal.proposal_id,
+                "category": proposal.category,
+                "subject": proposal.subject,
+                "content": proposal.content,
+                "memory_id": proposal.memory_id,
+                "expected_updated_at": proposal.expected_updated_at,
+                "previous_content": proposal.previous_content,
+                "confirmation_prompt": memory_confirmation_prompt(
+                    proposal
+                ),
+                "confirmation_command": "Yes",
+                "expires_in_seconds": 120,
+            }
+        )
+
+
 class JarvisIntelligenceAPI(llm.API):
     """Expose native Jarvis tools to conversation agents."""
 
@@ -1106,6 +1317,7 @@ class JarvisIntelligenceAPI(llm.API):
             tools.append(PersonalMemoryUpdateTool())
             tools.append(PersonalMemoryRetireTool())
             tools.append(PersonalMemoryRememberTool())
+            tools.append(PersonalMemorySuggestTool())
             tools.append(PersonalMemoryConfirmTool())
             tools.append(PersonalMemoryCancelTool())
 

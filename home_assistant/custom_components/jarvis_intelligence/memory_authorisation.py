@@ -432,7 +432,14 @@ def verify_natural_confirmation(
     if expected_tool is None:
         return False
 
-    if result.tool_name != expected_tool:
+    allowed_tools = {expected_tool}
+
+    if proposal.operation in {"save", "update"}:
+        allowed_tools.add(
+            "jarvis_personal_memory_suggest"
+        )
+
+    if result.tool_name not in allowed_tools:
         return False
 
     if result.result.error:

@@ -34,6 +34,7 @@ sys.path.insert(0, str(BASE))
 auth = importlib.import_module("memory_authorisation")
 pending = importlib.import_module("pending_memory")
 metadata = importlib.import_module("memory_metadata")
+candidates = importlib.import_module("memory_candidates")
 
 
 class ContextVariable:
@@ -272,6 +273,8 @@ async def main():
                 "PersonalMemoryError": PersonalMemoryError,
                 "PendingMemoryRegistry":
                     pending.PendingMemoryRegistry,
+                "extract_memory_candidate":
+                    candidates.extract_memory_candidate,
                 "normalise_memory_metadata":
                     metadata.normalise_memory_metadata,
             }
@@ -294,6 +297,7 @@ async def main():
                 "authorised_memory_account",
                 "prepare_memory_mutation",
                 "PersonalMemoryRememberTool",
+                "PersonalMemorySuggestTool",
                 "PersonalMemoryConfirmTool",
                 "PersonalMemoryCancelTool",
                 "PersonalMemoryListTool",
@@ -518,6 +522,95 @@ async def main():
             assert len(history) >= 2
 
             print("PASS: Revision history retained")
+
+            proposal = await invoke(
+                "PersonalMemorySuggestTool",
+                {},
+                turn("My favourite food is pizza"),
+            )
+
+            present(
+                "jarvis_personal_memory_suggest",
+                proposal,
+            )
+
+            assert (
+                await client.list_memories(account)
+            )["count"] == 0
+
+            print("PASS: Automatic suggestion requires consent")
+
+            result = await invoke(
+                "PersonalMemoryConfirmTool",
+                {},
+                turn("Yes"),
+            )
+
+            assert not result.error, result.data
+            assert result.data["saved"] is True
+
+            print("PASS: Confirmed automatic memory saved")
+
+            result = await invoke(
+                "PersonalMemorySuggestTool",
+                {},
+                turn("My favourite food is pizza"),
+            )
+
+            assert not result.error, result.data
+            assert result.data["already_known"] is True
+
+            print("PASS: Duplicate suggestion suppressed")
+
+            proposal = await invoke(
+                "PersonalMemorySuggestTool",
+                {},
+                turn("My favourite food is pasta"),
+            )
+
+            present(
+                "jarvis_personal_memory_suggest",
+                proposal,
+            )
+
+            assert proposal.data["operation"] == "update"
+
+            rows = await client.list_memories(account)
+
+            assert rows["memories"][0]["content"] == (
+                "My favourite food is pizza"
+            )
+
+            print("PASS: Conflicting information requires consent")
+
+            result = await invoke(
+                "PersonalMemoryConfirmTool",
+                {},
+                turn("Yes"),
+            )
+
+            assert not result.error, result.data
+            assert result.data["updated"] is True
+
+            rows = await client.list_memories(account)
+
+            assert rows["count"] == 1
+            assert rows["memories"][0]["content"] == (
+                "My favourite food is pasta"
+            )
+
+            print("PASS: Confirmed automatic memory correction")
+
+            result = await invoke(
+                "PersonalMemorySuggestTool",
+                {},
+                turn("I am tired today"),
+            )
+
+            assert not result.error, result.data
+            assert result.data["suggested"] is False
+
+            print("PASS: Temporary information not suggested")
 
             print("ALL V0.6 INTEGRATION TESTS PASSED")
 
