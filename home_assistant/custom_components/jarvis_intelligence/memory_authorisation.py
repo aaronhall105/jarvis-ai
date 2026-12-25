@@ -162,7 +162,7 @@ def get_current_user_request(
 
 
 class MemoryWriteRegistry:
-    """Prevent repeated memory writes within authenticated turns."""
+    """Session-scoped single-use memory authorisation."""
 
     def __init__(self, capacity=10000):
         import threading
@@ -170,6 +170,13 @@ class MemoryWriteRegistry:
         self._lock = threading.Lock()
         self._consumed = set()
         self._capacity = capacity
+
+    def release_session(self, account, conversation_id):
+        with self._lock:
+            self._consumed = {
+                key for key in self._consumed
+                if key[:2] != (account, conversation_id)
+            }
 
     def consume(self, request, proposed_content):
         if not isinstance(request, dict):
@@ -198,7 +205,6 @@ class MemoryWriteRegistry:
             self._consumed.add(key)
 
             return request["content"]
-
 
 
 def get_current_memory_request(

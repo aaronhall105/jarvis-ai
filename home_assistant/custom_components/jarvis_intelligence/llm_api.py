@@ -3,7 +3,10 @@
 import probatio
 
 from homeassistant.core import HomeAssistant
-from homeassistant.helpers.chat_session import current_session
+from homeassistant.helpers.chat_session import (
+    DATA_CHAT_SESSION,
+    current_session,
+)
 
 from homeassistant.components.conversation.chat_log import (
     current_chat_log,
@@ -23,6 +26,7 @@ from .memory_authorisation import (
 
 from .memory_client import PersonalMemoryError
 from .pending_memory import PendingMemoryRegistry
+from .memory_metadata import normalise_memory_metadata
 from homeassistant.helpers import llm
 
 
@@ -130,7 +134,22 @@ async def authorised_memory_account(hass, llm_context):
     if session is None or session.user_id != context.user_id:
         return None
 
+    sessions = hass.data.get(DATA_CHAT_SESSION, {})
+
+    if (
+        sessions.get(session.conversation_id) is not session
+        or session.in_use < 1
+    ):
+        return None
+
     user = await hass.auth.async_get_user(context.user_id)
+
+    if (
+        current_session.get() is not session
+        or sessions.get(session.conversation_id) is not session
+        or session.in_use < 1
+    ):
+        return None
 
     if user is None:
         return None
@@ -316,6 +335,18 @@ class PersonalMemoryRememberTool(llm.Tool):
                 error=True,
             )
 
+        try:
+            category, subject = normalise_memory_metadata(
+                category,
+                subject,
+                request["content"],
+            )
+        except ValueError:
+            return llm.ToolResult(
+                data={"success": False, "saved": False},
+                error=True,
+            )
+
         registry = hass.data[DOMAIN].setdefault(
             "memory_write_registry",
             MemoryWriteRegistry(),
@@ -333,6 +364,20 @@ class PersonalMemoryRememberTool(llm.Tool):
             "pending_memory",
             PendingMemoryRegistry(),
         )
+
+        session = current_session.get()
+
+        def cleanup():
+            registry.release_session(
+                account,
+                request["conversation_id"],
+            )
+            pending.cancel(
+                account,
+                request["conversation_id"],
+            )
+
+        session.async_on_cleanup(cleanup)
 
         try:
             proposal = pending.create(
@@ -382,7 +427,7 @@ class PersonalMemoryConfirmTool(llm.Tool):
         "Validate the user's explicit confirmation of "
         "the immediately preceding memory proposal. "
         "Use when the user says Yes, save it. "
-        "Diagnostic mode only: no permanent write occurs."
+        "Save only after trusted confirmation and when permanent writing is enabled. Report the actual storage result."
     )
 
     integration = DOMAIN
@@ -460,16 +505,81 @@ class PersonalMemoryConfirmTool(llm.Tool):
                 error=True,
             )
 
+        if not hass.data[DOMAIN].get(
+            "memory_write_enabled", False
+        ):
+            return llm.ToolResult(
+                data={
+                    "success": True,
+                    "confirmed": True,
+                    "saved": False,
+                    "mode": "diagnostic",
+                    "message": (
+                        "Memory confirmation verified. "
+                        "Permanent writing remains disabled."
+                    ),
+                }
+            )
+
+        client = hass.data[DOMAIN].get("memory_client")
+
+        if client is None:
+            return llm.ToolResult(
+                data={
+                    "success": False,
+                    "confirmed": True,
+                    "saved": False,
+                    "message": "Memory service unavailable.",
+                },
+                error=True,
+            )
+
+        try:
+            result = await client.save(
+                account,
+                proposal.category,
+                proposal.subject,
+                proposal.content,
+            )
+        except PersonalMemoryError:
+            return llm.ToolResult(
+                data={
+                    "success": False,
+                    "confirmed": True,
+                    "saved": None,
+                    "message": (
+                        "Memory storage could not be verified. "
+                        "Search for the memory before retrying."
+                    ),
+                },
+                error=True,
+            )
+
+        memory = result.get("memory", {})
+
+        if (
+            result.get("success") is not True
+            or memory.get("category") != proposal.category
+            or memory.get("subject") != proposal.subject
+            or memory.get("content") != proposal.content
+        ):
+            return llm.ToolResult(
+                data={
+                    "success": False,
+                    "saved": None,
+                    "message": (
+                        "Stored memory could not be verified."
+                    ),
+                },
+                error=True,
+            )
+
         return llm.ToolResult(
             data={
                 "success": True,
                 "confirmed": True,
-                "saved": False,
-                "mode": "diagnostic",
-                "message": (
-                    "Memory confirmation verified. "
-                    "Permanent writing remains disabled."
-                ),
+                "saved": True,
+                "memory": memory,
             }
         )
 
