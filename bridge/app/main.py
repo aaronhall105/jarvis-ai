@@ -63,6 +63,7 @@ from app.home_experience import HomeExperienceService
 from app.room_occupancy import RoomOccupancyEngine, RoomOccupancyPolicy
 from app.logging_config import configure_logging
 from app.memory_engine import MemoryEngine
+from app.personal_memory_setup import configure_personal_memory
 from app.person_room_context import (
     resolve_person_room,
     room_followup_person,
@@ -5771,6 +5772,25 @@ app = FastAPI(
     version=CORE_APPLICATION_VERSION,
     lifespan=lifespan,
 )
+
+try:
+    personal_memory_registered = configure_personal_memory(
+        app,
+        settings,
+        memory,
+        data_directory,
+    )
+except Exception:
+    personal_memory_registered = False
+    logger.error(
+        "Personal memory API disabled: configuration failed."
+    )
+
+logger.info(
+    "Personal memory API registered: %s",
+    personal_memory_registered,
+)
+
 
 
 def _liveness_payload() -> dict[str, str]:

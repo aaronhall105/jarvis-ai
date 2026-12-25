@@ -1,5 +1,7 @@
 from functools import lru_cache
 
+from pydantic import SecretStr
+
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -46,6 +48,12 @@ class Settings(BaseSettings):
     # Protects direct memory REST endpoints. Internal AI memory access
     # remains user-scoped and does not use this token.
     jarvis_memory_admin_token: str = ""
+
+    # Dedicated personal assistant memory access.
+    # Disabled until secure deployment is configured.
+    jarvis_personal_memory_enabled: bool = False
+    jarvis_personal_memory_secret: SecretStr = SecretStr("")
+    jarvis_personal_memory_accounts: str = "{}"
 
     jarvis_admin_mode_enabled: bool = False
     jarvis_admin_confirmation_ttl_seconds: int = 900
