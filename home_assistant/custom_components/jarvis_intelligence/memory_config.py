@@ -51,3 +51,44 @@ def load_memory_client(config_directory):
         ca_path,
         accounts,
     )
+
+
+
+def load_memory_write_enabled(config_directory):
+    """Load explicit opt-in for permanent memory writing."""
+
+    import json
+    import stat
+    from pathlib import Path
+
+    path = (
+        Path(config_directory)
+        / "jarvis_intelligence_tls"
+        / "memory_policy.json"
+    )
+
+    try:
+        if path.is_symlink():
+            return False
+
+        info = path.stat()
+
+        if not stat.S_ISREG(info.st_mode):
+            return False
+
+        if info.st_mode & 0o077:
+            return False
+
+        if info.st_size > 4096:
+            return False
+
+        policy = json.loads(path.read_text())
+
+        return (
+            isinstance(policy, dict)
+            and set(policy) == {"write_enabled"}
+            and policy["write_enabled"] is True
+        )
+
+    except (OSError, ValueError, TypeError):
+        return False

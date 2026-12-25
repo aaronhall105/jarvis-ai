@@ -6,7 +6,10 @@ from homeassistant.core import HomeAssistant
 from homeassistant.helpers import llm
 
 from .llm_api import JarvisIntelligenceAPI
-from .memory_config import load_memory_client
+from .memory_config import (
+    load_memory_client,
+    load_memory_write_enabled,
+)
 
 
 DOMAIN = "jarvis_intelligence"
@@ -32,9 +35,23 @@ async def async_setup(
             "personal memory disabled."
         )
 
+    write_enabled = (
+        memory_client is not None
+        and await hass.async_add_executor_job(
+            load_memory_write_enabled,
+            hass.config.config_dir,
+        )
+    )
+
     hass.data[DOMAIN] = {
         "memory_client": memory_client,
+        "memory_write_enabled": write_enabled,
     }
+
+    _LOGGER.info(
+        "Jarvis permanent memory writing enabled=%s",
+        write_enabled,
+    )
 
     api = JarvisIntelligenceAPI(
         hass=hass,
