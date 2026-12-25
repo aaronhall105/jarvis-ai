@@ -651,14 +651,26 @@ class MemoryEngine:
         category: str,
         subject: str,
         content: str,
-        owner_key: str = "aaron",
+        owner_key: str | None = None,
         subject_key: str | None = None,
         visibility: str | None = None,
         sensitivity: str | None = None,
         source: str = "explicit_user",
         confidence: float = 1.0,
         expires_at: str | None = None,
+        *,
+        private_only: bool = False,
     ) -> dict[str, Any]:
+        if private_only:
+            if owner_key not in self.HOUSEHOLD_USERS:
+                raise MemoryError("Verified ownership is required.")
+            if subject_key not in (None, owner_key):
+                raise MemoryError("Cross-user memory writes are forbidden.")
+            if visibility not in (None, "private"):
+                raise MemoryError("Only private memory writes are permitted.")
+            subject_key = owner_key
+            visibility = "private"
+
         owner = self._owner(owner_key)
         category = self._normalise(category)
         subject = self._clean_text(subject)
@@ -727,6 +739,28 @@ class MemoryEngine:
 
         async with self._lock:
             with self._connect() as connection:
+                if private_only:
+                    connection.execute("BEGIN IMMEDIATE")
+                    conflict = connection.execute(
+                        """
+                        SELECT id FROM memories
+                        WHERE owner_key = ?
+                          AND category = ?
+                          AND lower(subject) = lower(?)
+                          AND (
+                              subject_key IS NOT ?
+                              OR visibility IS NOT 'private'
+                          )
+                        LIMIT 1
+                        """,
+                        (owner, category, subject, owner),
+                    ).fetchone()
+
+                    if conflict is not None:
+                        raise MemoryError(
+                            "Memory conflicts with an existing record."
+                        )
+
                 existing = self._find_existing_for_save(
                     connection,
                     owner_key=owner,
@@ -832,17 +866,43 @@ class MemoryEngine:
         requester_key: str,
         *,
         limit: int = 1000,
+        private_only: bool = False,
     ) -> list[sqlite3.Row]:
         safe_limit = max(1, min(int(limit), 2000))
+
+        if private_only and requester_key not in self.HOUSEHOLD_USERS:
+            return []
+
         with self._connect() as connection:
-            rows = connection.execute(
-                """SELECT * FROM memories
-                   WHERE retired_at IS NULL
-                     AND (expires_at IS NULL OR expires_at > ?)
-                   ORDER BY updated_at DESC LIMIT ?""",
-                (self._utc_now(), safe_limit),
-            ).fetchall()
-        return [row for row in rows if self._can_view(row, requester_key)]
+            if private_only:
+                rows = connection.execute(
+                    """SELECT * FROM memories
+                       WHERE retired_at IS NULL
+                         AND (expires_at IS NULL OR expires_at > ?)
+                         AND owner_key = ?
+                         AND subject_key = ?
+                         AND visibility = 'private'
+                       ORDER BY updated_at DESC LIMIT ?""",
+                    (
+                        self._utc_now(),
+                        requester_key,
+                        requester_key,
+                        safe_limit,
+                    ),
+                ).fetchall()
+            else:
+                rows = connection.execute(
+                    """SELECT * FROM memories
+                       WHERE retired_at IS NULL
+                         AND (expires_at IS NULL OR expires_at > ?)
+                       ORDER BY updated_at DESC LIMIT ?""",
+                    (self._utc_now(), safe_limit),
+                ).fetchall()
+
+        return [
+            row for row in rows
+            if self._can_view(row, requester_key)
+        ]
 
     async def list_memories(
         self,
@@ -935,8 +995,13 @@ class MemoryEngine:
         self,
         query: str,
         limit: int = 8,
-        owner_key: str = "aaron",
+        owner_key: str | None = None,
+        *,
+        private_only: bool = False,
     ) -> list[dict[str, Any]]:
+        if private_only and owner_key not in self.HOUSEHOLD_USERS:
+            return []
+
         requester = self._owner(owner_key)
         query = self._normalise(query)
         safe_limit = max(1, min(int(limit), 20))
@@ -950,6 +1015,7 @@ class MemoryEngine:
                 self._accessible_rows_sync,
                 requester,
                 limit=2000,
+                private_only=private_only,
             )
 
         ranked: list[tuple[int, str, sqlite3.Row]] = []
