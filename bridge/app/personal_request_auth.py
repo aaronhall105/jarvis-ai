@@ -86,6 +86,8 @@ class PersonalRequestVerifier:
         secret,
         account_bindings,
         account_permissions,
+        *,
+        replay_store=None,
     ):
         if not isinstance(secret, bytes) or len(secret) < 32:
             raise ValueError(
@@ -99,6 +101,7 @@ class PersonalRequestVerifier:
             for key, value in account_permissions.items()
         }
 
+        self.replay_store = replay_store
         self.nonces = {}
         self.lock = threading.Lock()
 
@@ -213,6 +216,13 @@ class PersonalRequestVerifier:
 
             if abs(now - timestamp) > 30:
                 deny()
+
+            if self.replay_store is not None:
+                if not self.replay_store.claim(
+                    nonce, timestamp + 30, now
+                ):
+                    deny()
+                return principal
 
             self.nonces = {
                 key: expiry
