@@ -115,6 +115,31 @@ def get_current_user_request(
     if not chat_log.turn_active:
         return None
 
+    if getattr(session, "in_use", 0) < 1:
+        return None
+
+    active_api = getattr(chat_log, "llm_api", None)
+
+    if active_api is None:
+        return None
+
+    active_llm_context = getattr(
+        active_api, "llm_context", None
+    )
+
+    if active_llm_context is None:
+        return None
+
+    active_context = getattr(
+        active_llm_context, "context", None
+    )
+
+    if active_context is not context:
+        return None
+
+    if active_context.user_id != account:
+        return None
+
     start = chat_log.turn_start
     boundary = chat_log.llm_input_provided_index
 
