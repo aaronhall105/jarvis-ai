@@ -236,6 +236,7 @@ class PersonalMemoryClient:
         routes = {
             "memory.list": "list",
             "memory.exact": "exact",
+            "memory.context": "context",
             "memory.update": "update",
             "memory.retire": "retire",
         }
@@ -405,6 +406,49 @@ class PersonalMemoryClient:
             "has_more": has_more,
             "next_cursor": cursor,
             "possibly_truncated": has_more,
+        }
+
+    async def contextual_search(
+        self,
+        account_id,
+        query,
+    ):
+        if not isinstance(query, str) or not query.strip() or len(query) > 500:
+            raise PersonalMemoryError("Invalid contextual query")
+
+        result = await self._management_request(
+            account_id,
+            "memory.context",
+            {"query": query},
+        )
+
+        rows = result.get("memories")
+        count = result.get("count")
+
+        if (
+            not isinstance(rows, list)
+            or len(rows) > 3
+            or type(count) is not int
+            or count != len(rows)
+        ):
+            raise PersonalMemoryError("Invalid contextual response")
+
+        memories = [self._validate_record(row) for row in rows]
+
+        ids = [row["id"] for row in memories]
+
+        if len(set(ids)) != len(ids):
+            raise PersonalMemoryError("Duplicate contextual records")
+
+        size = sum(len(row[key]) for row in memories for key in ("category", "subject", "content"))
+
+        if size > 1500:
+            raise PersonalMemoryError("Contextual response exceeds budget")
+
+        return {
+            "success": True,
+            "count": len(memories),
+            "memories": memories,
         }
 
     async def find_exact(self, account_id, subject, category=None):

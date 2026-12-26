@@ -75,6 +75,18 @@ class PersonalListPayload(BaseModel):
     )
 
 
+class PersonalContextPayload(BaseModel):
+    model_config = ConfigDict(
+        strict=True,
+        extra="forbid",
+    )
+
+    query: str = Field(
+        min_length=1,
+        max_length=500,
+    )
+
+
 class PersonalExactPayload(BaseModel):
     model_config = ConfigDict(
         extra="forbid",
@@ -270,6 +282,15 @@ def create_personal_memory_router(
         return JSONResponse(
             result,
             headers={"Cache-Control": "no-store"},
+        )
+
+    @router.post("/context")
+    async def contextual_search(request: Request):
+        return await management_operation(
+            request,
+            "memory.context",
+            PersonalContextPayload,
+            service.contextual_search,
         )
 
     @router.post("/list")

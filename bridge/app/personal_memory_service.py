@@ -75,6 +75,30 @@ class PersonalMemoryService:
             "memories": memories,
         }
 
+    async def contextual_search(
+        self,
+        principal: Principal,
+        query: str,
+    ) -> dict:
+        owner = self._require(
+            principal,
+            Permission.MEMORY_READ,
+        )
+
+        if not isinstance(query, str) or not query.strip() or len(query) > 500:
+            raise ValueError("Invalid contextual query.")
+
+        memories = await self.engine.search_contextual_memories(
+            owner_key=owner,
+            query=query,
+        )
+
+        return {
+            "success": True,
+            "count": len(memories),
+            "memories": memories,
+        }
+
     async def save(
         self,
         principal: Principal,

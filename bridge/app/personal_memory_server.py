@@ -68,7 +68,7 @@ def create_app():
 
     app = FastAPI(
         title="Jarvis Personal Memory",
-        version="0.6.1",
+        version="0.7.0",
         docs_url=None,
         redoc_url=None,
         openapi_url=None,
@@ -81,7 +81,7 @@ def create_app():
     async def health():
         return {
             "service": "jarvis-personal-memory",
-            "version": "0.6.1",
+            "version": "0.7.0",
             "status": "healthy",
             "persistent_storage": True,
             "access": "read-write" if write_available else "read-only",

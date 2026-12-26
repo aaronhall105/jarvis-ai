@@ -995,6 +995,114 @@ class MemoryEngine:
             score += 12
         return score, len(matched)
 
+    def _contextual_rows_sync(self, owner_key):
+        """Retrieve eligible private, non-sensitive records."""
+
+        if owner_key not in self.HOUSEHOLD_USERS:
+            return []
+
+        with self._connect() as connection:
+            rows = connection.execute(
+                """
+                SELECT * FROM memories
+                WHERE owner_key = ?
+                  AND subject_key = ?
+                  AND visibility = 'private'
+                  AND sensitivity = 'normal'
+                  AND retired_at IS NULL
+                  AND (expires_at IS NULL OR expires_at > ?)
+                ORDER BY updated_at DESC, id DESC
+                LIMIT 2000
+                """,
+                (
+                    owner_key,
+                    owner_key,
+                    self._utc_now(),
+                ),
+            ).fetchall()
+
+        return [
+            row
+            for row in rows
+            if self._can_view(row, owner_key)
+            and self._infer_sensitivity(
+                row["category"],
+                row["subject"],
+                row["content"],
+            )
+            == "normal"
+        ]
+
+    async def search_contextual_memories(
+        self,
+        owner_key,
+        query,
+    ):
+        """Return bounded, relevant personal context."""
+
+        from .contextual_memory_ranking import relevance_score
+
+        if owner_key not in self.HOUSEHOLD_USERS:
+            raise MemoryError("Invalid memory owner")
+
+        if not isinstance(query, str) or not query.strip() or len(query) > 500:
+            raise MemoryError("Invalid contextual query")
+
+        async with self._lock:
+            rows = await asyncio.to_thread(
+                self._contextual_rows_sync,
+                owner_key,
+            )
+
+        ranked = []
+
+        for row in rows:
+            record = dict(row)
+            score = relevance_score(query, record)
+
+            if score < 25:
+                continue
+
+            ranked.append(
+                (
+                    score,
+                    str(row["updated_at"]),
+                    int(row["id"]),
+                    record,
+                )
+            )
+
+        ranked.sort(
+            key=lambda item: item[:3],
+            reverse=True,
+        )
+
+        results = []
+        remaining = 1500
+
+        for score, _, _, record in ranked:
+            if len(results) >= 3:
+                break
+
+            size = sum(len(str(record[key])) for key in ("category", "subject", "content"))
+
+            if size > remaining:
+                continue
+
+            results.append(
+                {
+                    "id": record["id"],
+                    "category": record["category"],
+                    "subject": record["subject"],
+                    "content": record["content"],
+                    "updated_at": record["updated_at"],
+                }
+            )
+
+            remaining -= size
+
+        return results
+
     async def search(
         self,
         query: str,

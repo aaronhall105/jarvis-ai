@@ -5,6 +5,7 @@ import logging
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers import llm
 
+from .context_registry import ContextRetrievalRegistry
 from .llm_api import JarvisIntelligenceAPI
 from .memory_config import (
     load_memory_client,
@@ -39,6 +40,7 @@ async def async_setup(
 
     hass.data[DOMAIN] = {
         "memory_client": memory_client,
+        "context_registry": ContextRetrievalRegistry(),
         "memory_write_enabled": write_enabled,
     }
 

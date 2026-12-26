@@ -15,6 +15,7 @@ def sign_request(secret, subject, operation, payload):
         "memory.search",
         "memory.list",
         "memory.exact",
+        "memory.context",
         "memory.save",
         "memory.update",
         "memory.retire",

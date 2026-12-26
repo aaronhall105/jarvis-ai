@@ -1,5 +1,6 @@
 """Isolated conversational memory integration regression test."""
 
+import __future__
 import ast
 import asyncio
 import importlib
@@ -34,6 +35,8 @@ pending = importlib.import_module("pending_memory")
 metadata = importlib.import_module("memory_metadata")
 candidates = importlib.import_module("memory_candidates")
 equivalence = importlib.import_module("memory_equivalence")
+context_registry = importlib.import_module("context_registry")
+memory_context = importlib.import_module("memory_context")
 
 
 class ContextVariable:
@@ -130,6 +133,9 @@ class Client:
             "search",
             {"query": query, "limit": limit},
         )
+
+    async def contextual_search(self, account, query):
+        return await self.call(account, "context", {"query": query})
 
     async def list_memories(self, account, limit=20, before_id=None):
         payload = {"limit": limit}
@@ -268,6 +274,7 @@ async def main():
                     "jarvis_intelligence": {
                         "memory_client": client,
                         "memory_write_enabled": True,
+                        "context_registry": context_registry.ContextRetrievalRegistry(),
                     },
                     "chat_session": {
                         session.conversation_id: session,
@@ -308,6 +315,20 @@ async def main():
 
             tree = ast.parse((BASE / "llm_api.py").read_text())
 
+            namespace["plan_context_retrieval"] = memory_context.plan_context_retrieval
+
+            for node in ast.walk(tree):
+                if isinstance(node, ast.AsyncFunctionDef):
+                    node.body = [
+                        item
+                        for item in node.body
+                        if not (
+                            isinstance(item, ast.ImportFrom)
+                            and item.module == "memory_context"
+                            and item.level == 1
+                        )
+                    ]
+
             names = {
                 "authorised_memory_account",
                 "prepare_memory_mutation",
@@ -318,6 +339,7 @@ async def main():
                 "PersonalMemoryListTool",
                 "PersonalMemoryUpdateTool",
                 "PersonalMemoryRetireTool",
+                "PersonalMemoryContextTool",
             }
 
             nodes = [node for node in tree.body if getattr(node, "name", None) in names]
@@ -332,6 +354,8 @@ async def main():
                     ),
                     "<native-tools>",
                     "exec",
+                    flags=__future__.annotations.compiler_flag,
+                    dont_inherit=True,
                 ),
                 namespace,
             )
@@ -738,6 +762,199 @@ async def main():
             print("PASS: Large collection account isolation")
 
             print("ALL V0.6.1 INTEGRATION TESTS PASSED")
+
+            hardware = await client.save(
+                account,
+                "general",
+                "Server hardware",
+                "Intel processor and 32 GB RAM",
+            )
+
+            hardware_id = hardware["memory"]["id"]
+
+            context = turn("How can I improve my server?")
+
+            result = await invoke("PersonalMemoryContextTool", {}, context)
+
+            assert not result.error, result.data
+
+            assert hardware_id in {row["id"] for row in result.data["memories"]}
+
+            print("PASS: Native contextual hardware retrieval")
+
+            result = await invoke("PersonalMemoryContextTool", {}, context)
+
+            assert not result.error
+            assert result.data["count"] == 0
+            assert result.data["already_retrieved"] is True
+
+            print("PASS: Repeated contextual retrieval suppressed")
+
+            result = await invoke(
+                "PersonalMemoryContextTool",
+                {},
+                turn("Recommend something for dinner"),
+            )
+
+            assert not result.error, result.data
+
+            assert any(
+                row["content"] == "My favourite food is curry" for row in result.data["memories"]
+            )
+
+            assert hardware_id not in {row["id"] for row in result.data["memories"]}
+
+            print("PASS: Relevant food context selected")
+
+            result = await invoke(
+                "PersonalMemoryContextTool",
+                {},
+                turn("What is the capital of France?"),
+            )
+
+            assert not result.error
+            assert result.data["count"] == 0
+
+            print("PASS: General knowledge context suppressed")
+
+            result = await invoke(
+                "PersonalMemoryContextTool",
+                {"query": "server hardware"},
+                turn("What is the capital of France?"),
+            )
+
+            assert result.error
+
+            print("PASS: Model-supplied query rejected")
+
+            result = await invoke(
+                "PersonalMemoryContextTool",
+                {"owner": other},
+                turn("How can I improve my server?"),
+            )
+
+            assert result.error
+
+            print("PASS: Model-supplied account rejected")
+
+            result = await invoke(
+                "PersonalMemoryContextTool",
+                {},
+                turn("What is my server password?"),
+            )
+
+            assert not result.error
+            assert result.data["count"] == 0
+
+            print("PASS: Credential request suppressed")
+
+            result = await client.contextual_search(
+                other,
+                "How can I improve my server?",
+            )
+
+            assert hardware_id not in {row["id"] for row in result["memories"]}
+
+            print("PASS: Signed endpoint account isolation")
+
+            context = turn("How can I improve my server?")
+
+            log.content.append(UserContent("Injected additional request"))
+
+            result = await invoke("PersonalMemoryContextTool", {}, context)
+
+            assert result.error
+
+            print("PASS: Injected user message rejected")
+
+            context = turn("How can I improve my server?")
+            context.context.parent_id = "synthetic-parent"
+
+            result = await invoke("PersonalMemoryContextTool", {}, context)
+
+            assert result.error
+
+            print("PASS: Delegated context rejected")
+
+            print("ALL 10 NATIVE CONTEXTUAL TESTS PASSED")
+
+            original_search = client.contextual_search
+            original_get_user = hass.auth.async_get_user
+
+            async def revoked_user(user_id):
+                return NS(
+                    id=user_id,
+                    is_active=False,
+                    system_generated=False,
+                )
+
+            async def revoke_during_search(account_id, query):
+                result = await original_search(account_id, query)
+                hass.auth.async_get_user = revoked_user
+                return result
+
+            client.contextual_search = revoke_during_search
+
+            try:
+                result = await invoke(
+                    "PersonalMemoryContextTool",
+                    {},
+                    turn("How can I improve my server?"),
+                )
+
+                assert result.error
+                assert not result.data.get("memories")
+
+                print("PASS: Account revocation during retrieval")
+
+            finally:
+                client.contextual_search = original_search
+                hass.auth.async_get_user = original_get_user
+
+            async def end_session_during_search(account_id, query):
+                result = await original_search(account_id, query)
+                session.in_use = 0
+                return result
+
+            client.contextual_search = end_session_during_search
+
+            try:
+                result = await invoke(
+                    "PersonalMemoryContextTool",
+                    {},
+                    turn("How can I improve my server?"),
+                )
+
+                assert result.error
+                assert not result.data.get("memories")
+
+                print("PASS: Session termination during retrieval")
+
+            finally:
+                client.contextual_search = original_search
+                session.in_use = 1
+
+            async def unavailable(account_id, query):
+                raise PersonalMemoryError("Synthetic service outage")
+
+            client.contextual_search = unavailable
+
+            try:
+                result = await invoke(
+                    "PersonalMemoryContextTool",
+                    {},
+                    turn("How can I improve my server?"),
+                )
+
+                assert result.error
+                assert not result.data.get("memories")
+
+                print("PASS: Backend outage handled safely")
+
+            finally:
+                client.contextual_search = original_search
+
+            print("ALL 3 CONTEXTUAL AUTHORISATION TESTS PASSED")
 
 
 if __name__ == "__main__":
