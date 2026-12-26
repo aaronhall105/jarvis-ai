@@ -305,9 +305,7 @@ def _extract_pdf_document(
     data: bytes, *, filename: str, limits: DocumentLimits
 ) -> DocumentExtraction:
     with apply_configuration(_bounded_pdf_configuration()):
-        return _extract_pdf_document_bounded(
-            data, filename=filename, limits=limits
-        )
+        return _extract_pdf_document_bounded(data, filename=filename, limits=limits)
 
 
 def _extract_pdf_document_bounded(
