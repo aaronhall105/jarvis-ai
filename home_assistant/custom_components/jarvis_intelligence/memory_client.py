@@ -8,10 +8,7 @@ import aiohttp
 from .request_signing import sign_request
 
 
-MEMORY_URL = (
-    "https://192.168.1.41:8443"
-    "/api/personal/v1/memory/search"
-)
+MEMORY_URL = "https://192.168.1.41:8443/api/personal/v1/memory/search"
 
 
 class PersonalMemoryError(Exception):
@@ -19,15 +16,12 @@ class PersonalMemoryError(Exception):
 
 
 class PersonalMemoryClient:
-
     def __init__(self, secret, ca_file, account_bindings):
         if not isinstance(secret, bytes) or len(secret) != 32:
             raise ValueError("Invalid memory credential")
 
         self._secret = secret
-        self._ssl = ssl.create_default_context(
-            cafile=str(ca_file)
-        )
+        self._ssl = ssl.create_default_context(cafile=str(ca_file))
 
         self._accounts = dict(account_bindings)
 
@@ -48,9 +42,7 @@ class PersonalMemoryClient:
         subject = self._accounts.get(account_id)
 
         if subject is None:
-            raise PersonalMemoryError(
-                "Personal memory access denied"
-            )
+            raise PersonalMemoryError("Personal memory access denied")
 
         if not isinstance(query, str):
             raise PersonalMemoryError("Invalid memory query")
@@ -83,18 +75,14 @@ class PersonalMemoryClient:
                 timeout=timeout,
                 trust_env=False,
             ) as session:
-
                 async with session.post(
                     MEMORY_URL,
                     json=envelope,
                     ssl=self._ssl,
                     allow_redirects=False,
                 ) as response:
-
                     if response.status != 200:
-                        raise PersonalMemoryError(
-                            "Personal memory request rejected"
-                        )
+                        raise PersonalMemoryError("Personal memory request rejected")
 
                     body = bytearray()
 
@@ -102,9 +90,7 @@ class PersonalMemoryClient:
                         body.extend(chunk)
 
                         if len(body) > 65536:
-                            raise PersonalMemoryError(
-                                "Memory response exceeds limit"
-                            )
+                            raise PersonalMemoryError("Memory response exceeds limit")
 
                     import json
 
@@ -115,22 +101,16 @@ class PersonalMemoryClient:
                         or result.get("success") is not True
                         or not isinstance(result.get("memories"), list)
                     ):
-                        raise PersonalMemoryError(
-                            "Invalid memory response"
-                        )
+                        raise PersonalMemoryError("Invalid memory response")
 
                     memories = result["memories"]
 
                     if len(memories) > limit:
-                        raise PersonalMemoryError(
-                            "Invalid memory result count"
-                        )
+                        raise PersonalMemoryError("Invalid memory result count")
 
                     for item in memories:
                         if not isinstance(item, dict):
-                            raise PersonalMemoryError(
-                                "Invalid memory record"
-                            )
+                            raise PersonalMemoryError("Invalid memory record")
 
                     return {
                         "success": True,
@@ -141,18 +121,13 @@ class PersonalMemoryClient:
         except PersonalMemoryError:
             raise
         except Exception:
-            raise PersonalMemoryError(
-                "Personal memory service unavailable"
-            ) from None
-
+            raise PersonalMemoryError("Personal memory service unavailable") from None
 
     async def save(self, account_id, category, subject, content):
         backend_subject = self._accounts.get(account_id)
 
         if backend_subject is None:
-            raise PersonalMemoryError(
-                "Personal memory access denied"
-            )
+            raise PersonalMemoryError("Personal memory access denied")
 
         payload = {}
 
@@ -162,16 +137,12 @@ class PersonalMemoryClient:
             ("content", content, 2000),
         ):
             if not isinstance(value, str):
-                raise PersonalMemoryError(
-                    "Invalid memory information"
-                )
+                raise PersonalMemoryError("Invalid memory information")
 
             value = value.strip()
 
             if not value or len(value) > maximum:
-                raise PersonalMemoryError(
-                    "Invalid memory information"
-                )
+                raise PersonalMemoryError("Invalid memory information")
 
             payload[key] = value
 
@@ -192,19 +163,14 @@ class PersonalMemoryClient:
                 timeout=timeout,
                 trust_env=False,
             ) as session:
-
                 async with session.post(
-                    "https://192.168.1.41:8443"
-                    "/api/personal/v1/memory/save",
+                    "https://192.168.1.41:8443/api/personal/v1/memory/save",
                     json=envelope,
                     ssl=self._ssl,
                     allow_redirects=False,
                 ) as response:
-
                     if response.status != 200:
-                        raise PersonalMemoryError(
-                            "Memory creation rejected"
-                        )
+                        raise PersonalMemoryError("Memory creation rejected")
 
                     body = bytearray()
 
@@ -212,9 +178,7 @@ class PersonalMemoryClient:
                         body.extend(chunk)
 
                         if len(body) > 16384:
-                            raise PersonalMemoryError(
-                                "Memory response exceeds limit"
-                            )
+                            raise PersonalMemoryError("Memory response exceeds limit")
 
                     import json
 
@@ -225,9 +189,7 @@ class PersonalMemoryClient:
                         or result.get("success") is not True
                         or not isinstance(result.get("memory"), dict)
                     ):
-                        raise PersonalMemoryError(
-                            "Invalid memory creation response"
-                        )
+                        raise PersonalMemoryError("Invalid memory creation response")
 
                     memory = result["memory"]
 
@@ -243,9 +205,7 @@ class PersonalMemoryClient:
                             )
                         )
                     ):
-                        raise PersonalMemoryError(
-                            "Invalid saved memory record"
-                        )
+                        raise PersonalMemoryError("Invalid saved memory record")
 
                     return {
                         "success": True,
@@ -263,10 +223,7 @@ class PersonalMemoryClient:
         except PersonalMemoryError:
             raise
         except Exception:
-            raise PersonalMemoryError(
-                "Personal memory service unavailable"
-            ) from None
-
+            raise PersonalMemoryError("Personal memory service unavailable") from None
 
     async def _management_request(
         self,
@@ -278,22 +235,18 @@ class PersonalMemoryClient:
 
         routes = {
             "memory.list": "list",
-            "memory.exact": "list",
+            "memory.exact": "exact",
             "memory.update": "update",
             "memory.retire": "retire",
         }
 
         if operation not in routes:
-            raise PersonalMemoryError(
-                "Invalid memory operation"
-            )
+            raise PersonalMemoryError("Invalid memory operation")
 
         backend_subject = self._accounts.get(account_id)
 
         if backend_subject is None:
-            raise PersonalMemoryError(
-                "Personal memory access denied"
-            )
+            raise PersonalMemoryError("Personal memory access denied")
 
         envelope = sign_request(
             self._secret,
@@ -302,11 +255,7 @@ class PersonalMemoryClient:
             payload,
         )
 
-        url = (
-            "https://192.168.1.41:8443"
-            "/api/personal/v1/memory/"
-            + routes[operation]
-        )
+        url = "https://192.168.1.41:8443/api/personal/v1/memory/" + routes[operation]
 
         timeout = aiohttp.ClientTimeout(
             total=10,
@@ -318,62 +267,42 @@ class PersonalMemoryClient:
                 timeout=timeout,
                 trust_env=False,
             ) as session:
-
                 async with session.post(
                     url,
                     json=envelope,
                     ssl=self._ssl,
                     allow_redirects=False,
                 ) as response:
-
                     if response.status != 200:
-                        raise PersonalMemoryError(
-                            "Memory operation rejected"
-                        )
+                        raise PersonalMemoryError("Memory operation rejected")
 
                     body = bytearray()
 
                     async for chunk in response.content.iter_chunked(4096):
                         if len(body) + len(chunk) > 262144:
-                            raise PersonalMemoryError(
-                                "Memory response exceeds limit"
-                            )
+                            raise PersonalMemoryError("Memory response exceeds limit")
 
                         body.extend(chunk)
 
                     result = json.loads(body)
 
-                    if (
-                        not isinstance(result, dict)
-                        or result.get("success") is not True
-                    ):
-                        raise PersonalMemoryError(
-                            "Invalid memory response"
-                        )
+                    if not isinstance(result, dict) or result.get("success") is not True:
+                        raise PersonalMemoryError("Invalid memory response")
 
                     return result
 
         except PersonalMemoryError:
             raise
         except Exception:
-            raise PersonalMemoryError(
-                "Personal memory service unavailable"
-            ) from None
+            raise PersonalMemoryError("Personal memory service unavailable") from None
 
     @staticmethod
     def _validate_record(record):
         if not isinstance(record, dict):
-            raise PersonalMemoryError(
-                "Invalid memory record"
-            )
+            raise PersonalMemoryError("Invalid memory record")
 
-        if (
-            type(record.get("id")) is not int
-            or record["id"] <= 0
-        ):
-            raise PersonalMemoryError(
-                "Invalid memory identifier"
-            )
+        if type(record.get("id")) is not int or record["id"] <= 0:
+            raise PersonalMemoryError("Invalid memory identifier")
 
         for key, maximum in (
             ("category", 50),
@@ -383,14 +312,8 @@ class PersonalMemoryClient:
         ):
             value = record.get(key)
 
-            if (
-                not isinstance(value, str)
-                or not value.strip()
-                or len(value) > maximum
-            ):
-                raise PersonalMemoryError(
-                    "Invalid memory record"
-                )
+            if not isinstance(value, str) or not value.strip() or len(value) > maximum:
+                raise PersonalMemoryError("Invalid memory record")
 
         return {
             key: record[key]
@@ -409,39 +332,28 @@ class PersonalMemoryClient:
         expected_updated_at,
     ):
         if type(memory_id) is not int or memory_id <= 0:
-            raise PersonalMemoryError(
-                "Invalid memory identifier"
-            )
+            raise PersonalMemoryError("Invalid memory identifier")
 
         if (
             not isinstance(expected_updated_at, str)
             or not expected_updated_at.strip()
             or len(expected_updated_at) > 64
         ):
-            raise PersonalMemoryError(
-                "Invalid memory revision"
-            )
+            raise PersonalMemoryError("Invalid memory revision")
 
         return {
             "memory_id": memory_id,
             "expected_updated_at": expected_updated_at,
         }
 
-    async def list_memories(
-        self, account_id, limit=20, before_id=None
-    ):
+    async def list_memories(self, account_id, limit=20, before_id=None):
         if type(limit) is not int or not 1 <= limit <= 20:
-            raise PersonalMemoryError(
-                "Invalid memory result limit"
-            )
+            raise PersonalMemoryError("Invalid memory result limit")
 
         if before_id is not None and (
-            type(before_id) is not int
-            or not 1 <= before_id <= 9223372036854775807
+            type(before_id) is not int or not 1 <= before_id <= 9223372036854775807
         ):
-            raise PersonalMemoryError(
-                "Invalid memory cursor"
-            )
+            raise PersonalMemoryError("Invalid memory cursor")
 
         payload = {"limit": limit}
 
@@ -462,50 +374,29 @@ class PersonalMemoryClient:
             or type(result.get("count")) is not int
             or result["count"] != len(rows)
         ):
-            raise PersonalMemoryError(
-                "Invalid memory listing"
-            )
+            raise PersonalMemoryError("Invalid memory listing")
 
-        memories = [
-            self._validate_record(row)
-            for row in rows
-        ]
+        memories = [self._validate_record(row) for row in rows]
 
         ids = [row["id"] for row in memories]
 
         if ids != sorted(set(ids), reverse=True):
-            raise PersonalMemoryError(
-                "Invalid memory ordering"
-            )
+            raise PersonalMemoryError("Invalid memory ordering")
 
-        if before_id is not None and any(
-            value >= before_id for value in ids
-        ):
-            raise PersonalMemoryError(
-                "Invalid memory page"
-            )
+        if before_id is not None and any(value >= before_id for value in ids):
+            raise PersonalMemoryError("Invalid memory page")
 
         has_more = result.get("has_more")
         cursor = result.get("next_cursor")
 
         if type(has_more) is not bool:
-            raise PersonalMemoryError(
-                "Invalid pagination response"
-            )
+            raise PersonalMemoryError("Invalid pagination response")
 
         if has_more:
-            if (
-                len(ids) != limit
-                or type(cursor) is not int
-                or cursor != ids[-1]
-            ):
-                raise PersonalMemoryError(
-                    "Invalid continuation cursor"
-                )
+            if len(ids) != limit or type(cursor) is not int or cursor != ids[-1]:
+                raise PersonalMemoryError("Invalid continuation cursor")
         elif cursor is not None:
-            raise PersonalMemoryError(
-                "Unexpected continuation cursor"
-            )
+            raise PersonalMemoryError("Unexpected continuation cursor")
 
         return {
             "success": True,
@@ -516,29 +407,15 @@ class PersonalMemoryClient:
             "possibly_truncated": has_more,
         }
 
-    async def find_exact(
-        self, account_id, subject, category=None
-    ):
-        if (
-            not isinstance(subject, str)
-            or not subject.strip()
-            or len(subject) > 150
-        ):
-            raise PersonalMemoryError(
-                "Invalid memory subject"
-            )
+    async def find_exact(self, account_id, subject, category=None):
+        if not isinstance(subject, str) or not subject.strip() or len(subject) > 150:
+            raise PersonalMemoryError("Invalid memory subject")
 
         payload = {"subject": subject}
 
         if category is not None:
-            if (
-                not isinstance(category, str)
-                or not category.strip()
-                or len(category) > 50
-            ):
-                raise PersonalMemoryError(
-                    "Invalid memory category"
-                )
+            if not isinstance(category, str) or not category.strip() or len(category) > 50:
+                raise PersonalMemoryError("Invalid memory category")
 
             payload["category"] = category
 
@@ -557,19 +434,12 @@ class PersonalMemoryClient:
             or result["count"] != len(rows)
             or result.get("ambiguous") is not (len(rows) > 1)
         ):
-            raise PersonalMemoryError(
-                "Invalid exact lookup response"
-            )
+            raise PersonalMemoryError("Invalid exact lookup response")
 
-        memories = [
-            self._validate_record(row)
-            for row in rows
-        ]
+        memories = [self._validate_record(row) for row in rows]
 
         if len({row["id"] for row in memories}) != len(memories):
-            raise PersonalMemoryError(
-                "Duplicate memory identifiers"
-            )
+            raise PersonalMemoryError("Duplicate memory identifiers")
 
         import re
 
@@ -580,15 +450,10 @@ class PersonalMemoryClient:
 
         if any(
             normalise(row["subject"]) != normalise(subject)
-            or (
-                category is not None
-                and row["category"] != category
-            )
+            or (category is not None and row["category"] != category)
             for row in memories
         ):
-            raise PersonalMemoryError(
-                "Memory lookup mismatch"
-            )
+            raise PersonalMemoryError("Memory lookup mismatch")
 
         return {
             "success": True,
@@ -609,14 +474,8 @@ class PersonalMemoryClient:
             expected_updated_at,
         )
 
-        if (
-            not isinstance(content, str)
-            or not content.strip()
-            or len(content) > 2000
-        ):
-            raise PersonalMemoryError(
-                "Invalid memory content"
-            )
+        if not isinstance(content, str) or not content.strip() or len(content) > 2000:
+            raise PersonalMemoryError("Invalid memory content")
 
         payload["content"] = content.strip()
 
@@ -626,18 +485,14 @@ class PersonalMemoryClient:
             payload,
         )
 
-        record = self._validate_record(
-            result.get("memory")
-        )
+        record = self._validate_record(result.get("memory"))
 
         if (
             record["id"] != memory_id
             or record["content"] != payload["content"]
             or record["updated_at"] == expected_updated_at
         ):
-            raise PersonalMemoryError(
-                "Memory update could not be verified"
-            )
+            raise PersonalMemoryError("Memory update could not be verified")
 
         return {
             "success": True,
@@ -667,9 +522,7 @@ class PersonalMemoryClient:
             or result["memory_id"] != memory_id
             or result.get("permanently_erased") is not False
         ):
-            raise PersonalMemoryError(
-                "Memory retirement could not be verified"
-            )
+            raise PersonalMemoryError("Memory retirement could not be verified")
 
         return {
             "success": True,

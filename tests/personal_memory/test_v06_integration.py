@@ -25,9 +25,7 @@ from app.personal_replay_store import PersonalReplayStore
 from app.identity_policy import Permission
 
 ROOT = Path("/development")
-BASE = ROOT / (
-    "home_assistant/custom_components/jarvis_intelligence"
-)
+BASE = ROOT / ("home_assistant/custom_components/jarvis_intelligence")
 
 sys.path.insert(0, str(BASE))
 
@@ -116,9 +114,7 @@ class Client:
         )
 
         if response.status_code != 200:
-            raise PersonalMemoryError(
-                str(response.status_code)
-            )
+            raise PersonalMemoryError(str(response.status_code))
 
         return response.json()
 
@@ -130,37 +126,31 @@ class Client:
 
     async def search(self, account, query, limit=5):
         return await self.call(
-            account, "search",
+            account,
+            "search",
             {"query": query, "limit": limit},
         )
 
-    async def list_memories(
-        self, account, limit=20, before_id=None
-    ):
+    async def list_memories(self, account, limit=20, before_id=None):
         payload = {"limit": limit}
 
         if before_id is not None:
             payload["before_id"] = before_id
 
-        return await self.call(
-            account, "list", payload
-        )
+        return await self.call(account, "list", payload)
 
-    async def find_exact(
-        self, account, subject, category=None
-    ):
+    async def find_exact(self, account, subject, category=None):
         payload = {"subject": subject}
 
         if category is not None:
             payload["category"] = category
 
-        return await self.call(
-            account, "exact", payload
-        )
+        return await self.call(account, "exact", payload)
 
     async def save(self, account, category, subject, content):
         return await self.call(
-            account, "save",
+            account,
+            "save",
             {
                 "category": category,
                 "subject": subject,
@@ -169,11 +159,15 @@ class Client:
         )
 
     async def update(
-        self, account, memory_id,
-        expected_updated_at, content,
+        self,
+        account,
+        memory_id,
+        expected_updated_at,
+        content,
     ):
         return await self.call(
-            account, "update",
+            account,
+            "update",
             {
                 "memory_id": memory_id,
                 "expected_updated_at": expected_updated_at,
@@ -182,10 +176,14 @@ class Client:
         )
 
     async def retire(
-        self, account, memory_id, expected_updated_at,
+        self,
+        account,
+        memory_id,
+        expected_updated_at,
     ):
         return await self.call(
-            account, "retire",
+            account,
+            "retire",
             {
                 "memory_id": memory_id,
                 "expected_updated_at": expected_updated_at,
@@ -211,17 +209,19 @@ async def main():
                 other_subject: "amber",
             },
             {
-                subject: frozenset({
-                    Permission.MEMORY_READ,
-                    Permission.MEMORY_WRITE,
-                }),
-                other_subject: frozenset({
-                    Permission.MEMORY_READ,
-                }),
+                subject: frozenset(
+                    {
+                        Permission.MEMORY_READ,
+                        Permission.MEMORY_WRITE,
+                    }
+                ),
+                other_subject: frozenset(
+                    {
+                        Permission.MEMORY_READ,
+                    }
+                ),
             },
-            replay_store=PersonalReplayStore(
-                root / "replay.db"
-            ),
+            replay_store=PersonalReplayStore(root / "replay.db"),
         )
 
         engine = MemoryEngine(root / "memory.db")
@@ -239,7 +239,6 @@ async def main():
             transport=httpx.ASGITransport(app=app),
             base_url="http://isolated",
         ) as http:
-
             client = Client(
                 http,
                 secret,
@@ -291,14 +290,10 @@ async def main():
                 "AssistantContent": AssistantContent,
                 "ToolResultContent": ToolResultContent,
                 "PersonalMemoryError": PersonalMemoryError,
-                "PendingMemoryRegistry":
-                    pending.PendingMemoryRegistry,
-                "extract_memory_candidate":
-                    candidates.extract_memory_candidate,
-                "equivalent_memory":
-                    equivalence.equivalent_memory,
-                "normalise_memory_metadata":
-                    metadata.normalise_memory_metadata,
+                "PendingMemoryRegistry": pending.PendingMemoryRegistry,
+                "extract_memory_candidate": candidates.extract_memory_candidate,
+                "equivalent_memory": equivalence.equivalent_memory,
+                "normalise_memory_metadata": metadata.normalise_memory_metadata,
             }
 
             for name in (
@@ -311,9 +306,7 @@ async def main():
             ):
                 namespace[name] = getattr(auth, name)
 
-            tree = ast.parse(
-                (BASE / "llm_api.py").read_text()
-            )
+            tree = ast.parse((BASE / "llm_api.py").read_text())
 
             names = {
                 "authorised_memory_account",
@@ -327,10 +320,7 @@ async def main():
                 "PersonalMemoryRetireTool",
             }
 
-            nodes = [
-                node for node in tree.body
-                if getattr(node, "name", None) in names
-            ]
+            nodes = [node for node in tree.body if getattr(node, "name", None) in names]
 
             assert len(nodes) == len(names)
 
@@ -366,9 +356,7 @@ async def main():
 
                 log.turn_start = len(log.content)
                 log.content.append(UserContent(text))
-                log.llm_input_provided_index = len(
-                    log.content
-                )
+                log.llm_input_provided_index = len(log.content)
                 log.llm_api = NS(llm_context=context)
 
                 return context
@@ -386,14 +374,12 @@ async def main():
                 assert not proposal.error, proposal.data
                 assert proposal.data["saved"] is False
 
-                log.content.extend([
-                    ToolResultContent(
-                        tool_name, proposal
-                    ),
-                    AssistantContent(
-                        proposal.data["confirmation_prompt"]
-                    ),
-                ])
+                log.content.extend(
+                    [
+                        ToolResultContent(tool_name, proposal),
+                        AssistantContent(proposal.data["confirmation_prompt"]),
+                    ]
+                )
 
             proposal = await invoke(
                 "PersonalMemoryRememberTool",
@@ -409,9 +395,7 @@ async def main():
                 proposal,
             )
 
-            assert (
-                await client.list_memories(account)
-            )["count"] == 0
+            assert (await client.list_memories(account))["count"] == 0
 
             print("PASS: Proposal does not save prematurely")
 
@@ -459,10 +443,7 @@ async def main():
 
             assert not result.error, result.data
             assert result.data["count"] == 1
-            assert (
-                result.data["memories"][0]["content"]
-                == "green"
-            )
+            assert result.data["memories"][0]["content"] == "green"
 
             print("PASS: Conversational memory listing")
 
@@ -484,9 +465,7 @@ async def main():
             )
 
             assert result.data["cancelled"] is True
-            assert (
-                await client.list_memories(account)
-            )["count"] == 1
+            assert (await client.list_memories(account))["count"] == 1
 
             print("PASS: Natural cancellation preserves memory")
 
@@ -503,43 +482,32 @@ async def main():
 
             confirmation = turn("Yes")
 
-            results = await asyncio.gather(*[
-                invoke(
-                    "PersonalMemoryConfirmTool",
-                    {},
-                    confirmation,
-                )
-                for _ in range(20)
-            ])
+            results = await asyncio.gather(
+                *[
+                    invoke(
+                        "PersonalMemoryConfirmTool",
+                        {},
+                        confirmation,
+                    )
+                    for _ in range(20)
+                ]
+            )
 
-            assert sum(
-                result.data.get("retired") is True
-                for result in results
-            ) == 1
+            assert sum(result.data.get("retired") is True for result in results) == 1
 
             print("PASS: Exactly one concurrent retirement")
 
-            assert (
-                await client.list_memories(account)
-            )["count"] == 0
+            assert (await client.list_memories(account))["count"] == 0
 
-            assert not (
-                await client.search(
-                    account, "favourite colour"
-                )
-            )["memories"]
+            assert not (await client.search(account, "favourite colour"))["memories"]
 
             print("PASS: Retired memory excluded from recall")
 
-            assert (
-                await client.list_memories(other)
-            )["count"] == 0
+            assert (await client.list_memories(other))["count"] == 0
 
             print("PASS: Account isolation preserved")
 
-            history = await engine.history(
-                memory_id, owner_key="aaron"
-            )
+            history = await engine.history(memory_id, owner_key="aaron")
 
             assert len(history) >= 2
 
@@ -556,9 +524,7 @@ async def main():
                 proposal,
             )
 
-            assert (
-                await client.list_memories(account)
-            )["count"] == 0
+            assert (await client.list_memories(account))["count"] == 0
 
             print("PASS: Automatic suggestion requires consent")
 
@@ -601,8 +567,6 @@ async def main():
 
             print("PASS: Equivalent wording suppressed")
 
-
-
             proposal = await invoke(
                 "PersonalMemorySuggestTool",
                 {},
@@ -618,9 +582,7 @@ async def main():
 
             rows = await client.list_memories(account)
 
-            assert rows["memories"][0]["content"] == (
-                "My favourite food is pizza"
-            )
+            assert rows["memories"][0]["content"] == ("My favourite food is pizza")
 
             print("PASS: Conflicting information requires consent")
 
@@ -636,9 +598,7 @@ async def main():
             rows = await client.list_memories(account)
 
             assert rows["count"] == 1
-            assert rows["memories"][0]["content"] == (
-                "My favourite food is pasta"
-            )
+            assert rows["memories"][0]["content"] == ("My favourite food is pasta")
 
             print("PASS: Confirmed automatic memory correction")
 
@@ -658,9 +618,7 @@ async def main():
 
             assert initial["count"] == 1
 
-            expected_ids = {
-                row["id"] for row in initial["memories"]
-            }
+            expected_ids = {row["id"] for row in initial["memories"]}
 
             for index in range(64):
                 result = await client.save(
@@ -758,9 +716,7 @@ async def main():
             )
 
             assert matches["count"] == 1
-            assert matches["memories"][0]["content"] == (
-                "My favourite food is curry"
-            )
+            assert matches["memories"][0]["content"] == ("My favourite food is curry")
 
             print("PASS: Correction beyond first page")
 
@@ -777,10 +733,7 @@ async def main():
 
             other_page = await client.list_memories(other)
 
-            assert not (
-                {row["id"] for row in other_page["memories"]}
-                & expected_ids
-            )
+            assert not ({row["id"] for row in other_page["memories"]} & expected_ids)
 
             print("PASS: Large collection account isolation")
 

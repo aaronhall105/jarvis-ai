@@ -12,9 +12,7 @@ def normalise_text(value):
     if not isinstance(value, str):
         return ""
 
-    return " ".join(
-        value.casefold().strip().rstrip(".!?").split()
-    )
+    return " ".join(value.casefold().strip().rstrip(".!?").split())
 
 
 def extract_fact_value(content):
@@ -40,23 +38,19 @@ def extract_fact_value(content):
         )
 
     elif subject == "Occupation":
-        patterns = (
-            r"i (?:now )?work as (.+)",
-        )
+        patterns = (r"i (?:now )?work as (.+)",)
 
     elif subject == "Project name":
-        patterns = (
-            r"my project is (?:called|named) (.+)",
-        )
+        patterns = (r"my project is (?:called|named) (.+)",)
 
     elif subject in {
-        "Wake up", "Go to bed",
-        "Start work", "Finish work",
+        "Wake up",
+        "Go to bed",
+        "Start work",
+        "Finish work",
     }:
         patterns = (
-            r"i (?:usually|normally|typically) "
-            + re.escape(subject.casefold())
-            + r" at (.+)",
+            r"i (?:usually|normally|typically) " + re.escape(subject.casefold()) + r" at (.+)",
         )
 
     else:
@@ -93,8 +87,4 @@ def equivalent_memory(existing, proposed):
     left_fact = extract_fact_value(existing)
     right_fact = extract_fact_value(proposed)
 
-    return (
-        left_fact is not None
-        and right_fact is not None
-        and left_fact == right_fact
-    )
+    return left_fact is not None and right_fact is not None and left_fact == right_fact

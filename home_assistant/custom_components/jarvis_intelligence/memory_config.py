@@ -53,7 +53,6 @@ def load_memory_client(config_directory):
     )
 
 
-
 def load_memory_write_enabled(config_directory):
     """Load explicit opt-in for permanent memory writing."""
 
@@ -61,11 +60,7 @@ def load_memory_write_enabled(config_directory):
     import stat
     from pathlib import Path
 
-    path = (
-        Path(config_directory)
-        / "jarvis_intelligence_tls"
-        / "memory_policy.json"
-    )
+    path = Path(config_directory) / "jarvis_intelligence_tls" / "memory_policy.json"
 
     try:
         if path.is_symlink():

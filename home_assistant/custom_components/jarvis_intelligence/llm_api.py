@@ -66,28 +66,13 @@ class IdentityStatusTool(llm.Tool):
 
         context = llm_context.context
 
-        user_id = (
-            context.user_id
-            if context is not None
-            else None
-        )
+        user_id = context.user_id if context is not None else None
 
-        user = (
-            await hass.auth.async_get_user(user_id)
-            if user_id
-            else None
-        )
+        user = await hass.auth.async_get_user(user_id) if user_id else None
 
-        account_active = bool(
-            user is not None
-            and getattr(user, "is_active", False)
-        )
+        account_active = bool(user is not None and getattr(user, "is_active", False))
 
-        personal_authorised = (
-            await authorised_memory_account(
-                hass, llm_context
-            )
-        ) is not None
+        personal_authorised = (await authorised_memory_account(hass, llm_context)) is not None
 
         return llm.ToolResult(
             data={
@@ -97,12 +82,8 @@ class IdentityStatusTool(llm.Tool):
                 "user_id_present": bool(user_id),
                 "account_resolved": user is not None,
                 "account_active": account_active,
-                "system_generated_account": bool(
-                    getattr(user, "system_generated", False)
-                ),
-                "device_context_present": bool(
-                    llm_context.device_id
-                ),
+                "system_generated_account": bool(getattr(user, "system_generated", False)),
+                "device_context_present": bool(llm_context.device_id),
                 "platform": llm_context.platform,
                 "speaker_verified": False,
                 "personal_access_authorised": personal_authorised,
@@ -110,8 +91,8 @@ class IdentityStatusTool(llm.Tool):
                 "message": (
                     "Personal memory access is account-authorised. "
                     "Physical speaker identity is not verified."
-                    if personal_authorised else
-                    "Personal memory access is not authorised."
+                    if personal_authorised
+                    else "Personal memory access is not authorised."
                 ),
             }
         )
@@ -138,10 +119,7 @@ async def authorised_memory_account(hass, llm_context):
 
     sessions = hass.data.get(DATA_CHAT_SESSION, {})
 
-    if (
-        sessions.get(session.conversation_id) is not session
-        or session.in_use < 1
-    ):
+    if sessions.get(session.conversation_id) is not session or session.in_use < 1:
         return None
 
     user = await hass.auth.async_get_user(context.user_id)
@@ -188,9 +166,11 @@ class PersonalMemorySearchTool(llm.Tool):
 
     integration = DOMAIN
 
-    parameters = probatio.Schema({
-        "query": str,
-    })
+    parameters = probatio.Schema(
+        {
+            "query": str,
+        }
+    )
 
     annotations = llm.ToolAnnotations(
         read_only=True,
@@ -206,9 +186,7 @@ class PersonalMemorySearchTool(llm.Tool):
         llm_context: llm.LLMContext,
     ) -> llm.ToolResult:
 
-        account = await authorised_memory_account(
-            hass, llm_context
-        )
+        account = await authorised_memory_account(hass, llm_context)
 
         if account is None:
             return llm.ToolResult(
@@ -251,10 +229,7 @@ class PersonalMemorySearchTool(llm.Tool):
         return llm.ToolResult(data=result)
 
 
-
-
 class PersonalMemoryRememberTool(llm.Tool):
-
     name = "jarvis_personal_memory_remember"
     title = "Jarvis Remember"
 
@@ -268,10 +243,12 @@ class PersonalMemoryRememberTool(llm.Tool):
 
     integration = DOMAIN
 
-    parameters = probatio.Schema({
-        "category": str,
-        "subject": str,
-    })
+    parameters = probatio.Schema(
+        {
+            "category": str,
+            "subject": str,
+        }
+    )
 
     annotations = llm.ToolAnnotations(
         read_only=False,
@@ -280,12 +257,8 @@ class PersonalMemoryRememberTool(llm.Tool):
         open_world=False,
     )
 
-    async def async_call(
-        self, hass, tool_input, llm_context
-    ):
-        account = await authorised_memory_account(
-            hass, llm_context
-        )
+    async def async_call(self, hass, tool_input, llm_context):
+        account = await authorised_memory_account(hass, llm_context)
 
         if account is None:
             return llm.ToolResult(
@@ -324,9 +297,13 @@ class PersonalMemoryRememberTool(llm.Tool):
 
         if (
             not isinstance(category, str)
-            or category not in {
-                "personal", "preference",
-                "home", "project", "general",
+            or category
+            not in {
+                "personal",
+                "preference",
+                "home",
+                "project",
+                "general",
             }
             or not isinstance(subject, str)
             or not subject.strip()
@@ -354,9 +331,7 @@ class PersonalMemoryRememberTool(llm.Tool):
             MemoryWriteRegistry(),
         )
 
-        if registry.consume(
-            request, request["content"]
-        ) is None:
+        if registry.consume(request, request["content"]) is None:
             return llm.ToolResult(
                 data={"success": False, "saved": False},
                 error=True,
@@ -395,10 +370,7 @@ class PersonalMemoryRememberTool(llm.Tool):
                 data={
                     "success": False,
                     "saved": False,
-                    "message": (
-                        "Cancel or confirm the existing "
-                        "memory proposal first."
-                    ),
+                    "message": ("Cancel or confirm the existing memory proposal first."),
                 },
                 error=True,
             )
@@ -415,9 +387,7 @@ class PersonalMemoryRememberTool(llm.Tool):
                 "memory_id": proposal.memory_id,
                 "expected_updated_at": proposal.expected_updated_at,
                 "previous_content": proposal.previous_content,
-                "confirmation_prompt": memory_confirmation_prompt(
-                    proposal
-                ),
+                "confirmation_prompt": memory_confirmation_prompt(proposal),
                 "confirmation_command": "Yes",
                 "expires_in_seconds": 120,
             }
@@ -425,7 +395,6 @@ class PersonalMemoryRememberTool(llm.Tool):
 
 
 class PersonalMemoryConfirmTool(llm.Tool):
-
     name = "jarvis_personal_memory_confirm"
     title = "Jarvis Confirm Memory"
 
@@ -446,12 +415,8 @@ class PersonalMemoryConfirmTool(llm.Tool):
         open_world=False,
     )
 
-    async def async_call(
-        self, hass, tool_input, llm_context
-    ):
-        account = await authorised_memory_account(
-            hass, llm_context
-        )
+    async def async_call(self, hass, tool_input, llm_context):
+        account = await authorised_memory_account(hass, llm_context)
 
         if account is None or tool_input.tool_args:
             return llm.ToolResult(
@@ -467,9 +432,7 @@ class PersonalMemoryConfirmTool(llm.Tool):
             UserContent,
         )
 
-        pending = hass.data[DOMAIN].get(
-            "pending_memory"
-        )
+        pending = hass.data[DOMAIN].get("pending_memory")
 
         if request is None or pending is None:
             return llm.ToolResult(
@@ -530,9 +493,7 @@ class PersonalMemoryConfirmTool(llm.Tool):
                 error=True,
             )
 
-        if not hass.data[DOMAIN].get(
-            "memory_write_enabled", False
-        ):
+        if not hass.data[DOMAIN].get("memory_write_enabled", False):
             return llm.ToolResult(
                 data={
                     "success": True,
@@ -540,8 +501,7 @@ class PersonalMemoryConfirmTool(llm.Tool):
                     "saved": False,
                     "mode": "diagnostic",
                     "message": (
-                        "Memory confirmation verified. "
-                        "Permanent writing remains disabled."
+                        "Memory confirmation verified. Permanent writing remains disabled."
                     ),
                 }
             )
@@ -609,8 +569,7 @@ class PersonalMemoryConfirmTool(llm.Tool):
             verified = (
                 result.get("success") is True
                 and result.get("retired") is True
-                and result.get("memory_id")
-                    == proposal.memory_id
+                and result.get("memory_id") == proposal.memory_id
                 and result.get("permanently_erased") is False
             )
 
@@ -622,10 +581,9 @@ class PersonalMemoryConfirmTool(llm.Tool):
                     "retired": True if verified else None,
                     "permanently_erased": False,
                     "message": (
-                        "Memory removed from active recall. "
-                        "Historical copies remain."
-                        if verified else
-                        "Memory retirement could not be verified."
+                        "Memory removed from active recall. Historical copies remain."
+                        if verified
+                        else "Memory retirement could not be verified."
                     ),
                 },
                 error=not verified,
@@ -644,8 +602,7 @@ class PersonalMemoryConfirmTool(llm.Tool):
             verified = (
                 verified
                 and memory.get("id") == proposal.memory_id
-                and memory.get("updated_at")
-                    != proposal.expected_updated_at
+                and memory.get("updated_at") != proposal.expected_updated_at
             )
 
         if not verified:
@@ -653,9 +610,7 @@ class PersonalMemoryConfirmTool(llm.Tool):
                 data={
                     "success": False,
                     "completed": None,
-                    "message": (
-                        "Stored memory could not be verified."
-                    ),
+                    "message": ("Stored memory could not be verified."),
                 },
                 error=True,
             )
@@ -673,7 +628,6 @@ class PersonalMemoryConfirmTool(llm.Tool):
 
 
 class PersonalMemoryCancelTool(llm.Tool):
-
     name = "jarvis_personal_memory_cancel"
     title = "Jarvis Cancel Memory"
 
@@ -693,12 +647,8 @@ class PersonalMemoryCancelTool(llm.Tool):
         open_world=False,
     )
 
-    async def async_call(
-        self, hass, tool_input, llm_context
-    ):
-        account = await authorised_memory_account(
-            hass, llm_context
-        )
+    async def async_call(self, hass, tool_input, llm_context):
+        account = await authorised_memory_account(hass, llm_context)
 
         if account is None or tool_input.tool_args:
             return llm.ToolResult(
@@ -714,12 +664,7 @@ class PersonalMemoryCancelTool(llm.Tool):
             UserContent,
         )
 
-        if (
-            request is None
-            or classify_memory_confirmation(
-                request["content"]
-            ) != "cancel"
-        ):
+        if request is None or classify_memory_confirmation(request["content"]) != "cancel":
             return llm.ToolResult(
                 data={
                     "success": False,
@@ -728,9 +673,7 @@ class PersonalMemoryCancelTool(llm.Tool):
                 error=True,
             )
 
-        pending = hass.data[DOMAIN].get(
-            "pending_memory"
-        )
+        pending = hass.data[DOMAIN].get("pending_memory")
 
         cancelled = bool(
             pending is not None
@@ -746,16 +689,13 @@ class PersonalMemoryCancelTool(llm.Tool):
                 "cancelled": cancelled,
                 "saved": False,
                 "message": (
-                    "Pending memory cancelled."
-                    if cancelled else
-                    "No pending memory to cancel."
+                    "Pending memory cancelled." if cancelled else "No pending memory to cancel."
                 ),
             }
         )
 
 
 class PersonalMemoryListTool(llm.Tool):
-
     name = "jarvis_personal_memory_list"
     title = "Jarvis Review Memories"
 
@@ -781,16 +721,10 @@ class PersonalMemoryListTool(llm.Tool):
         open_world=False,
     )
 
-    async def async_call(
-        self, hass, tool_input, llm_context
-    ):
-        account = await authorised_memory_account(
-            hass, llm_context
-        )
+    async def async_call(self, hass, tool_input, llm_context):
+        account = await authorised_memory_account(hass, llm_context)
 
-        if account is None or (
-            set(tool_input.tool_args) - {"before_id"}
-        ):
+        if account is None or (set(tool_input.tool_args) - {"before_id"}):
             return llm.ToolResult(
                 data={"success": False},
                 error=True,
@@ -798,10 +732,7 @@ class PersonalMemoryListTool(llm.Tool):
 
         before_id = tool_input.tool_args.get("before_id", 0)
 
-        if (
-            type(before_id) is not int
-            or not 0 <= before_id <= 9223372036854775807
-        ):
+        if type(before_id) is not int or not 0 <= before_id <= 9223372036854775807:
             return llm.ToolResult(
                 data={"success": False},
                 error=True,
@@ -830,9 +761,7 @@ class PersonalMemoryListTool(llm.Tool):
                 error=True,
             )
 
-        if await authorised_memory_account(
-            hass, llm_context
-        ) != account:
+        if await authorised_memory_account(hass, llm_context) != account:
             return llm.ToolResult(
                 data={"success": False},
                 error=True,
@@ -859,9 +788,7 @@ async def prepare_memory_mutation(
             error=True,
         )
 
-    account = await authorised_memory_account(
-        hass, llm_context
-    )
+    account = await authorised_memory_account(hass, llm_context)
 
     if account is None:
         return denied("Personal access denied.")
@@ -895,9 +822,7 @@ async def prepare_memory_mutation(
         )
     elif operation == "retire":
         match = re.fullmatch(
-            prefix
-            + r"(?:forget|remove|delete)\s+"
-            + r"(?P<target>.+)",
+            prefix + r"(?:forget|remove|delete)\s+" + r"(?P<target>.+)",
             original,
             re.IGNORECASE,
         )
@@ -905,10 +830,7 @@ async def prepare_memory_mutation(
         return denied("Invalid memory operation.")
 
     if match is None:
-        return denied(
-            "Please identify the memory and explicitly "
-            "request the change."
-        )
+        return denied("Please identify the memory and explicitly request the change.")
 
     if set(tool_input.tool_args) != {"memory_id"}:
         return denied("Invalid memory selection.")
@@ -931,18 +853,14 @@ async def prepare_memory_mutation(
             target,
         )
 
-        candidates = [
-            client._validate_record(row)
-            for row in result["memories"]
-        ]
+        candidates = [client._validate_record(row) for row in result["memories"]]
 
     except PersonalMemoryError:
         return denied("Memory retrieval failed.")
 
     if len(candidates) != 1:
         return denied(
-            "The memory could not be identified uniquely. "
-            "Please specify its exact subject."
+            "The memory could not be identified uniquely. Please specify its exact subject."
         )
 
     memory = candidates[0]
@@ -959,9 +877,7 @@ async def prepare_memory_mutation(
         return denied("Invalid memory content.")
 
     # Recheck authorisation after asynchronous retrieval.
-    if await authorised_memory_account(
-        hass, llm_context
-    ) != account:
+    if await authorised_memory_account(hass, llm_context) != account:
         return denied("Personal authorisation changed.")
 
     current = get_current_user_request(
@@ -985,9 +901,7 @@ async def prepare_memory_mutation(
         PendingMemoryRegistry(),
     )
 
-    if registry.consume(
-        request, request["content"]
-    ) is None:
+    if registry.consume(request, request["content"]) is None:
         return denied("Request already processed.")
 
     session = current_session.get()
@@ -1018,9 +932,7 @@ async def prepare_memory_mutation(
             previous_content=memory["content"],
         )
     except ValueError:
-        return denied(
-            "Confirm or cancel the existing proposal first."
-        )
+        return denied("Confirm or cancel the existing proposal first.")
 
     return llm.ToolResult(
         data={
@@ -1034,9 +946,7 @@ async def prepare_memory_mutation(
             "memory_id": proposal.memory_id,
             "expected_updated_at": proposal.expected_updated_at,
             "previous_content": proposal.previous_content,
-            "confirmation_prompt": memory_confirmation_prompt(
-                proposal
-            ),
+            "confirmation_prompt": memory_confirmation_prompt(proposal),
             "confirmation_command": "Yes",
             "expires_in_seconds": 120,
         }
@@ -1044,7 +954,6 @@ async def prepare_memory_mutation(
 
 
 class PersonalMemoryUpdateTool(llm.Tool):
-
     name = "jarvis_personal_memory_update"
     title = "Jarvis Correct Memory"
 
@@ -1067,16 +976,11 @@ class PersonalMemoryUpdateTool(llm.Tool):
         open_world=False,
     )
 
-    async def async_call(
-        self, hass, tool_input, llm_context
-    ):
-        return await prepare_memory_mutation(
-            hass, tool_input, llm_context, "update"
-        )
+    async def async_call(self, hass, tool_input, llm_context):
+        return await prepare_memory_mutation(hass, tool_input, llm_context, "update")
 
 
 class PersonalMemoryRetireTool(llm.Tool):
-
     name = "jarvis_personal_memory_retire"
     title = "Jarvis Forget Memory"
 
@@ -1099,16 +1003,11 @@ class PersonalMemoryRetireTool(llm.Tool):
         open_world=False,
     )
 
-    async def async_call(
-        self, hass, tool_input, llm_context
-    ):
-        return await prepare_memory_mutation(
-            hass, tool_input, llm_context, "retire"
-        )
+    async def async_call(self, hass, tool_input, llm_context):
+        return await prepare_memory_mutation(hass, tool_input, llm_context, "retire")
 
 
 class PersonalMemorySuggestTool(llm.Tool):
-
     name = "jarvis_personal_memory_suggest"
     title = "Jarvis Memory Suggestion"
 
@@ -1134,9 +1033,7 @@ class PersonalMemorySuggestTool(llm.Tool):
         open_world=False,
     )
 
-    async def async_call(
-        self, hass, tool_input, llm_context
-    ):
+    async def async_call(self, hass, tool_input, llm_context):
         def denied(message):
             return llm.ToolResult(
                 data={
@@ -1147,9 +1044,7 @@ class PersonalMemorySuggestTool(llm.Tool):
                 error=True,
             )
 
-        account = await authorised_memory_account(
-            hass, llm_context
-        )
+        account = await authorised_memory_account(hass, llm_context)
 
         if account is None or tool_input.tool_args:
             return denied("Personal access denied.")
@@ -1165,9 +1060,7 @@ class PersonalMemorySuggestTool(llm.Tool):
         if request is None:
             return denied("Active user request required.")
 
-        candidate = extract_memory_candidate(
-            request["content"]
-        )
+        candidate = extract_memory_candidate(request["content"])
 
         if candidate is None:
             return llm.ToolResult(
@@ -1190,10 +1083,7 @@ class PersonalMemorySuggestTool(llm.Tool):
                 category=candidate["category"],
             )
 
-            matches = [
-                client._validate_record(row)
-                for row in result["memories"]
-            ]
+            matches = [client._validate_record(row) for row in result["memories"]]
 
         except PersonalMemoryError:
             return denied("Memory retrieval failed.")
@@ -1201,9 +1091,7 @@ class PersonalMemorySuggestTool(llm.Tool):
         if len(matches) > 1:
             return denied("Multiple matching memories exist.")
 
-        if await authorised_memory_account(
-            hass, llm_context
-        ) != account:
+        if await authorised_memory_account(hass, llm_context) != account:
             return denied("Personal authorisation changed.")
 
         current = get_current_user_request(
@@ -1252,20 +1140,14 @@ class PersonalMemorySuggestTool(llm.Tool):
             PendingMemoryRegistry(),
         )
 
-        if registry.consume(
-            request, request["content"]
-        ) is None:
+        if registry.consume(request, request["content"]) is None:
             return denied("Request already processed.")
 
         session = current_session.get()
 
         def cleanup():
-            registry.release_session(
-                account, request["conversation_id"]
-            )
-            pending.cancel(
-                account, request["conversation_id"]
-            )
+            registry.release_session(account, request["conversation_id"])
+            pending.cancel(account, request["conversation_id"])
 
         session.async_on_cleanup(cleanup)
 
@@ -1280,9 +1162,7 @@ class PersonalMemorySuggestTool(llm.Tool):
                 **extra,
             )
         except ValueError:
-            return denied(
-                "Confirm or cancel the existing proposal first."
-            )
+            return denied("Confirm or cancel the existing proposal first.")
 
         return llm.ToolResult(
             data={
@@ -1297,9 +1177,7 @@ class PersonalMemorySuggestTool(llm.Tool):
                 "memory_id": proposal.memory_id,
                 "expected_updated_at": proposal.expected_updated_at,
                 "previous_content": proposal.previous_content,
-                "confirmation_prompt": memory_confirmation_prompt(
-                    proposal
-                ),
+                "confirmation_prompt": memory_confirmation_prompt(proposal),
                 "confirmation_command": "Yes",
                 "expires_in_seconds": 120,
             }
@@ -1316,9 +1194,7 @@ class JarvisIntelligenceAPI(llm.API):
 
         tools = [IdentityStatusTool()]
 
-        if await authorised_memory_account(
-            self.hass, llm_context
-        ) is not None:
+        if await authorised_memory_account(self.hass, llm_context) is not None:
             tools.append(PersonalMemorySearchTool())
             tools.append(PersonalMemoryListTool())
             tools.append(PersonalMemoryUpdateTool())

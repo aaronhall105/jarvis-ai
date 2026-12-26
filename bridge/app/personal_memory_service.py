@@ -9,7 +9,6 @@ class PersonalMemoryAccessDenied(PermissionError):
 
 
 class PersonalMemoryService:
-
     def __init__(self, engine: MemoryEngine):
         self.engine = engine
 
@@ -22,16 +21,10 @@ class PersonalMemoryService:
         owner = principal.user_key
 
         if owner not in {"aaron", "amber"}:
-            raise PersonalMemoryAccessDenied(
-                "Personal memory access denied."
-            )
+            raise PersonalMemoryAccessDenied("Personal memory access denied.")
 
-        if not principal.allows_personal(
-            permission, owner
-        ):
-            raise PersonalMemoryAccessDenied(
-                "Personal memory access denied."
-            )
+        if not principal.allows_personal(permission, owner):
+            raise PersonalMemoryAccessDenied("Personal memory access denied.")
 
         return owner
 
@@ -118,7 +111,6 @@ class PersonalMemoryService:
             },
         }
 
-
     @staticmethod
     def _public_record(row):
         return {
@@ -156,9 +148,7 @@ class PersonalMemoryService:
         ]
 
         if len(memories) != len(page["memories"]):
-            raise PersonalMemoryAccessDenied(
-                "Personal memory access denied."
-            )
+            raise PersonalMemoryAccessDenied("Personal memory access denied.")
 
         return {
             "success": True,
@@ -196,9 +186,7 @@ class PersonalMemoryService:
         ]
 
         if len(memories) != len(rows):
-            raise PersonalMemoryAccessDenied(
-                "Personal memory access denied."
-            )
+            raise PersonalMemoryAccessDenied("Personal memory access denied.")
 
         return {
             "success": True,

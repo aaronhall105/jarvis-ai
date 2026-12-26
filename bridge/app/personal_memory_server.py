@@ -20,21 +20,15 @@ def create_app():
     data = root / "data"
     config = root / "config"
 
-    secret = (
-        config / "signing-secret"
-    ).read_text().strip()
+    secret = (config / "signing-secret").read_text().strip()
 
     if not re.fullmatch(r"[a-f0-9]{64}", secret):
         raise RuntimeError("Invalid signing credential")
 
-    accounts = json.loads(
-        (config / "accounts.json").read_text()
-    )
+    accounts = json.loads((config / "accounts.json").read_text())
 
     write_enabled = (
-        os.environ.get(
-            "JARVIS_PERSONAL_MEMORY_WRITE_ENABLED", "false"
-        ).lower() == "true"
+        os.environ.get("JARVIS_PERSONAL_MEMORY_WRITE_ENABLED", "false").lower() == "true"
     )
 
     if not isinstance(accounts, dict) or not accounts:
@@ -55,20 +49,13 @@ def create_app():
             not isinstance(grants, list)
             or not grants
             or any(
-                not isinstance(grant, str)
-                or grant not in allowed_permissions
-                for grant in grants
+                not isinstance(grant, str) or grant not in allowed_permissions for grant in grants
             )
             or "memory.read" not in grants
         ):
-            raise RuntimeError(
-                "Invalid or disabled memory permissions"
-            )
+            raise RuntimeError("Invalid or disabled memory permissions")
 
-    write_available = any(
-        "memory.write" in account["permissions"]
-        for account in accounts.values()
-    )
+    write_available = any("memory.write" in account["permissions"] for account in accounts.values())
 
     settings = Settings(
         _env_file=None,
@@ -77,28 +64,24 @@ def create_app():
         jarvis_personal_memory_accounts=json.dumps(accounts),
     )
 
-    memory = MemoryEngine(
-        database_path=str(data / "memory.db")
-    )
+    memory = MemoryEngine(database_path=str(data / "memory.db"))
 
     app = FastAPI(
         title="Jarvis Personal Memory",
-        version="0.6.0",
+        version="0.6.1",
         docs_url=None,
         redoc_url=None,
         openapi_url=None,
     )
 
-    if not configure_personal_memory(
-        app, settings, memory, data
-    ):
+    if not configure_personal_memory(app, settings, memory, data):
         raise RuntimeError("Memory configuration failed")
 
     @app.get("/health")
     async def health():
         return {
             "service": "jarvis-personal-memory",
-            "version": "0.6.0",
+            "version": "0.6.1",
             "status": "healthy",
             "persistent_storage": True,
             "access": "read-write" if write_available else "read-only",

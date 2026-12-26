@@ -68,7 +68,6 @@ class PersonalListPayload(BaseModel):
         le=100,
     )
 
-
     before_id: int | None = Field(
         default=None,
         gt=0,
@@ -121,9 +120,7 @@ def create_personal_memory_router(
 ) -> APIRouter:
 
     if verifier.replay_store is None:
-        raise ValueError(
-            "Persistent replay protection is required."
-        )
+        raise ValueError("Persistent replay protection is required.")
 
     router = APIRouter(
         prefix="/api/personal/v1/memory",
@@ -174,9 +171,7 @@ def create_personal_memory_router(
         )
 
         try:
-            data = PersonalSearchPayload.model_validate(
-                payload
-            )
+            data = PersonalSearchPayload.model_validate(payload)
 
             result = await service.search(
                 principal,
@@ -211,9 +206,7 @@ def create_personal_memory_router(
         )
 
         try:
-            data = PersonalSavePayload.model_validate(
-                payload
-            )
+            data = PersonalSavePayload.model_validate(payload)
 
             result = await service.save(
                 principal,

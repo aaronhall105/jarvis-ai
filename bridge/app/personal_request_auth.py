@@ -75,7 +75,6 @@ def sign_request(
 
 
 class PersonalRequestVerifier:
-
     OPERATIONS = {
         "memory.search": Permission.MEMORY_READ,
         "memory.list": Permission.MEMORY_READ,
@@ -94,15 +93,12 @@ class PersonalRequestVerifier:
         replay_store=None,
     ):
         if not isinstance(secret, bytes) or len(secret) < 32:
-            raise ValueError(
-                "A dedicated 256-bit secret is required."
-            )
+            raise ValueError("A dedicated 256-bit secret is required.")
 
         self.secret = secret
         self.account_bindings = dict(account_bindings)
         self.account_permissions = {
-            key: frozenset(value)
-            for key, value in account_permissions.items()
+            key: frozenset(value) for key, value in account_permissions.items()
         }
 
         self.replay_store = replay_store
@@ -112,9 +108,7 @@ class PersonalRequestVerifier:
     def verify(self, request, expected_operation):
 
         def deny():
-            raise RequestAuthenticationError(
-                "Personal request authentication failed."
-            )
+            raise RequestAuthenticationError("Personal request authentication failed.")
 
         if not isinstance(request, dict):
             deny()
@@ -202,9 +196,7 @@ class PersonalRequestVerifier:
         principal = resolve_principal(
             verified_subject=subject,
             account_bindings=self.account_bindings,
-            granted_permissions=self.account_permissions.get(
-                subject, frozenset()
-            ),
+            granted_permissions=self.account_permissions.get(subject, frozenset()),
         )
 
         permission = self.OPERATIONS[operation]
@@ -222,17 +214,11 @@ class PersonalRequestVerifier:
                 deny()
 
             if self.replay_store is not None:
-                if not self.replay_store.claim(
-                    nonce, timestamp + 30, now
-                ):
+                if not self.replay_store.claim(nonce, timestamp + 30, now):
                     deny()
                 return principal
 
-            self.nonces = {
-                key: expiry
-                for key, expiry in self.nonces.items()
-                if expiry >= now
-            }
+            self.nonces = {key: expiry for key, expiry in self.nonces.items() if expiry >= now}
 
             if nonce in self.nonces:
                 deny()

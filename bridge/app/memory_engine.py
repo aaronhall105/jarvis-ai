@@ -663,9 +663,7 @@ class MemoryEngine:
         create_only: bool = False,
     ) -> dict[str, Any]:
         if create_only and not private_only:
-            raise MemoryError(
-                "Create-only mode requires private ownership."
-            )
+            raise MemoryError("Create-only mode requires private ownership.")
 
         if private_only:
             if owner_key not in self.HOUSEHOLD_USERS:
@@ -763,9 +761,7 @@ class MemoryEngine:
                     ).fetchone()
 
                     if conflict is not None:
-                        raise MemoryError(
-                            "Memory conflicts with an existing record."
-                        )
+                        raise MemoryError("Memory conflicts with an existing record.")
 
                 existing = self._find_existing_for_save(
                     connection,
@@ -777,8 +773,7 @@ class MemoryEngine:
                 )
                 if create_only and existing is not None:
                     raise MemoryError(
-                        "Memory already exists. "
-                        "An explicit update or restore is required."
+                        "Memory already exists. An explicit update or restore is required."
                     )
 
                 if existing is not None and self._can_edit(existing, owner):
@@ -911,10 +906,7 @@ class MemoryEngine:
                     (self._utc_now(), safe_limit),
                 ).fetchall()
 
-        return [
-            row for row in rows
-            if self._can_view(row, requester_key)
-        ]
+        return [row for row in rows if self._can_view(row, requester_key)]
 
     async def list_memories(
         self,
@@ -1192,7 +1184,6 @@ class MemoryEngine:
             )
         return visible
 
-
     async def list_private_memory_page(
         self,
         owner_key: str,
@@ -1208,8 +1199,7 @@ class MemoryEngine:
             raise MemoryError("Invalid memory limit.")
 
         if before_id is not None and (
-            type(before_id) is not int
-            or not 1 <= before_id <= 9223372036854775807
+            type(before_id) is not int or not 1 <= before_id <= 9223372036854775807
         ):
             raise MemoryError("Invalid memory cursor.")
 
@@ -1237,30 +1227,18 @@ class MemoryEngine:
             parameters.append(limit + 1)
 
             with self._connect() as connection:
-                rows = connection.execute(
-                    query, parameters
-                ).fetchall()
+                rows = connection.execute(query, parameters).fetchall()
 
-            if any(
-                not self._can_view(row, owner_key)
-                for row in rows
-            ):
+            if any(not self._can_view(row, owner_key) for row in rows):
                 raise MemoryError("Memory access denied.")
 
             has_more = len(rows) > limit
             page = rows[:limit]
 
             return {
-                "memories": [
-                    self._row_to_dict(row, owner_key)
-                    for row in page
-                ],
+                "memories": [self._row_to_dict(row, owner_key) for row in page],
                 "has_more": has_more,
-                "next_cursor": (
-                    page[-1]["id"]
-                    if has_more and page
-                    else None
-                ),
+                "next_cursor": (page[-1]["id"] if has_more and page else None),
             }
 
         async with self._lock:
@@ -1283,17 +1261,11 @@ class MemoryEngine:
         if owner_key not in self.HOUSEHOLD_USERS:
             raise MemoryError("Verified ownership required.")
 
-        if (
-            not isinstance(subject, str)
-            or not subject.strip()
-            or len(subject) > 150
-        ):
+        if not isinstance(subject, str) or not subject.strip() or len(subject) > 150:
             raise MemoryError("Invalid memory subject.")
 
         if category is not None and (
-            not isinstance(category, str)
-            or not category.strip()
-            or len(category) > 50
+            not isinstance(category, str) or not category.strip() or len(category) > 50
         ):
             raise MemoryError("Invalid memory category.")
 
@@ -1334,20 +1306,12 @@ class MemoryEngine:
 
                 query += " ORDER BY id DESC LIMIT 2"
 
-                rows = connection.execute(
-                    query, parameters
-                ).fetchall()
+                rows = connection.execute(query, parameters).fetchall()
 
-            if any(
-                not self._can_view(row, owner_key)
-                for row in rows
-            ):
+            if any(not self._can_view(row, owner_key) for row in rows):
                 raise MemoryError("Memory access denied.")
 
-            return [
-                self._row_to_dict(row, owner_key)
-                for row in rows
-            ]
+            return [self._row_to_dict(row, owner_key) for row in rows]
 
         async with self._lock:
             return await asyncio.to_thread(retrieve)
@@ -1371,10 +1335,7 @@ class MemoryEngine:
                 private_only=True,
             )
 
-        return [
-            self._row_to_dict(row, owner_key)
-            for row in rows
-        ]
+        return [self._row_to_dict(row, owner_key) for row in rows]
 
     def _private_mutation_target(
         self,
@@ -1417,10 +1378,7 @@ class MemoryEngine:
         ).fetchone()
 
         if row is None:
-            raise MemoryError(
-                "Memory unavailable or changed. "
-                "Retrieve it again before continuing."
-            )
+            raise MemoryError("Memory unavailable or changed. Retrieve it again before continuing.")
 
         return row
 
@@ -1454,9 +1412,7 @@ class MemoryEngine:
                 now = self._utc_now()
 
                 if now <= row["updated_at"]:
-                    raise MemoryError(
-                        "Memory revision clock conflict."
-                    )
+                    raise MemoryError("Memory revision clock conflict.")
 
                 sensitivity = self._infer_sensitivity(
                     row["category"],
@@ -1472,9 +1428,7 @@ class MemoryEngine:
                 )
 
                 if visibility != "private":
-                    raise MemoryError(
-                        "Private visibility required."
-                    )
+                    raise MemoryError("Private visibility required.")
 
                 search_text = self._build_search_text(
                     row["category"],
@@ -1526,18 +1480,14 @@ class MemoryEngine:
                 )
 
                 if cursor.rowcount != 1:
-                    raise MemoryError(
-                        "Memory update conflict."
-                    )
+                    raise MemoryError("Memory update conflict.")
 
                 updated = connection.execute(
                     "SELECT * FROM memories WHERE id = ?",
                     (memory_id,),
                 ).fetchone()
 
-                result = self._row_to_dict(
-                    updated, owner_key
-                )
+                result = self._row_to_dict(updated, owner_key)
 
                 connection.commit()
 
@@ -1564,9 +1514,7 @@ class MemoryEngine:
                 now = self._utc_now()
 
                 if now <= row["updated_at"]:
-                    raise MemoryError(
-                        "Memory revision clock conflict."
-                    )
+                    raise MemoryError("Memory revision clock conflict.")
 
                 self._record_history(
                     connection,
@@ -1601,9 +1549,7 @@ class MemoryEngine:
                 )
 
                 if cursor.rowcount != 1:
-                    raise MemoryError(
-                        "Memory deletion conflict."
-                    )
+                    raise MemoryError("Memory deletion conflict.")
 
                 connection.commit()
 

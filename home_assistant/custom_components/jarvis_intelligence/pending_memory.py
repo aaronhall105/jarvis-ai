@@ -24,7 +24,6 @@ class PendingMemory:
 
 
 class PendingMemoryRegistry:
-
     def __init__(self, ttl=120, capacity=100):
         self._ttl = ttl
         self._capacity = capacity
@@ -32,11 +31,7 @@ class PendingMemoryRegistry:
         self._pending = {}
 
     def _cleanup(self, now):
-        expired = [
-            key
-            for key, value in self._pending.items()
-            if value.expires_at <= now
-        ]
+        expired = [key for key, value in self._pending.items() if value.expires_at <= now]
 
         for key in expired:
             del self._pending[key]
@@ -102,11 +97,7 @@ class PendingMemoryRegistry:
         ):
             raise ValueError("Invalid memory proposal")
 
-        if (
-            len(category) > 50
-            or len(subject) > 150
-            or len(content) > 2000
-        ):
+        if len(category) > 50 or len(subject) > 150 or len(content) > 2000:
             raise ValueError("Memory proposal exceeds limits")
 
         with self._lock:
@@ -116,15 +107,9 @@ class PendingMemoryRegistry:
             key = (account, conversation_id)
 
             if key in self._pending:
-                raise ValueError(
-                    "An existing memory proposal must "
-                    "be confirmed or cancelled first"
-                )
+                raise ValueError("An existing memory proposal must be confirmed or cancelled first")
 
-            if (
-                key not in self._pending
-                and len(self._pending) >= self._capacity
-            ):
+            if key not in self._pending and len(self._pending) >= self._capacity:
                 raise ValueError("Memory proposal capacity reached")
 
             proposal = PendingMemory(
@@ -150,9 +135,7 @@ class PendingMemoryRegistry:
         with self._lock:
             self._cleanup(time.monotonic())
 
-            return self._pending.get(
-                (account, conversation_id)
-            )
+            return self._pending.get((account, conversation_id))
 
     def consume(
         self,
@@ -173,10 +156,7 @@ class PendingMemoryRegistry:
             if proposal.proposal_id != proposal_id:
                 return None
 
-            if (
-                not confirmation_turn
-                or confirmation_turn == proposal.turn_id
-            ):
+            if not confirmation_turn or confirmation_turn == proposal.turn_id:
                 return None
 
             del self._pending[key]
@@ -185,7 +165,10 @@ class PendingMemoryRegistry:
 
     def cancel(self, account, conversation_id):
         with self._lock:
-            return self._pending.pop(
-                (account, conversation_id),
-                None,
-            ) is not None
+            return (
+                self._pending.pop(
+                    (account, conversation_id),
+                    None,
+                )
+                is not None
+            )

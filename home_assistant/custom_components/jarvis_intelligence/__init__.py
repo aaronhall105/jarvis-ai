@@ -30,17 +30,11 @@ async def async_setup(
         )
 
     except Exception:
-        _LOGGER.error(
-            "Jarvis personal memory configuration invalid; "
-            "personal memory disabled."
-        )
+        _LOGGER.error("Jarvis personal memory configuration invalid; personal memory disabled.")
 
-    write_enabled = (
-        memory_client is not None
-        and await hass.async_add_executor_job(
-            load_memory_write_enabled,
-            hass.config.config_dir,
-        )
+    write_enabled = memory_client is not None and await hass.async_add_executor_job(
+        load_memory_write_enabled,
+        hass.config.config_dir,
     )
 
     hass.data[DOMAIN] = {

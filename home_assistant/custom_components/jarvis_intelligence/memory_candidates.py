@@ -17,10 +17,24 @@ _TOPIC_ALIASES = {
 }
 
 _ALLOWED_TOPICS = {
-    "colour", "food", "drink", "film", "sport",
-    "song", "music", "book", "animal", "season",
-    "game", "fruit", "vegetable", "cuisine",
-    "restaurant", "hobby", "artist", "band",
+    "colour",
+    "food",
+    "drink",
+    "film",
+    "sport",
+    "song",
+    "music",
+    "book",
+    "animal",
+    "season",
+    "game",
+    "fruit",
+    "vegetable",
+    "cuisine",
+    "restaurant",
+    "hobby",
+    "artist",
+    "band",
 }
 
 _TOPIC = r"(?P<topic>[a-z][a-z -]{0,60}?)"

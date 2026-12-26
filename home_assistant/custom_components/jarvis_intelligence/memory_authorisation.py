@@ -130,16 +130,12 @@ def get_current_user_request(
     if active_api is None:
         return None
 
-    active_llm_context = getattr(
-        active_api, "llm_context", None
-    )
+    active_llm_context = getattr(active_api, "llm_context", None)
 
     if active_llm_context is None:
         return None
 
-    active_context = getattr(
-        active_llm_context, "context", None
-    )
+    active_context = getattr(active_llm_context, "context", None)
 
     if active_context is not context:
         return None
@@ -170,10 +166,7 @@ def get_current_user_request(
         return None
 
     # Reject turns containing subsequently injected user messages.
-    if any(
-        isinstance(item, user_content_type)
-        for item in chat_log.content[boundary:]
-    ):
+    if any(isinstance(item, user_content_type) for item in chat_log.content[boundary:]):
         return None
 
     content = message.content
@@ -206,8 +199,7 @@ class MemoryWriteRegistry:
     def release_session(self, account, conversation_id):
         with self._lock:
             self._consumed = {
-                key for key in self._consumed
-                if key[:2] != (account, conversation_id)
+                key for key in self._consumed if key[:2] != (account, conversation_id)
             }
 
     def consume(self, request, proposed_content):
@@ -257,9 +249,7 @@ def get_current_memory_request(
     if request is None:
         return None
 
-    content = extract_explicit_memory(
-        request["content"]
-    )
+    content = extract_explicit_memory(request["content"])
 
     if content is None:
         return None
@@ -326,10 +316,7 @@ def verify_proposal_confirmation(user_text, proposal_id):
 
     expected = f"confirm memory {code}"
 
-    return (
-        user_text.strip().casefold().rstrip(".!")
-        == expected
-    )
+    return user_text.strip().casefold().rstrip(".!") == expected
 
 
 def memory_confirmation_prompt(proposal):
@@ -338,10 +325,7 @@ def memory_confirmation_prompt(proposal):
     operation = getattr(proposal, "operation", "save")
 
     if operation == "save":
-        return (
-            f"Would you like me to remember this? "
-            f"{proposal.content}"
-        )
+        return f"Would you like me to remember this? {proposal.content}"
 
     if operation == "update":
         return (
@@ -413,9 +397,7 @@ def verify_natural_confirmation(
     if previous.tool_calls:
         return False
 
-    if previous.content != memory_confirmation_prompt(
-        proposal
-    ):
+    if previous.content != memory_confirmation_prompt(proposal):
         return False
 
     result = chat_log.content[start - 2]
@@ -435,9 +417,7 @@ def verify_natural_confirmation(
     allowed_tools = {expected_tool}
 
     if proposal.operation in {"save", "update"}:
-        allowed_tools.add(
-            "jarvis_personal_memory_suggest"
-        )
+        allowed_tools.add("jarvis_personal_memory_suggest")
 
     if result.tool_name not in allowed_tools:
         return False
@@ -456,8 +436,6 @@ def verify_natural_confirmation(
         and data.get("content") == proposal.content
         and data.get("operation") == proposal.operation
         and data.get("memory_id") == proposal.memory_id
-        and data.get("expected_updated_at")
-            == proposal.expected_updated_at
-        and data.get("previous_content")
-            == proposal.previous_content
+        and data.get("expected_updated_at") == proposal.expected_updated_at
+        and data.get("previous_content") == proposal.previous_content
     )
