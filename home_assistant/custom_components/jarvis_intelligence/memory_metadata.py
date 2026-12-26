@@ -15,12 +15,23 @@ def normalise_memory_metadata(category, subject, content):
     category = category.strip().casefold()
     subject = " ".join(subject.split())
 
-    match = _FAVOURITE.fullmatch(content.strip())
+    if __package__:
+        from .memory_candidates import extract_memory_candidate
+    else:
+        from memory_candidates import extract_memory_candidate
 
-    if match:
-        category = "preference"
-        topic = match.group("subject").strip().lower()
-        subject = f"Favourite {topic}"
+    candidate = extract_memory_candidate(content)
+
+    if candidate is not None:
+        category = candidate["category"]
+        subject = candidate["subject"]
+    else:
+        match = _FAVOURITE.fullmatch(content.strip())
+
+        if match:
+            category = "preference"
+            topic = match.group("subject").strip().lower()
+            subject = f"Favourite {topic}"
 
     if category not in {
         "personal",

@@ -1,56 +1,88 @@
-"""Conservative recognition of useful personal memory candidates."""
+"""Conservative recognition of stable personal memory candidates."""
 
 import re
 
 
+_TOPIC_ALIASES = {
+    "color": "colour",
+    "colors": "colour",
+    "colours": "colour",
+    "foods": "food",
+    "drinks": "drink",
+    "movies": "film",
+    "movie": "film",
+    "films": "film",
+    "sports": "sport",
+    "songs": "song",
+}
+
+_ALLOWED_TOPICS = {
+    "colour", "food", "drink", "film", "sport",
+    "song", "music", "book", "animal", "season",
+    "game", "fruit", "vegetable", "cuisine",
+    "restaurant", "hobby", "artist", "band",
+}
+
+_TOPIC = r"(?P<topic>[a-z][a-z -]{0,60}?)"
+
 _RULES = (
     (
         "preference",
-        re.compile(
-            r"^my favou?rite (?P<topic>[a-z][a-z -]{0,60}?)"
-            r" (?:is|are) .+$",
-            re.IGNORECASE,
-        ),
+        rf"my favou?rite {_TOPIC} (?:is|are) .+",
+        "Favourite {topic}",
+    ),
+    (
+        "preference",
+        rf".+ (?:is|are) my favou?rite {_TOPIC}",
         "Favourite {topic}",
     ),
     (
         "personal",
-        re.compile(
-            r"^i (?:now )?work (?:for|at) .+$",
-            re.IGNORECASE,
-        ),
+        r"i (?:now )?work (?:for|at) .+",
         "Employment",
     ),
     (
         "personal",
-        re.compile(
-            r"^i (?:now )?work as .+$",
-            re.IGNORECASE,
-        ),
+        r"i(?: am|'m|’m) employed by .+",
+        "Employment",
+    ),
+    (
+        "personal",
+        r"i (?:now )?work as .+",
         "Occupation",
     ),
     (
         "project",
-        re.compile(
-            r"^my project is called .+$",
-            re.IGNORECASE,
-        ),
+        r"my project is (?:called|named) .+",
         "Project name",
     ),
     (
         "personal",
-        re.compile(
-            r"^i usually (?:wake up|go to bed|start work|finish work)"
-            r" at .+$",
-            re.IGNORECASE,
-        ),
-        "Daily routine",
+        r"i (?:usually|normally|typically) "
+        r"(?P<routine>wake up|go to bed|start work|finish work)"
+        r" at .+",
+        "{routine}",
     ),
+)
+
+_BLOCKED = re.compile(
+    r"\b(?:password|passcode|pin|secret|"
+    r"api key|access token|private key|"
+    r"bank account|credit card|"
+    r"diagnosis|diagnosed|medication|"
+    r"religion|political party|"
+    r"sexual orientation|criminal record|"
+    r"today|tomorrow|temporarily|"
+    r"this week|this month|for now|"
+    r"might|maybe|perhaps|"
+    r"not|never|pretend|imagine|"
+    r"and|but|because)\b",
+    re.IGNORECASE,
 )
 
 
 def extract_memory_candidate(user_text):
-    """Return a candidate from the original user's words."""
+    """Recognise stable facts without authorising a memory write."""
 
     if not isinstance(user_text, str):
         return None
@@ -63,21 +95,24 @@ def extract_memory_candidate(user_text):
     if any(ord(character) < 32 for character in text):
         return None
 
-    if "?" in text:
+    if any(character in text for character in '?;:"“”'):
         return None
 
-    # Avoid automatically suggesting obvious credentials.
-    if re.search(
-        r"\b(?:password|passcode|pin|secret|"
-        r"api key|access token|private key|"
-        r"bank account|credit card)\b",
-        text,
-        re.IGNORECASE,
-    ):
+    if _BLOCKED.search(text):
         return None
 
-    for category, pattern, subject in _RULES:
-        match = pattern.fullmatch(text)
+    cleaned = " ".join(text.split())
+    matching_text = cleaned.rstrip(".!")
+
+    if "." in matching_text or "!" in matching_text:
+        return None
+
+    for category, pattern, template in _RULES:
+        match = re.fullmatch(
+            pattern,
+            matching_text,
+            re.IGNORECASE,
+        )
 
         if match is None:
             continue
@@ -85,31 +120,24 @@ def extract_memory_candidate(user_text):
         groups = match.groupdict()
 
         if "topic" in groups:
-            subject = subject.format(
-                topic=groups["topic"].strip().lower()
-            )
+            topic = groups["topic"].strip().casefold()
+            topic = _TOPIC_ALIASES.get(topic, topic)
 
-        if subject == "Daily routine":
-            subject = next(
-                (
-                    phrase.capitalize()
-                    for phrase in (
-                        "wake up",
-                        "go to bed",
-                        "start work",
-                        "finish work",
-                    )
-                    if text.casefold().startswith(
-                        "i usually " + phrase + " at "
-                    )
-                ),
-                subject,
-            )
+            if topic not in _ALLOWED_TOPICS:
+                continue
+
+            subject = template.format(topic=topic)
+
+        elif "routine" in groups:
+            subject = groups["routine"].capitalize()
+
+        else:
+            subject = template
 
         return {
             "category": category,
             "subject": subject,
-            "content": text,
+            "content": cleaned,
         }
 
     return None

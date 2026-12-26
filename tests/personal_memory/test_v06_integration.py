@@ -35,6 +35,7 @@ auth = importlib.import_module("memory_authorisation")
 pending = importlib.import_module("pending_memory")
 metadata = importlib.import_module("memory_metadata")
 candidates = importlib.import_module("memory_candidates")
+equivalence = importlib.import_module("memory_equivalence")
 
 
 class ContextVariable:
@@ -294,6 +295,8 @@ async def main():
                     pending.PendingMemoryRegistry,
                 "extract_memory_candidate":
                     candidates.extract_memory_candidate,
+                "equivalent_memory":
+                    equivalence.equivalent_memory,
                 "normalise_memory_metadata":
                     metadata.normalise_memory_metadata,
             }
@@ -581,6 +584,25 @@ async def main():
 
             print("PASS: Duplicate suggestion suppressed")
 
+            for wording in (
+                "Pizza is my favourite food",
+                "My favorite food is pizza",
+                "Pizza is my favorite food",
+            ):
+                result = await invoke(
+                    "PersonalMemorySuggestTool",
+                    {},
+                    turn(wording),
+                )
+
+                assert not result.error, result.data
+                assert result.data["already_known"] is True
+                assert result.data["saved"] is False
+
+            print("PASS: Equivalent wording suppressed")
+
+
+
             proposal = await invoke(
                 "PersonalMemorySuggestTool",
                 {},
@@ -631,7 +653,138 @@ async def main():
 
             print("PASS: Temporary information not suggested")
 
-            print("ALL V0.6 INTEGRATION TESTS PASSED")
+            # Expand the isolated database beyond the old limit.
+            initial = await client.list_memories(account)
+
+            assert initial["count"] == 1
+
+            expected_ids = {
+                row["id"] for row in initial["memories"]
+            }
+
+            for index in range(64):
+                result = await client.save(
+                    account,
+                    "general",
+                    f"Pagination test {index}",
+                    f"Synthetic memory number {index}",
+                )
+
+                assert result["success"] is True
+                expected_ids.add(result["memory"]["id"])
+
+            assert len(expected_ids) == 65
+
+            print("PASS: Created 65-record test collection")
+
+            received = []
+            sizes = []
+            cursor = 0
+
+            for _ in range(10):
+                result = await invoke(
+                    "PersonalMemoryListTool",
+                    {"before_id": cursor},
+                    turn("Review my saved memories"),
+                )
+
+                assert not result.error, result.data
+
+                page = result.data
+                rows = page["memories"]
+
+                sizes.append(len(rows))
+                received.extend(row["id"] for row in rows)
+
+                if not page["has_more"]:
+                    assert page["next_cursor"] is None
+                    break
+
+                next_cursor = page["next_cursor"]
+
+                assert next_cursor == rows[-1]["id"]
+                assert cursor == 0 or next_cursor < cursor
+
+                cursor = next_cursor
+            else:
+                raise AssertionError("Pagination did not terminate")
+
+            assert sizes == [20, 20, 20, 5], sizes
+            assert len(received) == 65
+            assert set(received) == expected_ids
+            assert received == sorted(expected_ids, reverse=True)
+
+            print("PASS: Conversational pagination retrieves 65/65")
+
+            result = await invoke(
+                "PersonalMemorySuggestTool",
+                {},
+                turn("Pasta is my favorite food"),
+            )
+
+            assert not result.error, result.data
+            assert result.data["already_known"] is True
+
+            print("PASS: Duplicate detected beyond first page")
+
+            proposal = await invoke(
+                "PersonalMemorySuggestTool",
+                {},
+                turn("My favourite food is curry"),
+            )
+
+            assert not proposal.error, proposal.data
+            assert proposal.data["operation"] == "update"
+            assert proposal.data["saved"] is False
+
+            present(
+                "jarvis_personal_memory_suggest",
+                proposal,
+            )
+
+            result = await invoke(
+                "PersonalMemoryConfirmTool",
+                {},
+                turn("Yes"),
+            )
+
+            assert not result.error, result.data
+            assert result.data["updated"] is True
+
+            matches = await client.find_exact(
+                account,
+                "Favourite food",
+                category="preference",
+            )
+
+            assert matches["count"] == 1
+            assert matches["memories"][0]["content"] == (
+                "My favourite food is curry"
+            )
+
+            print("PASS: Correction beyond first page")
+
+            for invalid in (-1, True, "20", 2**63):
+                result = await invoke(
+                    "PersonalMemoryListTool",
+                    {"before_id": invalid},
+                    turn("Review my memories"),
+                )
+
+                assert result.error
+
+            print("PASS: Invalid conversational cursors rejected")
+
+            other_page = await client.list_memories(other)
+
+            assert not (
+                {row["id"] for row in other_page["memories"]}
+                & expected_ids
+            )
+
+            print("PASS: Large collection account isolation")
+
+            print("ALL V0.6.1 INTEGRATION TESTS PASSED")
 
 
 if __name__ == "__main__":

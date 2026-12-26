@@ -28,6 +28,7 @@ from .memory_client import PersonalMemoryError
 from .pending_memory import PendingMemoryRegistry
 from .memory_metadata import normalise_memory_metadata
 from .memory_candidates import extract_memory_candidate
+from .memory_equivalence import equivalent_memory
 from homeassistant.helpers import llm
 
 
@@ -1216,18 +1217,14 @@ class PersonalMemorySuggestTool(llm.Tool):
         if current != request:
             return denied("Conversation context changed.")
 
-        def normalise(value):
-            return " ".join(
-                value.casefold().strip().rstrip(".!?").split()
-            )
-
         extra = {}
 
         if matches:
             memory = matches[0]
 
-            if normalise(memory["content"]) == normalise(
-                candidate["content"]
+            if equivalent_memory(
+                memory["content"],
+                candidate["content"],
             ):
                 return llm.ToolResult(
                     data={
