@@ -1,5 +1,6 @@
 from functools import lru_cache
 
+from pydantic import SecretStr
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -80,6 +81,11 @@ class Settings(BaseSettings):
         case_sensitive=False,
         extra="ignore",
     )
+
+    # Opt-in personal memory configuration.
+    jarvis_personal_memory_enabled: bool = False
+    jarvis_personal_memory_secret: SecretStr = SecretStr("")
+    jarvis_personal_memory_accounts: str = "{}"
 
 
 @lru_cache

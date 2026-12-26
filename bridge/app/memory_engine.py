@@ -651,14 +651,30 @@ class MemoryEngine:
         category: str,
         subject: str,
         content: str,
-        owner_key: str = "aaron",
+        owner_key: str | None = None,
         subject_key: str | None = None,
         visibility: str | None = None,
         sensitivity: str | None = None,
         source: str = "explicit_user",
         confidence: float = 1.0,
         expires_at: str | None = None,
+        *,
+        private_only: bool = False,
+        create_only: bool = False,
     ) -> dict[str, Any]:
+        if create_only and not private_only:
+            raise MemoryError("Create-only mode requires private ownership.")
+
+        if private_only:
+            if owner_key not in self.HOUSEHOLD_USERS:
+                raise MemoryError("Verified ownership is required.")
+            if subject_key not in (None, owner_key):
+                raise MemoryError("Cross-user memory writes are forbidden.")
+            if visibility not in (None, "private"):
+                raise MemoryError("Only private memory writes are permitted.")
+            subject_key = owner_key
+            visibility = "private"
+
         owner = self._owner(owner_key)
         category = self._normalise(category)
         subject = self._clean_text(subject)
@@ -727,6 +743,26 @@ class MemoryEngine:
 
         async with self._lock:
             with self._connect() as connection:
+                if private_only:
+                    connection.execute("BEGIN IMMEDIATE")
+                    conflict = connection.execute(
+                        """
+                        SELECT id FROM memories
+                        WHERE owner_key = ?
+                          AND category = ?
+                          AND lower(subject) = lower(?)
+                          AND (
+                              subject_key IS NOT ?
+                              OR visibility IS NOT 'private'
+                          )
+                        LIMIT 1
+                        """,
+                        (owner, category, subject, owner),
+                    ).fetchone()
+
+                    if conflict is not None:
+                        raise MemoryError("Memory conflicts with an existing record.")
+
                 existing = self._find_existing_for_save(
                     connection,
                     owner_key=owner,
@@ -735,6 +771,11 @@ class MemoryEngine:
                     category=category,
                     subject=subject,
                 )
+                if create_only and existing is not None:
+                    raise MemoryError(
+                        "Memory already exists. An explicit update or restore is required."
+                    )
+
                 if existing is not None and self._can_edit(existing, owner):
                     self._record_history(connection, existing, "updated", owner, now)
                     connection.execute(
@@ -832,16 +873,39 @@ class MemoryEngine:
         requester_key: str,
         *,
         limit: int = 1000,
+        private_only: bool = False,
     ) -> list[sqlite3.Row]:
         safe_limit = max(1, min(int(limit), 2000))
+
+        if private_only and requester_key not in self.HOUSEHOLD_USERS:
+            return []
+
         with self._connect() as connection:
-            rows = connection.execute(
-                """SELECT * FROM memories
-                   WHERE retired_at IS NULL
-                     AND (expires_at IS NULL OR expires_at > ?)
-                   ORDER BY updated_at DESC LIMIT ?""",
-                (self._utc_now(), safe_limit),
-            ).fetchall()
+            if private_only:
+                rows = connection.execute(
+                    """SELECT * FROM memories
+                       WHERE retired_at IS NULL
+                         AND (expires_at IS NULL OR expires_at > ?)
+                         AND owner_key = ?
+                         AND subject_key = ?
+                         AND visibility = 'private'
+                       ORDER BY updated_at DESC LIMIT ?""",
+                    (
+                        self._utc_now(),
+                        requester_key,
+                        requester_key,
+                        safe_limit,
+                    ),
+                ).fetchall()
+            else:
+                rows = connection.execute(
+                    """SELECT * FROM memories
+                       WHERE retired_at IS NULL
+                         AND (expires_at IS NULL OR expires_at > ?)
+                       ORDER BY updated_at DESC LIMIT ?""",
+                    (self._utc_now(), safe_limit),
+                ).fetchall()
+
         return [row for row in rows if self._can_view(row, requester_key)]
 
     async def list_memories(
@@ -931,12 +995,125 @@ class MemoryEngine:
             score += 12
         return score, len(matched)
 
+    def _contextual_rows_sync(self, owner_key):
+        """Retrieve eligible private, non-sensitive records."""
+
+        if owner_key not in self.HOUSEHOLD_USERS:
+            return []
+
+        with self._connect() as connection:
+            rows = connection.execute(
+                """
+                SELECT * FROM memories
+                WHERE owner_key = ?
+                  AND subject_key = ?
+                  AND visibility = 'private'
+                  AND sensitivity = 'normal'
+                  AND retired_at IS NULL
+                  AND (expires_at IS NULL OR expires_at > ?)
+                ORDER BY updated_at DESC, id DESC
+                LIMIT 2000
+                """,
+                (
+                    owner_key,
+                    owner_key,
+                    self._utc_now(),
+                ),
+            ).fetchall()
+
+        return [
+            row
+            for row in rows
+            if self._can_view(row, owner_key)
+            and self._infer_sensitivity(
+                row["category"],
+                row["subject"],
+                row["content"],
+            )
+            == "normal"
+        ]
+
+    async def search_contextual_memories(
+        self,
+        owner_key,
+        query,
+    ):
+        """Return bounded, relevant personal context."""
+
+        from .contextual_memory_ranking import relevance_score
+
+        if owner_key not in self.HOUSEHOLD_USERS:
+            raise MemoryError("Invalid memory owner")
+
+        if not isinstance(query, str) or not query.strip() or len(query) > 500:
+            raise MemoryError("Invalid contextual query")
+
+        async with self._lock:
+            rows = await asyncio.to_thread(
+                self._contextual_rows_sync,
+                owner_key,
+            )
+
+        ranked = []
+
+        for row in rows:
+            record = dict(row)
+            score = relevance_score(query, record)
+
+            if score < 25:
+                continue
+
+            ranked.append(
+                (
+                    score,
+                    str(row["updated_at"]),
+                    int(row["id"]),
+                    record,
+                )
+            )
+
+        ranked.sort(
+            key=lambda item: item[:3],
+            reverse=True,
+        )
+
+        results = []
+        remaining = 1500
+
+        for score, _, _, record in ranked:
+            if len(results) >= 3:
+                break
+
+            size = sum(len(str(record[key])) for key in ("category", "subject", "content"))
+
+            if size > remaining:
+                continue
+
+            results.append(
+                {
+                    "id": record["id"],
+                    "category": record["category"],
+                    "subject": record["subject"],
+                    "content": record["content"],
+                    "updated_at": record["updated_at"],
+                }
+            )
+
+            remaining -= size
+
+        return results
+
     async def search(
         self,
         query: str,
         limit: int = 8,
-        owner_key: str = "aaron",
+        owner_key: str | None = None,
+        *,
+        private_only: bool = False,
     ) -> list[dict[str, Any]]:
+        if private_only and owner_key not in self.HOUSEHOLD_USERS:
+            return []
+
         requester = self._owner(owner_key)
         query = self._normalise(query)
         safe_limit = max(1, min(int(limit), 20))
@@ -950,6 +1127,7 @@ class MemoryEngine:
                 self._accessible_rows_sync,
                 requester,
                 limit=2000,
+                private_only=private_only,
             )
 
         ranked: list[tuple[int, str, sqlite3.Row]] = []
@@ -1113,6 +1291,377 @@ class MemoryEngine:
                 }
             )
         return visible
+
+    async def list_private_memory_page(
+        self,
+        owner_key: str,
+        limit: int = 20,
+        before_id: int | None = None,
+    ) -> dict[str, Any]:
+        """Return a bounded page of active private memories."""
+
+        if owner_key not in self.HOUSEHOLD_USERS:
+            raise MemoryError("Verified ownership required.")
+
+        if type(limit) is not int or not 1 <= limit <= 100:
+            raise MemoryError("Invalid memory limit.")
+
+        if before_id is not None and (
+            type(before_id) is not int or not 1 <= before_id <= 9223372036854775807
+        ):
+            raise MemoryError("Invalid memory cursor.")
+
+        def retrieve():
+            query = """
+                SELECT * FROM memories
+                WHERE owner_key = ?
+                  AND subject_key = ?
+                  AND visibility = 'private'
+                  AND retired_at IS NULL
+                  AND (expires_at IS NULL OR expires_at > ?)
+            """
+
+            parameters = [
+                owner_key,
+                owner_key,
+                self._utc_now(),
+            ]
+
+            if before_id is not None:
+                query += " AND id < ?"
+                parameters.append(before_id)
+
+            query += " ORDER BY id DESC LIMIT ?"
+            parameters.append(limit + 1)
+
+            with self._connect() as connection:
+                rows = connection.execute(query, parameters).fetchall()
+
+            if any(not self._can_view(row, owner_key) for row in rows):
+                raise MemoryError("Memory access denied.")
+
+            has_more = len(rows) > limit
+            page = rows[:limit]
+
+            return {
+                "memories": [self._row_to_dict(row, owner_key) for row in page],
+                "has_more": has_more,
+                "next_cursor": (page[-1]["id"] if has_more and page else None),
+            }
+
+        async with self._lock:
+            return await asyncio.to_thread(retrieve)
+
+    @staticmethod
+    def _normalise_private_memory_subject(value: str) -> str:
+        value = value.casefold().strip()
+        value = re.sub(r"^(?:my|the)\s+", "", value)
+        return " ".join(value.rstrip(".?!").split())
+
+    async def find_private_memory_exact(
+        self,
+        owner_key: str,
+        subject: str,
+        category: str | None = None,
+    ) -> list[dict[str, Any]]:
+        """Find up to two exact matches across an entire account."""
+
+        if owner_key not in self.HOUSEHOLD_USERS:
+            raise MemoryError("Verified ownership required.")
+
+        if not isinstance(subject, str) or not subject.strip() or len(subject) > 150:
+            raise MemoryError("Invalid memory subject.")
+
+        if category is not None and (
+            not isinstance(category, str) or not category.strip() or len(category) > 50
+        ):
+            raise MemoryError("Invalid memory category.")
+
+        target = self._normalise_private_memory_subject(subject)
+
+        if not target:
+            raise MemoryError("Invalid memory subject.")
+
+        def retrieve():
+            with self._connect() as connection:
+                connection.create_function(
+                    "normalise_memory_subject",
+                    1,
+                    self._normalise_private_memory_subject,
+                    deterministic=True,
+                )
+
+                query = """
+                    SELECT * FROM memories
+                    WHERE owner_key = ?
+                      AND subject_key = ?
+                      AND visibility = 'private'
+                      AND retired_at IS NULL
+                      AND (expires_at IS NULL OR expires_at > ?)
+                      AND normalise_memory_subject(subject) = ?
+                """
+
+                parameters = [
+                    owner_key,
+                    owner_key,
+                    self._utc_now(),
+                    target,
+                ]
+
+                if category is not None:
+                    query += " AND category = ?"
+                    parameters.append(category)
+
+                query += " ORDER BY id DESC LIMIT 2"
+
+                rows = connection.execute(query, parameters).fetchall()
+
+            if any(not self._can_view(row, owner_key) for row in rows):
+                raise MemoryError("Memory access denied.")
+
+            return [self._row_to_dict(row, owner_key) for row in rows]
+
+        async with self._lock:
+            return await asyncio.to_thread(retrieve)
+
+    async def list_private_memories(
+        self,
+        owner_key: str,
+        limit: int = 100,
+    ) -> list[dict[str, Any]]:
+        if owner_key not in self.HOUSEHOLD_USERS:
+            raise MemoryError("Verified ownership required.")
+
+        if type(limit) is not int or not 1 <= limit <= 500:
+            raise MemoryError("Invalid memory limit.")
+
+        async with self._lock:
+            rows = await asyncio.to_thread(
+                self._accessible_rows_sync,
+                owner_key,
+                limit=limit,
+                private_only=True,
+            )
+
+        return [self._row_to_dict(row, owner_key) for row in rows]
+
+    def _private_mutation_target(
+        self,
+        connection,
+        owner_key,
+        memory_id,
+        expected_updated_at,
+    ):
+        if owner_key not in self.HOUSEHOLD_USERS:
+            raise MemoryError("Verified ownership required.")
+
+        if type(memory_id) is not int or memory_id <= 0:
+            raise MemoryError("Invalid memory identifier.")
+
+        if (
+            not isinstance(expected_updated_at, str)
+            or not expected_updated_at
+            or len(expected_updated_at) > 64
+        ):
+            raise MemoryError("Invalid memory revision.")
+
+        row = connection.execute(
+            """
+            SELECT * FROM memories
+            WHERE id = ?
+              AND owner_key = ?
+              AND subject_key = ?
+              AND visibility = 'private'
+              AND retired_at IS NULL
+              AND (expires_at IS NULL OR expires_at > ?)
+              AND updated_at = ?
+            """,
+            (
+                memory_id,
+                owner_key,
+                owner_key,
+                self._utc_now(),
+                expected_updated_at,
+            ),
+        ).fetchone()
+
+        if row is None:
+            raise MemoryError("Memory unavailable or changed. Retrieve it again before continuing.")
+
+        return row
+
+    async def update_private_memory(
+        self,
+        owner_key: str,
+        memory_id: int,
+        expected_updated_at: str,
+        content: str,
+    ) -> dict[str, Any]:
+
+        if not isinstance(content, str):
+            raise MemoryError("Invalid memory content.")
+
+        content = self._clean_text(content)
+
+        if not content or len(content) > 2000:
+            raise MemoryError("Invalid memory content.")
+
+        async with self._lock:
+            with self._connect() as connection:
+                connection.execute("BEGIN IMMEDIATE")
+
+                row = self._private_mutation_target(
+                    connection,
+                    owner_key,
+                    memory_id,
+                    expected_updated_at,
+                )
+
+                now = self._utc_now()
+
+                if now <= row["updated_at"]:
+                    raise MemoryError("Memory revision clock conflict.")
+
+                sensitivity = self._infer_sensitivity(
+                    row["category"],
+                    row["subject"],
+                    content,
+                )
+
+                visibility = self._validate_visibility(
+                    owner_key,
+                    owner_key,
+                    "private",
+                    sensitivity,
+                )
+
+                if visibility != "private":
+                    raise MemoryError("Private visibility required.")
+
+                search_text = self._build_search_text(
+                    row["category"],
+                    row["subject"],
+                    content,
+                    owner_key,
+                    owner_key,
+                    "private",
+                )
+
+                self._record_history(
+                    connection,
+                    row,
+                    "updated",
+                    owner_key,
+                    now,
+                )
+
+                cursor = connection.execute(
+                    """
+                    UPDATE memories
+                    SET content = ?,
+                        search_text = ?,
+                        sensitivity = ?,
+                        updated_at = ?,
+                        updated_by = ?,
+                        source = 'explicit_user',
+                        confidence = 1.0,
+                        last_confirmed_at = ?
+                    WHERE id = ?
+                      AND owner_key = ?
+                      AND subject_key = ?
+                      AND visibility = 'private'
+                      AND retired_at IS NULL
+                      AND updated_at = ?
+                    """,
+                    (
+                        content,
+                        search_text,
+                        sensitivity,
+                        now,
+                        owner_key,
+                        now,
+                        memory_id,
+                        owner_key,
+                        owner_key,
+                        expected_updated_at,
+                    ),
+                )
+
+                if cursor.rowcount != 1:
+                    raise MemoryError("Memory update conflict.")
+
+                updated = connection.execute(
+                    "SELECT * FROM memories WHERE id = ?",
+                    (memory_id,),
+                ).fetchone()
+
+                result = self._row_to_dict(updated, owner_key)
+
+                connection.commit()
+
+        return result
+
+    async def retire_private_memory(
+        self,
+        owner_key: str,
+        memory_id: int,
+        expected_updated_at: str,
+    ) -> bool:
+
+        async with self._lock:
+            with self._connect() as connection:
+                connection.execute("BEGIN IMMEDIATE")
+
+                row = self._private_mutation_target(
+                    connection,
+                    owner_key,
+                    memory_id,
+                    expected_updated_at,
+                )
+
+                now = self._utc_now()
+
+                if now <= row["updated_at"]:
+                    raise MemoryError("Memory revision clock conflict.")
+
+                self._record_history(
+                    connection,
+                    row,
+                    "retired",
+                    owner_key,
+                    now,
+                )
+
+                cursor = connection.execute(
+                    """
+                    UPDATE memories
+                    SET retired_at = ?,
+                        updated_at = ?,
+                        updated_by = ?
+                    WHERE id = ?
+                      AND owner_key = ?
+                      AND subject_key = ?
+                      AND visibility = 'private'
+                      AND retired_at IS NULL
+                      AND updated_at = ?
+                    """,
+                    (
+                        now,
+                        now,
+                        owner_key,
+                        memory_id,
+                        owner_key,
+                        owner_key,
+                        expected_updated_at,
+                    ),
+                )
+
+                if cursor.rowcount != 1:
+                    raise MemoryError("Memory deletion conflict.")
+
+                connection.commit()
+
+        return True
 
     async def count(self, owner_key: str = "aaron") -> int:
         return len(await self.list_memories(limit=500, owner_key=owner_key))
