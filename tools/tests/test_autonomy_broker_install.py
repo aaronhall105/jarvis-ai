@@ -1800,7 +1800,11 @@ def _bind_pr145_fixture_to_production_identity(paths, guardian, expected=install
     layout = (
         installer.historical_reconciliation_payload_paths()
         if expected
-        in (installer.HISTORICAL_RECONCILIATION_BUNDLE, installer.CORRECTED_RECONCILIATION_BUNDLE)
+        in (
+            installer.HISTORICAL_RECONCILIATION_BUNDLE,
+            installer.CORRECTED_RECONCILIATION_BUNDLE,
+            installer.ISOLATED_WORKER_BUNDLE,
+        )
         else installer.alpha52_payload_paths()
         if expected == installer.ALPHA52_BUNDLE
         else installer.timed_review_payload_paths()
@@ -1818,7 +1822,11 @@ def _bind_pr145_fixture_to_production_identity(paths, guardian, expected=install
     assert len(installed) == (
         49
         if expected
-        in (installer.HISTORICAL_RECONCILIATION_BUNDLE, installer.CORRECTED_RECONCILIATION_BUNDLE)
+        in (
+            installer.HISTORICAL_RECONCILIATION_BUNDLE,
+            installer.CORRECTED_RECONCILIATION_BUNDLE,
+            installer.ISOLATED_WORKER_BUNDLE,
+        )
         else 48
         if expected == installer.ALPHA52_BUNDLE
         else 40
@@ -1893,6 +1901,7 @@ def test_manual_review_predecessor_exact_pin():
         ("ff352ca4410fe43edcb66568d00f92af1dfe9d6d", installer.ALPHA52_BUNDLE),
         ("9e7c1701bcce5ea9157f3f47e2f07b12c3d4e84c", installer.HISTORICAL_RECONCILIATION_BUNDLE),
         ("559fdf8483b549bc343623fc0935f885c34d9fa2", installer.CORRECTED_RECONCILIATION_BUNDLE),
+        ("fa2222d8ccbd8ab62bd649198f5bf7d2c6b7f783", installer.ISOLATED_WORKER_BUNDLE),
     ],
 )
 def test_manual_review_bundle_upgrade_preserves_pending_task_bytes(
@@ -1902,7 +1911,11 @@ def test_manual_review_bundle_upgrade_preserves_pending_task_bytes(
     old = (
         _historical_reconciliation_frozen_payload(commit)
         if expected
-        in (installer.HISTORICAL_RECONCILIATION_BUNDLE, installer.CORRECTED_RECONCILIATION_BUNDLE)
+        in (
+            installer.HISTORICAL_RECONCILIATION_BUNDLE,
+            installer.CORRECTED_RECONCILIATION_BUNDLE,
+            installer.ISOLATED_WORKER_BUNDLE,
+        )
         else _alpha52_frozen_payload()
         if expected == installer.ALPHA52_BUNDLE
         else _pr145_frozen_payload(commit=commit)
@@ -1918,7 +1931,10 @@ def test_manual_review_bundle_upgrade_preserves_pending_task_bytes(
     database.chmod(0o660)
     before = database.read_bytes()
     retained = {}
-    if expected == installer.CORRECTED_RECONCILIATION_BUNDLE:
+    if expected in (
+        installer.CORRECTED_RECONCILIATION_BUNDLE,
+        installer.ISOLATED_WORKER_BUNDLE,
+    ):
         journal = paths["BASE"] / "operator/operations.sqlite3"
         with sqlite3.connect(journal) as db:
             db.execute("CREATE TABLE original_calls (id TEXT, status TEXT, result TEXT)")
@@ -2027,6 +2043,7 @@ def test_reconciliation_predecessor_pin_and_inventory_remain_frozen():
     assert changed == {
         installer.LIB / "tools/supervised_development_reconciliation.py",
         installer.LIB / "tools/supervised_development_grants.py",
+        installer.LIB / "tools/supervised_development_environment.lock.json",
     }
 
 
@@ -2055,7 +2072,8 @@ def test_corrected_recovery_predecessor_is_frozen_and_only_grants_change():
     assert installer.fingerprint(old) == installer.CORRECTED_RECONCILIATION_BUNDLE
     assert installer.fingerprint(installer.payload()) == installer.UPGRADE_BUNDLE
     assert {p for p in old if old[p] != installer.payload()[p]} == {
-        installer.LIB / "tools/supervised_development_grants.py"
+        installer.LIB / "tools/supervised_development_grants.py",
+        installer.LIB / "tools/supervised_development_environment.lock.json",
     }
 
 
@@ -2070,6 +2088,38 @@ def test_corrected_recovery_predecessor_cannot_repin_modified_payload(rehearsal)
     )
     target = paths["LIB"] / "tools/supervised_development_grants.py"
     target.write_bytes(target.read_bytes() + b"# modified identity boundary\n")
+    marker = paths["BASE"] / "installed.json"
+    record = json.loads(marker.read_bytes())
+    record["files"][str(target)] = hashlib.sha256(target.read_bytes()).hexdigest()
+    marker.write_bytes(canonical(record))
+    with pytest.raises(Denied, match="upgrade_source_bundle_not_reviewed"):
+        installer._verified_current_install(files)
+
+
+def test_pypdf_security_predecessor_and_successor_are_exact():
+    old = _historical_reconciliation_frozen_payload("fa2222d")
+    current = installer.payload()
+
+    assert installer.ISOLATED_WORKER_BUNDLE == (
+        "f35fa383a3a031f339cd5046e24baaaa6c3aea109b949c073baf608448df7cee"
+    )
+    assert installer.fingerprint(old) == installer.ISOLATED_WORKER_BUNDLE
+    assert installer.fingerprint(current) == installer.UPGRADE_BUNDLE
+    assert installer.UPGRADE_BUNDLE == (
+        "78d1e92373985f6e4e124390763ca12aab47cc3a8e19a83e8c22f88239c04729"
+    )
+    assert set(old) == set(current)
+    assert {p for p in old if old[p] != current[p]} == {
+        installer.LIB / "tools/supervised_development_environment.lock.json"
+    }
+
+
+def test_pypdf_security_predecessor_cannot_repin_modified_payload(rehearsal):
+    files, policy, guardian, _, _, paths = rehearsal
+    installer.install(_historical_reconciliation_frozen_payload("fa2222d"), policy)
+    _bind_pr145_fixture_to_production_identity(paths, guardian, installer.ISOLATED_WORKER_BUNDLE)
+    target = paths["LIB"] / "tools/supervised_development_environment.lock.json"
+    target.write_bytes(target.read_bytes() + b" ")
     marker = paths["BASE"] / "installed.json"
     record = json.loads(marker.read_bytes())
     record["files"][str(target)] = hashlib.sha256(target.read_bytes()).hexdigest()
