@@ -133,9 +133,28 @@ class Client:
             {"query": query, "limit": limit},
         )
 
-    async def list_memories(self, account, limit=20):
+    async def list_memories(
+        self, account, limit=20, before_id=None
+    ):
+        payload = {"limit": limit}
+
+        if before_id is not None:
+            payload["before_id"] = before_id
+
         return await self.call(
-            account, "list", {"limit": limit},
+            account, "list", payload
+        )
+
+    async def find_exact(
+        self, account, subject, category=None
+    ):
+        payload = {"subject": subject}
+
+        if category is not None:
+            payload["category"] = category
+
+        return await self.call(
+            account, "exact", payload
         )
 
     async def save(self, account, category, subject, content):

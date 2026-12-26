@@ -69,6 +69,31 @@ class PersonalListPayload(BaseModel):
     )
 
 
+    before_id: int | None = Field(
+        default=None,
+        gt=0,
+        le=9223372036854775807,
+    )
+
+
+class PersonalExactPayload(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+        strict=True,
+    )
+
+    subject: str = Field(
+        min_length=1,
+        max_length=150,
+    )
+
+    category: str | None = Field(
+        default=None,
+        min_length=1,
+        max_length=50,
+    )
+
+
 class PersonalRetirePayload(BaseModel):
     model_config = ConfigDict(
         extra="forbid",
@@ -261,6 +286,15 @@ def create_personal_memory_router(
             "memory.list",
             PersonalListPayload,
             service.list_memories,
+        )
+
+    @router.post("/exact")
+    async def find_exact(request: Request):
+        return await management_operation(
+            request,
+            "memory.exact",
+            PersonalExactPayload,
+            service.find_exact,
         )
 
     @router.post("/update")

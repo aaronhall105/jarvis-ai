@@ -14,6 +14,7 @@ def sign_request(secret, subject, operation, payload):
     if operation not in {
         "memory.search",
         "memory.list",
+        "memory.exact",
         "memory.save",
         "memory.update",
         "memory.retire",

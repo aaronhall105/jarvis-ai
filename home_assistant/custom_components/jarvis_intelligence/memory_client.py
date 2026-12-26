@@ -278,6 +278,7 @@ class PersonalMemoryClient:
 
         routes = {
             "memory.list": "list",
+            "memory.exact": "list",
             "memory.update": "update",
             "memory.retire": "retire",
         }
@@ -426,16 +427,31 @@ class PersonalMemoryClient:
             "expected_updated_at": expected_updated_at,
         }
 
-    async def list_memories(self, account_id, limit=20):
+    async def list_memories(
+        self, account_id, limit=20, before_id=None
+    ):
         if type(limit) is not int or not 1 <= limit <= 20:
             raise PersonalMemoryError(
                 "Invalid memory result limit"
             )
 
+        if before_id is not None and (
+            type(before_id) is not int
+            or not 1 <= before_id <= 9223372036854775807
+        ):
+            raise PersonalMemoryError(
+                "Invalid memory cursor"
+            )
+
+        payload = {"limit": limit}
+
+        if before_id is not None:
+            payload["before_id"] = before_id
+
         result = await self._management_request(
             account_id,
             "memory.list",
-            {"limit": limit},
+            payload,
         )
 
         rows = result.get("memories")
@@ -455,16 +471,130 @@ class PersonalMemoryClient:
             for row in rows
         ]
 
-        if len({row["id"] for row in memories}) != len(memories):
+        ids = [row["id"] for row in memories]
+
+        if ids != sorted(set(ids), reverse=True):
             raise PersonalMemoryError(
-                "Duplicate memory identifiers"
+                "Invalid memory ordering"
+            )
+
+        if before_id is not None and any(
+            value >= before_id for value in ids
+        ):
+            raise PersonalMemoryError(
+                "Invalid memory page"
+            )
+
+        has_more = result.get("has_more")
+        cursor = result.get("next_cursor")
+
+        if type(has_more) is not bool:
+            raise PersonalMemoryError(
+                "Invalid pagination response"
+            )
+
+        if has_more:
+            if (
+                len(ids) != limit
+                or type(cursor) is not int
+                or cursor != ids[-1]
+            ):
+                raise PersonalMemoryError(
+                    "Invalid continuation cursor"
+                )
+        elif cursor is not None:
+            raise PersonalMemoryError(
+                "Unexpected continuation cursor"
             )
 
         return {
             "success": True,
             "count": len(memories),
             "memories": memories,
-            "possibly_truncated": len(memories) == limit,
+            "has_more": has_more,
+            "next_cursor": cursor,
+            "possibly_truncated": has_more,
+        }
+
+    async def find_exact(
+        self, account_id, subject, category=None
+    ):
+        if (
+            not isinstance(subject, str)
+            or not subject.strip()
+            or len(subject) > 150
+        ):
+            raise PersonalMemoryError(
+                "Invalid memory subject"
+            )
+
+        payload = {"subject": subject}
+
+        if category is not None:
+            if (
+                not isinstance(category, str)
+                or not category.strip()
+                or len(category) > 50
+            ):
+                raise PersonalMemoryError(
+                    "Invalid memory category"
+                )
+
+            payload["category"] = category
+
+        result = await self._management_request(
+            account_id,
+            "memory.exact",
+            payload,
+        )
+
+        rows = result.get("memories")
+
+        if (
+            not isinstance(rows, list)
+            or len(rows) > 2
+            or type(result.get("count")) is not int
+            or result["count"] != len(rows)
+            or result.get("ambiguous") is not (len(rows) > 1)
+        ):
+            raise PersonalMemoryError(
+                "Invalid exact lookup response"
+            )
+
+        memories = [
+            self._validate_record(row)
+            for row in rows
+        ]
+
+        if len({row["id"] for row in memories}) != len(memories):
+            raise PersonalMemoryError(
+                "Duplicate memory identifiers"
+            )
+
+        import re
+
+        def normalise(value):
+            value = value.casefold().strip()
+            value = re.sub(r"^(?:my|the)\s+", "", value)
+            return " ".join(value.rstrip(".?!").split())
+
+        if any(
+            normalise(row["subject"]) != normalise(subject)
+            or (
+                category is not None
+                and row["category"] != category
+            )
+            for row in memories
+        ):
+            raise PersonalMemoryError(
+                "Memory lookup mismatch"
+            )
+
+        return {
+            "success": True,
+            "count": len(memories),
+            "ambiguous": len(memories) > 1,
+            "memories": memories,
         }
 
     async def update(

@@ -1192,6 +1192,166 @@ class MemoryEngine:
             )
         return visible
 
+
+    async def list_private_memory_page(
+        self,
+        owner_key: str,
+        limit: int = 20,
+        before_id: int | None = None,
+    ) -> dict[str, Any]:
+        """Return a bounded page of active private memories."""
+
+        if owner_key not in self.HOUSEHOLD_USERS:
+            raise MemoryError("Verified ownership required.")
+
+        if type(limit) is not int or not 1 <= limit <= 100:
+            raise MemoryError("Invalid memory limit.")
+
+        if before_id is not None and (
+            type(before_id) is not int
+            or not 1 <= before_id <= 9223372036854775807
+        ):
+            raise MemoryError("Invalid memory cursor.")
+
+        def retrieve():
+            query = """
+                SELECT * FROM memories
+                WHERE owner_key = ?
+                  AND subject_key = ?
+                  AND visibility = 'private'
+                  AND retired_at IS NULL
+                  AND (expires_at IS NULL OR expires_at > ?)
+            """
+
+            parameters = [
+                owner_key,
+                owner_key,
+                self._utc_now(),
+            ]
+
+            if before_id is not None:
+                query += " AND id < ?"
+                parameters.append(before_id)
+
+            query += " ORDER BY id DESC LIMIT ?"
+            parameters.append(limit + 1)
+
+            with self._connect() as connection:
+                rows = connection.execute(
+                    query, parameters
+                ).fetchall()
+
+            if any(
+                not self._can_view(row, owner_key)
+                for row in rows
+            ):
+                raise MemoryError("Memory access denied.")
+
+            has_more = len(rows) > limit
+            page = rows[:limit]
+
+            return {
+                "memories": [
+                    self._row_to_dict(row, owner_key)
+                    for row in page
+                ],
+                "has_more": has_more,
+                "next_cursor": (
+                    page[-1]["id"]
+                    if has_more and page
+                    else None
+                ),
+            }
+
+        async with self._lock:
+            return await asyncio.to_thread(retrieve)
+
+    @staticmethod
+    def _normalise_private_memory_subject(value: str) -> str:
+        value = value.casefold().strip()
+        value = re.sub(r"^(?:my|the)\s+", "", value)
+        return " ".join(value.rstrip(".?!").split())
+
+    async def find_private_memory_exact(
+        self,
+        owner_key: str,
+        subject: str,
+        category: str | None = None,
+    ) -> list[dict[str, Any]]:
+        """Find up to two exact matches across an entire account."""
+
+        if owner_key not in self.HOUSEHOLD_USERS:
+            raise MemoryError("Verified ownership required.")
+
+        if (
+            not isinstance(subject, str)
+            or not subject.strip()
+            or len(subject) > 150
+        ):
+            raise MemoryError("Invalid memory subject.")
+
+        if category is not None and (
+            not isinstance(category, str)
+            or not category.strip()
+            or len(category) > 50
+        ):
+            raise MemoryError("Invalid memory category.")
+
+        target = self._normalise_private_memory_subject(subject)
+
+        if not target:
+            raise MemoryError("Invalid memory subject.")
+
+        def retrieve():
+            with self._connect() as connection:
+                connection.create_function(
+                    "normalise_memory_subject",
+                    1,
+                    self._normalise_private_memory_subject,
+                    deterministic=True,
+                )
+
+                query = """
+                    SELECT * FROM memories
+                    WHERE owner_key = ?
+                      AND subject_key = ?
+                      AND visibility = 'private'
+                      AND retired_at IS NULL
+                      AND (expires_at IS NULL OR expires_at > ?)
+                      AND normalise_memory_subject(subject) = ?
+                """
+
+                parameters = [
+                    owner_key,
+                    owner_key,
+                    self._utc_now(),
+                    target,
+                ]
+
+                if category is not None:
+                    query += " AND category = ?"
+                    parameters.append(category)
+
+                query += " ORDER BY id DESC LIMIT 2"
+
+                rows = connection.execute(
+                    query, parameters
+                ).fetchall()
+
+            if any(
+                not self._can_view(row, owner_key)
+                for row in rows
+            ):
+                raise MemoryError("Memory access denied.")
+
+            return [
+                self._row_to_dict(row, owner_key)
+                for row in rows
+            ]
+
+        async with self._lock:
+            return await asyncio.to_thread(retrieve)
+
     async def list_private_memories(
         self,
         owner_key: str,

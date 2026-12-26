@@ -79,6 +79,7 @@ class PersonalRequestVerifier:
     OPERATIONS = {
         "memory.search": Permission.MEMORY_READ,
         "memory.list": Permission.MEMORY_READ,
+        "memory.exact": Permission.MEMORY_READ,
         "memory.save": Permission.MEMORY_WRITE,
         "memory.update": Permission.MEMORY_WRITE,
         "memory.retire": Permission.MEMORY_WRITE,

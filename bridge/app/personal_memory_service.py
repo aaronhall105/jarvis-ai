@@ -133,6 +133,7 @@ class PersonalMemoryService:
         self,
         principal: Principal,
         limit: int = 20,
+        before_id: int | None = None,
     ) -> dict:
 
         owner = self._require(
@@ -140,12 +141,50 @@ class PersonalMemoryService:
             Permission.MEMORY_READ,
         )
 
-        if type(limit) is not int or not 1 <= limit <= 100:
-            raise ValueError("Invalid memory limit.")
-
-        rows = await self.engine.list_private_memories(
+        page = await self.engine.list_private_memory_page(
             owner_key=owner,
             limit=limit,
+            before_id=before_id,
+        )
+
+        memories = [
+            self._public_record(row)
+            for row in page["memories"]
+            if row["owner_key"] == owner
+            and row["subject_key"] == owner
+            and row["visibility"] == "private"
+        ]
+
+        if len(memories) != len(page["memories"]):
+            raise PersonalMemoryAccessDenied(
+                "Personal memory access denied."
+            )
+
+        return {
+            "success": True,
+            "count": len(memories),
+            "memories": memories,
+            "limit": limit,
+            "has_more": page["has_more"],
+            "next_cursor": page["next_cursor"],
+        }
+
+    async def find_exact(
+        self,
+        principal: Principal,
+        subject: str,
+        category: str | None = None,
+    ) -> dict:
+
+        owner = self._require(
+            principal,
+            Permission.MEMORY_READ,
+        )
+
+        rows = await self.engine.find_private_memory_exact(
+            owner_key=owner,
+            subject=subject,
+            category=category,
         )
 
         memories = [
@@ -156,11 +195,16 @@ class PersonalMemoryService:
             and row["visibility"] == "private"
         ]
 
+        if len(memories) != len(rows):
+            raise PersonalMemoryAccessDenied(
+                "Personal memory access denied."
+            )
+
         return {
             "success": True,
             "count": len(memories),
+            "ambiguous": len(memories) > 1,
             "memories": memories,
-            "limit": limit,
         }
 
     async def update(
