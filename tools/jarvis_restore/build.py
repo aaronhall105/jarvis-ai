@@ -1,4 +1,5 @@
 """Build a private source tree from the published Ubuntu and HA templates."""
+
 import hashlib
 import json
 import os
@@ -14,14 +15,14 @@ def build(source, mapping, checks, output):
     for name, expected in sorted(checks.items()):
         if not name.startswith(("ha/", "ubuntu/")):
             continue
-        if not all(re.fullmatch(r"[a-zA-Z0-9_][a-zA-Z0-9_.-]*", item)
-                   for item in name.split("/")):
+        if not all(re.fullmatch(r"[a-zA-Z0-9_][a-zA-Z0-9_.-]*", item) for item in name.split("/")):
             raise ValueError("Invalid source path")
         template = source / (name + ".in")
         if template.resolve() != template.absolute():
             raise ValueError("Unexpected link")
-        data = re.sub(r"JARVIS_LOCAL_[a-f0-9]{18}", lambda m: mapping[m[0]],
-                      template.read_bytes().decode()).encode()
+        data = re.sub(
+            r"JARVIS_LOCAL_[a-f0-9]{18}", lambda m: mapping[m[0]], template.read_bytes().decode()
+        ).encode()
         if hashlib.sha256(data).hexdigest() != expected:
             raise ValueError("Source checksum mismatch")
         if name.endswith(".py"):
@@ -37,7 +38,11 @@ def build(source, mapping, checks, output):
 if __name__ == "__main__":
     try:
         folder, originals, substitutions, target = map(Path, sys.argv[1:])
-        build(folder, json.loads(substitutions.read_bytes()),
-              json.loads(originals.read_bytes()), target)
+        build(
+            folder,
+            json.loads(substitutions.read_bytes()),
+            json.loads(originals.read_bytes()),
+            target,
+        )
     except Exception:
         sys.exit("Restore incomplete. Check the private inputs and use a fresh directory.")
