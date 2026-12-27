@@ -17,7 +17,7 @@ from typing import Any
 
 
 CANONICAL_SOURCE = "bfba07aaf56cc1fb9674269c53a0e3298e04db96"
-CANDIDATE_SOURCE = "7bc60545058fdfe53cd16a9b4769840768105df0"
+CANDIDATE_SOURCE = "e2d57c83a50cc093e56a99cedf9913307c9d9379"
 PARITY_DIRECTORIES = (
     "/home/aaron",
     "/home/aaron/.local",

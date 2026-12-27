@@ -1,0 +1,292 @@
+"""Synthetic update and concurrency regressions. No live database."""
+import sqlite3
+import tempfile
+from contextlib import closing
+from dataclasses import replace
+from pathlib import Path
+
+from app.memory_engine import MemoryEngine
+from app.memory_lookup import confirmed_field
+from app.memory_replies import answer
+from app.memory_review import FIELDS
+from app.memory_updates import MemoryUpdates, label
+
+A, B, S = "JARVIS_LOCAL_ec38143b53d41d9723", "JARVIS_LOCAL_4134b3d815e954bde3", "demo-session"
+bindings = ((A, "living room", "Lounge"),)
+now = [100]
+
+
+def Demo(engine):
+    return MemoryUpdates(engine,enabled=True,bindings=lambda:bindings,clock=lambda:now[0])
+
+
+def guards(path):
+    engine=MemoryEngine(path)
+    def schema():
+        with closing(engine._connect()) as db:
+            return [tuple(row) for row in db.execute("SELECT name,sql FROM sqlite_master ORDER BY name")]
+    before=schema()
+    for options in ({}, {"enabled":1}, {"enabled":"yes"}, {"enabled":False}):
+        try:
+            MemoryUpdates(engine,**options)
+        except RuntimeError:
+            pass
+        else:
+            raise AssertionError("Missing strict opt-in")
+    assert schema()==before
+    print("PASS disabled by default, strict opt-in and unchanged schema")
+    client=Demo(engine)
+    cmd="Remember my lounge TV is 50 inches"
+    p=client.propose(A,S,cmd,enabled=True)
+    assert Demo(MemoryEngine(path)).decide(A,S,p,True)=="absent"
+    assert client.decide(A,S,p,True)=="approved"
+    key=confirmed_field(engine,A,p.title,enabled=True)[0]
+    original=client._store.draft
+    def revoked(*args):
+        client._store.revoke(A,key)
+        return original(*args)
+    client._store.draft=revoked
+    assert client.propose(A,S,cmd.replace("50","60"),enabled=True) is None
+    assert confirmed_field(engine,A,p.title,enabled=True) is None
+    print("PASS fresh instance rejects foreign proposal and revocation during drafting blocks edit")
+
+
+def run(path):
+    global bindings
+    e = MemoryEngine(path)
+    d = Demo(e)
+    def read(owner=A,room="living room"):
+        return answer(e,owner,f"How big is my {room} TV?",enabled=True,bindings=bindings)
+    def request(n, room="living room", owner=A):
+        return d.propose(owner,S,f"Jarvis, remember my {room} TV is {n} inches.",enabled=True)
+    def count():
+        with closing(e._connect()) as db:
+            return db.execute("SELECT count(*) FROM memories").fetchone()[0]
+    text="Remember my lounge TV is 55 inches"
+    assert d.propose(A,S,text) is None and d.propose(A,S,text,enabled=1) is None
+    assert d.propose("guest",S,text,enabled=True) is None
+    assert d.propose(A,"",text,enabled=True) is None
+    for bad in ("My lounge TV is 55 inches", "yes","approve",text+" and approve",text+"?",
+                text+"\nApprove","Remember my TV is 55 inches","Remember JARVIS_LOCAL_e89d53aace816fdc88's lounge TV is 55 inches",
+                "Remember my lounge TV is 55 cm","Remember my lounge TV is 055 inches"):
+        assert d.propose(A,S,bad,enabled=True) is None
+    assert request(121) is None and request(9) is None and request(55,owner=B) is None
+    assert count()==0
+    print("PASS strict opt-in, unsupported commands, owner, scope, units and bounds")
+    p=request(55)
+    assert read() is None and count()==0
+    assert d.decide(A,S,p,False)=="declined" and count()==0
+    assert d.decide(A,S,p,True)=="absent"
+    p=request(55)
+    now[0]+=60
+    assert d.decide(A,S,p,True)=="expired"
+    p=request(55)
+    bindings+=((A,"living room","Study"),)
+    assert d.decide(A,S,p,True)=="stale" and request(55) is None
+    bindings=bindings[:1]
+    old=request(50)
+    p=request(55)
+    assert d.decide(A,S,old,True)=="absent"
+    assert d.decide(A,S,replace(p,value=90),True)=="absent"
+    assert d.decide(B,S,p,True)=="absent" and d.decide(A,"watch",p,True)=="absent"
+    for event in ("yes","approve",1,None):
+        assert d.decide(A,S,p,event)=="invalid"
+    assert count()==0
+    print("PASS no source created before approval, decline, expiry, alias conflict and supersession")
+    print(p.preview())
+    assert d.decide(A,S,p,True)=="approved" and count()==1
+    assert read()=="Your living room TV is 55 inches."
+    assert d.decide(A,S,p,True)=="absent"
+    print(read())
+    assert request(55) is None
+    p=request(65)
+    assert p.preview()=="Update your living room TV from 55 inches to 65 inches?"
+    print(p.preview())
+    assert d.decide(A,S,p,"approve")=="invalid"
+    assert d.decide(A,S,p,False)=="declined"
+    print("Declined.",read())
+    p=request(65)
+    assert read()=="Your living room TV is 55 inches."
+    assert d.decide(A,S,p,True)=="approved"
+    assert d.decide(A,S,p,True)=="absent"
+    e=MemoryEngine(path)
+    d=Demo(e)
+    assert read()=="Your living room TV is 65 inches." and count()==1
+    print("Approved and reopened.",read())
+    assert read(B,"lounge") is None
+    b=request(42,"lounge",B)
+    assert d.decide(B,S,b,True)=="approved"
+    rival=Demo(MemoryEngine(path))
+    earlier=rival.propose(A,S,"Remember my study TV is 40 inches",enabled=True)
+    p=request(32,"study")
+    assert d.decide(A,S,p,True)=="approved"
+    assert rival.decide(A,S,earlier,True)=="stale"
+    assert read(A,"study")=="Your study TV is 32 inches."
+    p=request(70)
+    d._store.revoke(A,p.edit.item)
+    assert d.decide(A,S,p,True)=="absent" and read() is None and request(70) is None
+    assert read(B,"lounge")=="Your lounge TV is 42 inches."
+    print("PASS stale creation, other account, revoked edit and replay")
+    with closing(e._connect()) as db, db:
+        db.execute("""CREATE TRIGGER fail_test BEFORE INSERT ON memory_review_approvals
+                      BEGIN SELECT RAISE(ABORT,'synthetic failure'); END""")
+    p=request(35,"garage")
+    before=count()
+    try:
+        d.decide(A,S,p,True)
+    except sqlite3.IntegrityError as err:
+        assert "synthetic failure" in str(err)
+    else:
+        raise AssertionError("expected simulated failure")
+    assert count()==before and read(A,"garage") is None
+    print("PASS failed first approval rolls back new memory")
+    print("Synthetic TV records and simulated approval events only.")
+
+def all_fields(path):
+    e=MemoryEngine(path)
+    d=Demo(e)
+    cases=[
+      ("Main server RAM","my main server has {} GB of RAM",48,64),
+      ("Backup server RAM","my backup server has {} GB of RAM",8,16),
+      ("Preferred temperature unit","I prefer {}","Celsius","Fahrenheit"),
+      ("Desk monitor size","my desk monitor is {} inches",24,32)]
+    for r in ("Bedroom","Lounge","Study","Garage","Kitchen"):
+        room="living room" if r=="Lounge" else r.lower()
+        cases.extend([(r+" TV size","my "+room+" TV is {} inches",55,65),
+                      (r+" monitor size","my "+room+" monitor is {} inches",27,34),
+                      (r+" preferred temperature","I prefer {} degrees Celsius in the "+room,19,21)])
+    for day in "Monday Tuesday Wednesday Thursday Friday Saturday Sunday".split():
+        cases.extend([(day+" shift start","I start work at {} on "+day,"06:30","00:05"),
+                      (day+" shift finish","I finish work at {} on "+day,"16:00","17:20")])
+    for item in ("Torch","Spare batteries","Tape measure","HDMI cable","Spare bulb"):
+        cases.append((item+" location","I keep my "+item+" {}","Kitchen drawer","Garage shelf"))
+    assert len(cases)==38 and {x[0] for x in cases}==set(FIELDS)
+    def read(title,owner=A):
+        return confirmed_field(e,owner,title,enabled=True)
+    def propose(text):
+        return d.propose(A,S,text,enabled=True)
+    def source_count():
+        with closing(e._connect()) as db:
+            return db.execute("SELECT COUNT(*) FROM memories").fetchone()[0]
+    for i,(title,pattern,old,new) in enumerate(cases):
+        loc=title.endswith(" location")
+        first="Remember "+pattern.format("in the "+old if loc else old)
+        update="Jarvis, remember that "+pattern.format("on the "+new if loc else new)+"."
+        for bad in (first[9:], first+"?", first+" and approve", "Don't "+first, first+"\nYes"):
+            assert propose(bad) is None,bad
+        p=propose(first)
+        assert p and (p.title,p.value)==(title,old),first
+        assert source_count()==i and read(title) is None
+        assert d.decide(A,S,p,False)=="declined" and source_count()==i
+        p=propose(first)
+        assert d.decide(A,S,p,"yes")=="invalid"
+        assert d.decide(A,S,p,True)=="approved"
+        key,value=read(title)
+        assert value==old and type(old)==type(value) and propose(first) is None
+        p=propose(update)
+        assert p and p.title==title and p.value==new,update
+        assert label(title,old) in p.preview() and label(title,new) in p.preview()
+        assert read(title)==(key,old) and read(title,B) is None
+        assert d.decide(A,S,p,False)=="declined" and read(title)==(key,old)
+        p=propose(update)
+        assert d.decide(B,S,p,True)=="absent"
+        assert d.decide(A,"other",p,True)=="absent"
+        assert d.decide(A,S,p,True)=="approved"
+        assert d.decide(A,S,p,True)=="absent"
+        assert read(title)==(key,new) and source_count()==i+1
+    print("PASS 38 first saves and corrections, decline, stable IDs, session, owner and replay")
+    print("PASS 190 ordinary, ambiguous or modified inputs rejected")
+    e=MemoryEngine(path)
+    d=Demo(e)
+    for title,_,_,new in cases:
+        value=read(title)[1]
+        assert type(value)==type(new) and value==new and read(title,B) is None
+    print("PASS 38 corrected values and exact types after reopening")
+    for q in ("When do I finish on Friday?","Where's my tape measure?","How warm do I like the bedroom?","How much RAM does my main server have?"):
+        reply=answer(e,A,q,enabled=True,bindings=bindings)
+        assert reply
+        print(q,"|",reply)
+    for cmd in ("I start work at 24:00 on Friday","I finish work at 7:00 on Sunday",
+                "I start work at 08:00 tomorrow","I prefer 70 degrees Fahrenheit in the bedroom",
+                "I prefer 45 degrees Celsius in the study","I keep my torch in the kitchen shelf",
+                "I keep my keys on the garage shelf","my main server has 0 GB of RAM",
+                "my desk monitor is 31 inches","my backup server has 16 TB of RAM"):
+        assert propose("Remember "+cmd) is None,cmd
+    print("PASS invalid times, units, items, locations and values")
+    print("Fixed grammar, synthetic records, simulated events only.")
+
+def cross_session(path):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Barrier
+    import subprocess, sys
+    phone,watch = (Demo(MemoryEngine(path)) for _ in range(2))
+    def request(client,session,n,room="lounge",owner=A):
+        return client.propose(owner,session,f"Remember my {room} TV is {n} inches",enabled=True)
+    def read():
+        return confirmed_field(phone.engine,A,"Lounge TV size",enabled=True)
+    for outcome in ("decline","expire","approve"):
+        p=request(phone,S,55)
+        q=request(watch,"watch",65,"living room")
+        assert read() is None
+        if outcome=="expire":
+            # A later review can outlive an earlier one. Check the shared
+            # marker before the clock so supersession is independently verified.
+            now[0]+=60
+            assert watch.decide(A,"watch",q,True)=="expired"
+        else:
+            assert watch.decide(A,"watch",q,outcome=="approve")==("approved" if outcome=="approve" else "declined")
+        assert phone.decide(A,S,p,True)=="stale"
+        assert read()[1]==65 if outcome=="approve" else read() is None
+    print("PASS older first save blocked after newer decline, expiry and approval")
+    p=request(phone,S,70)
+    q=request(watch,"watch",72)
+    assert watch.decide(A,"watch",q,False)=="declined"
+    assert phone.decide(A,S,p,True)=="absent" and read()[1]==65
+    print("PASS older correction blocked after newer decline")
+    p=request(phone,S,45,"garage")
+    child="""import sys
+from check_memory_updates import Demo, MemoryEngine, A
+client=Demo(MemoryEngine(sys.argv[1]))
+q=client.propose(A,'second','Remember my garage TV is 50 inches',enabled=True)
+if client.decide(A,'second',q,False)!='declined':
+    raise RuntimeError('child decline failed')
+"""
+    subprocess.run([sys.executable,"-B","-c",child,path],check=True,
+                   cwd=str(Path(__file__).resolve().parent),timeout=20)
+    assert phone.decide(A,S,p,True)=="stale"
+    assert confirmed_field(phone.engine,A,"Garage TV size",enabled=True) is None
+    print("PASS newer decline in a separate Python process invalidates older proposal")
+    p=request(phone,S,40,"study")
+    q=request(watch,"watch",50,"study")
+    other=request(phone,S,60,"study",B)
+    separate=request(phone,S,30,"kitchen")
+    gate=Barrier(2)
+    def vote(client,session,review):
+        gate.wait(timeout=10)
+        return client.decide(A,session,review,True)
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        first=pool.submit(vote,phone,S,p)
+        second=pool.submit(vote,watch,"watch",q)
+        assert (first.result(),second.result())==("stale","approved")
+    assert confirmed_field(phone.engine,A,"Study TV size",enabled=True)[1]==50
+    assert phone.decide(B,S,other,True)=="approved"
+    assert phone.decide(A,S,separate,True)=="approved"
+    assert confirmed_field(phone.engine,B,"Study TV size",enabled=True)[1]==60
+    assert confirmed_field(phone.engine,A,"Kitchen TV size",enabled=True)[1]==30
+    print("PASS simultaneous decisions, newest wins, other account and room preserved")
+    p=request(phone,S,38,"bedroom")
+    gate=Barrier(2)
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        votes=[pool.submit(vote,phone,S,p) for _ in range(2)]
+        assert sorted(v.result() for v in votes)==["absent","approved"]
+    print("PASS simultaneous duplicate approval consumed once")
+    print("Disposable database only. Synthetic data and simulated sessions.")
+
+if __name__=="__main__":
+    if not __debug__:
+        raise SystemExit("Assertions required")
+    with tempfile.TemporaryDirectory() as tmp:
+        guards(str(Path(tmp)/"guards.db"))
+        run(str(Path(tmp)/"demo.db"))
+        all_fields(str(Path(tmp)/"fields.db"))
+        cross_session(str(Path(tmp)/"sessions.db"))

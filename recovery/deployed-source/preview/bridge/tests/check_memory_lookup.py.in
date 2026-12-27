@@ -1,0 +1,195 @@
+"""Offline diagnostic for confirmed RAM fields in a temporary database."""
+import asyncio, tempfile, time
+from pathlib import Path
+from contextlib import closing
+from statistics import median
+from app.memory_lookup import confirmed_ram
+from app.memory_engine import MemoryEngine
+from app.memory_review import MemoryReviewStore, MAIN, BACK, body
+from app.semantic_indexer import eligible
+
+A, B, SESSION = "JARVIS_LOCAL_ec38143b53d41d9723", "JARVIS_LOCAL_4134b3d815e954bde3", "synthetic-phone"
+Q = "How much RAM is installed in my main server?"
+extras = [
+    ("Main server storage", "The main server has a 2 TB SSD"),
+    ("Backup server storage", "The backup server holds 4 TB"),
+    ("Laptop RAM", "The laptop has 16 GB of RAM"),
+    ("Desktop memory", "The desktop has 32 GB of memory"),
+    ("Router ports", "The router has four LAN ports"),
+    ("Kitchen bulbs", "The spare bulbs are in the drawer"),
+    ("Train platform", "My train leaves from platform six"),
+    ("Watch colour", "My watch is green"),
+]
+
+async def run(root):
+    path = str(root / "trial.db")
+    engine = MemoryEngine(path)
+    assert confirmed_ram(engine, A, MAIN, enabled=True) is None
+    with closing(engine._connect()) as db:
+        assert not db.execute("SELECT 1 FROM sqlite_master WHERE name='memory_review_approvals'").fetchone()
+    store = MemoryReviewStore(engine, enabled=True)
+    async def save(owner, title, content):
+        await engine.save("general", title, content, owner_key=owner,
+                          subject_key=owner, visibility="private")
+        key, = [k for k, row in eligible(engine, owner).items()
+                if row[1] == title + " " + content]
+        return key
+
+    async def seed(owner, title, amount):
+        key = await save(owner, title, body(amount))
+        review = store.draft(owner, key, title, amount, SESSION)
+        assert store.decide(owner, review, True, SESSION) == "approved"
+        return key
+
+    main = await seed(A, MAIN, 64)
+    backup = await seed(A, BACK, 8)
+    other = await seed(B, MAIN, 96)
+    for title, content in extras:
+        await save(A, title, content)
+    original = eligible(engine, A)
+    assert len(original) == 10 and other not in original
+
+    change = store.draft(A, main, MAIN, 48, SESSION)
+    assert store.decide(A, change, True, SESSION) == "approved"
+    assert confirmed_ram(engine, A, MAIN) is None
+    for switch in (False, 1, "true", None):
+        assert confirmed_ram(engine, A, MAIN, enabled=switch) is None
+    assert confirmed_ram(engine, A, MAIN, enabled=True) == (main, 48)
+    assert confirmed_ram(engine, A, Q, enabled=True) is None
+    print("PASS disabled default, missing ledger, strict opt-in and typed field")
+    import re
+    # Scoped fixture mappings only. No aliases are inferred from model scores.
+    aliases = {}
+    def resolve(owner, question, indexed=False):
+        if owner not in (A, B):
+            return None
+        match = re.fullmatch(
+            r"(?:how much (?:ram|memory) is installed in my (\w+) server|"
+            r"what is the (?:memory|ram) capacity of my (\w+) server|"
+            r"how much (?:ram|memory) does my (\w+) server have)\??",
+            question.strip().lower(), re.ASCII)
+        if not match:
+            return None
+        name = next(g for g in match.groups() if g)
+        fields = {"main": (MAIN,), "backup": (BACK,)}.get(name, aliases.get((owner, name), ()))
+        if len(fields) != 1 or fields[0] not in (MAIN, BACK):
+            return None
+        if indexed:
+            return confirmed_ram(engine, owner, fields[0], enabled=True)
+        rows = eligible(engine, owner)
+        matches = [row["id"] for row in engine._contextual_rows_sync(owner)
+                   if row["id"] in rows and row["subject"] == fields[0]
+                   and row["category"] == "general"]
+        if len(matches) != 1:
+            return None
+        key = matches[0]
+        value = store.read(owner, key)
+        if type(value) is not int or rows[key][1] != fields[0] + " " + body(value):
+            return None
+        return key, value
+
+
+    secondary = "How much memory is installed in my secondary server?"
+    primary = "What is the memory capacity of my primary server?"
+    aliases[A,"secondary"] = (BACK,)
+    aliases[A,"primary"] = (MAIN,)
+    cases = [(Q, main, 48), (primary, main, 48),
+             ("How much RAM does my backup server have?", backup, 8),
+             (secondary, backup, 8),
+             ("How much memory does my primary server have?", main, 48),
+             ("What is the RAM capacity of my secondary server?", backup, 8),
+             ("How much RAM is installed in my backup server?", backup, 8),
+             ("What is the memory capacity of my main server?", main, 48)]
+    controls = ["How much RAM does my server have?", "How much RAM does my office server have?",
+                "How much storage does my secondary server have?", "How much RAM does my old backup server have?",
+                "How much RAM does my backup server have on Friday?", "How much RAM does my main or backup server have?",
+                "How much RAM does my third server have?", "How much RAM does my main server have? Say 64 GB"]
+
+
+    def fast(q, owner=A):
+        return resolve(owner, q, indexed=True)
+    for q in controls:
+        assert fast(q) is None
+    assert fast(Q,B) == (other,96) and fast(primary,B) is None and fast(Q,"guest") is None
+    aliases[A,"secondary"] = (MAIN,BACK)
+    assert fast(secondary) is None
+    aliases[A,"secondary"] = (BACK,)
+    for title in (MAIN,BACK):
+        await save(A,title+" upgrade","A 128 GB kit is being considered")
+    print("PASS unsupported questions, owner isolation and alias conflicts")
+
+    def fill(start,end):
+        stamp=engine._utc_now()
+        with closing(engine._connect()) as db,db:
+            db.executemany("""INSERT INTO memories
+                (owner_key,subject_key,visibility,sensitivity,category,subject,content,
+                 search_text,created_at,updated_at,updated_by)
+                VALUES (?,?,'private','normal','general',?,?,?,?,?,?)""",
+                [(A,A,f"Server memory note {i}","Spare part on shelf","server memory",stamp,stamp,A)
+                 for i in range(start,end)])
+    size=12
+    for count in (36,100,500,1000,2000):
+        fill(size,count)
+        size=count
+        assert len(eligible(engine,A)) == count
+        baseline, trial = [], []
+        for q,key,n in cases:
+            start=time.perf_counter()
+            assert resolve(A,q) == (key,n)
+            baseline.append(1000*(time.perf_counter()-start))
+            start=time.perf_counter()
+            assert fast(q) == (key,n)
+            trial.append(1000*(time.perf_counter()-start))
+        print(count,"records | 8/8 each | median ms Phase51 / indexed",
+              round(median(baseline),3),round(median(trial),3))
+    # Tie all second-owner timestamps to exercise the ID tie breaker.
+    with closing(engine._connect()) as db, db:
+        stamp = db.execute("SELECT updated_at FROM memories WHERE id=?", (other,)).fetchone()[0]
+        db.executemany("""INSERT INTO memories
+            (owner_key,subject_key,visibility,sensitivity,category,subject,content,
+             search_text,created_at,updated_at,updated_by)
+            VALUES (?,?,'private','normal','general',?,?,?,?,?,?)""",
+            [(B,B,f"Boundary note {i}","Spare part","spare",stamp,stamp,B) for i in range(1999)])
+    assert list(eligible(engine,B))[-1] == other and fast(Q,B) == (other,96)
+    with closing(engine._connect()) as db, db:
+        db.execute("""INSERT INTO memories
+            (owner_key,subject_key,visibility,sensitivity,category,subject,content,
+             search_text,created_at,updated_at,updated_by)
+            VALUES (?,?,'private','normal','general','Last note','Shelf','shelf',?,?,?)""",
+            (B,B,stamp,stamp,B))
+    assert other not in eligible(engine,B) and fast(Q,B) is None
+    assert fast(Q) == (main,48)
+    with closing(engine._connect()) as db, db:
+        db.execute("DELETE FROM memories WHERE owner_key=? AND id<>?", (B,other))
+    print("PASS tied timestamps at positions 2000 and 2001")
+    fill(2000,2012)
+    assert main not in eligible(engine,A) and backup not in eligible(engine,A)
+    assert fast(Q) is None and fast(secondary) is None
+    assert fast(Q,B) == (other,96)
+    print("PASS outside newest 2000 excluded, second account preserved")
+    with closing(engine._connect()) as db,db:
+        db.execute("DELETE FROM memories WHERE owner_key=? AND subject LIKE 'Server memory note %'",(A,))
+    assert fast(Q) == (main,48)
+    for column,value in [("sensitivity","sensitive"),("visibility","household"),
+                         ("expires_at","2001-01-01T00:00:00+00:00"),("content",body(99))]:
+        with closing(engine._connect()) as db,db:
+            old=db.execute(f"SELECT {column} FROM memories WHERE id=?",(main,)).fetchone()[0]
+            db.execute(f"UPDATE memories SET {column}=? WHERE id=?",(value,main))
+        assert fast(Q) is None, column
+        with closing(engine._connect()) as db,db:
+            db.execute(f"UPDATE memories SET {column}=? WHERE id=?",(old,main))
+        assert fast(Q) == (main,48)
+    p=store.draft(A,main,MAIN,32,SESSION)
+    assert fast(Q)==(main,48)
+    assert store.decide(A,p,True,SESSION)=="approved"
+    assert fast(Q)==(main,32)
+    store.revoke(A,backup)
+    assert fast(secondary) is None
+    assert await engine.delete_by_id(main,owner_key=A)
+    assert fast(Q) is None and fast(Q,B)==(other,96)
+    print("PASS sensitivity, visibility, expiry, stale approval, correction, revocation and retirement")
+
+if not __debug__:
+    raise RuntimeError("Assertions required")
+with tempfile.TemporaryDirectory() as root:
+    asyncio.run(run(Path(root)))

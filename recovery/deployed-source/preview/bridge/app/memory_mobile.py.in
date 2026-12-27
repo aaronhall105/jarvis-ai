@@ -1,0 +1,139 @@
+"""Opt-in, single-worker device preview. Provisioned locally, one owner per preview."""
+import asyncio
+from pathlib import Path
+import json
+import secrets
+import time
+from contextlib import closing
+from fastapi import FastAPI, Request
+from fastapi.responses import JSONResponse
+from .identity_policy import Permission
+from .memory_engine import MemoryEngine
+from .memory_http import PREFIX, _unique, _reject
+from .memory_revocation import MemoryPolicy, SharedMemorySessions
+from .memory_signed import READ, DRAFT, DECIDE
+from .personal_replay_store import PersonalReplayStore
+from .personal_request_auth import sign_request
+
+PATH = "/api/memory-preview/"
+SUB = "a"*32
+
+def provision(root):
+    policy = MemoryPolicy(root/"policy.db")
+    policy.provision()
+    policy.replace(SUB, [Permission.MEMORY_READ, Permission.MEMORY_WRITE])
+    with (root/"devices.json").open("x") as f:
+        json.dump({k:[secrets.token_hex(32),secrets.token_hex(32)] for k in ("phone","watch")},f)
+
+def mount(app, root):
+    root = Path(root)
+    keys = json.loads((root/"devices.json").read_text())
+    if set(keys) != {"phone","watch"} or any(type(v) is not list or len(v)!=2 for v in keys.values()):
+        raise ValueError("Invalid devices")
+    values = [s for v in keys.values() for s in v]
+    if len(set(values))!=4 or any(type(s)!=str or len(s)!=64 or len(bytes.fromhex(s))!=32 for s in values):
+        raise ValueError("Invalid device credentials")
+    accounts, sessions = {}, {}
+    key, ui = secrets.token_bytes(32), secrets.token_bytes(32)
+    backend = SharedMemorySessions(MemoryPolicy(root/"policy.db"),
+        MemoryEngine(str(root/"preview.db")), {SUB:"JARVIS_LOCAL_ec38143b53d41d9723"}, accounts.get,
+        PersonalReplayStore(root/"replay.db"), key, ui, enabled=True)
+    lock = asyncio.Lock()
+
+    def reply(data=None, code=403):
+        return JSONResponse(data or {"status":"denied"},status_code=code,headers={"Cache-Control":"no-store"})
+
+    async def close(device):
+        old=sessions.pop(device,None)
+        if old:
+            accounts.pop(old[0],None)
+            await asyncio.to_thread(backend.revoke,old[0])
+
+    async def invoke(session,action,body):
+        op={"read":READ,"draft":DRAFT,"decision":DECIDE}[action]
+        token,sid=session[1]
+        envelope=sign_request(ui if op==DECIDE else key,SUB,op,dict(session=sid,**body))
+        scope=dict(type="http",asgi={"version":"3.0"},http_version="1.1",scheme="https",
+                   method="POST",path=PREFIX+action,root_path="",query_string=b"",
+                   headers=[(b"content-type",b"application/json"),(b"authorization",token)])
+        sent=[]
+        async def receive():
+            return dict(type="http.request",body=json.dumps(envelope).encode(),more_body=False)
+        async def send(event):
+            sent.append(event)
+        await backend(scope,receive,send)
+        return sent[0]["status"],json.loads(b"".join(e.get("body",b"") for e in sent))
+
+    @app.post(PATH+"{action}",include_in_schema=False)
+    async def mobile(action:str,request:Request):
+        if request.scope.get("scheme")!="https" or request.scope.get("query_string"):
+            return reply()
+        if action not in ("read","draft","decision","logout"):
+            return reply()
+        headers=request.headers
+        auth=headers.getlist("authorization")
+        if len(auth)!=1 or headers.getlist("content-type")!=["application/json"] or "content-encoding" in headers:
+            return reply()
+        device=next((d for d,v in keys.items() if secrets.compare_digest(auth[0].encode(),("Bearer "+v[0]).encode())),None)
+        if not device:
+            return reply()
+        if action=="decision":
+            proof=headers.getlist("x-jarvis-review")
+            if len(proof)!=1 or not secrets.compare_digest(proof[0].encode(),keys[device][1].encode()):
+                return reply()
+        try:
+            raw=bytearray()
+            async for chunk in request.stream():
+                if len(raw)+len(chunk)>4096:
+                    return reply()
+                raw.extend(chunk)
+            data=json.loads(raw.decode(),object_pairs_hook=_unique,parse_constant=_reject,parse_float=_reject)
+            if type(data)!=dict:
+                return reply()
+        except Exception:
+            return reply()
+        async with lock:
+            try:
+                if action=="logout":
+                    await close(device)
+                    return reply({"status":"closed"},200)
+                s=sessions.get(device)
+                if s and time.monotonic()>=s[2]:
+                    await close(device)
+                    s=None
+                if action=="decision":
+                    if not s or not s[3] or data.keys()!={"ticket","preview","approved"} or type(data["approved"])!=bool:
+                        return reply()
+                    if (data["ticket"],data["preview"])!=s[3]:
+                        return reply()
+                    s[3]=None
+                else:
+                    if data.keys()!={"text"} or type(data["text"])!=str or not data["text"].strip() or len(data["text"])>160 or not data["text"].isprintable():
+                        return reply()
+                    if action=="draft" or not s:
+                        await close(device)
+                        obj=object()
+                        accounts[obj]=SUB
+                        try:
+                            issued=await asyncio.to_thread(backend.issue,obj)
+                            if not issued:
+                                return reply()
+                            sessions[device]=s=[obj,issued,time.monotonic()+110,None]
+                        finally:
+                            if device not in sessions:
+                                accounts.pop(obj,None)
+                code,out=await invoke(s,action,data)
+                if code!=200:
+                    await close(device)
+                    return reply()
+                if out["status"]=="review":
+                    s[3]=(out["ticket"],out["text"])
+                return reply(out,200)
+            except Exception:
+                await close(device)
+                return reply({"status":"unavailable"},503)
+
+def preview():
+    app=FastAPI(docs_url=None,redoc_url=None,openapi_url=None)
+    mount(app,"/state")
+    return app

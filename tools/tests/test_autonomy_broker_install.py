@@ -1934,7 +1934,10 @@ def test_manual_review_bundle_upgrade_preserves_pending_task_bytes(
     database.chmod(0o660)
     before = database.read_bytes()
     retained = {}
-    if expected == installer.CORRECTED_RECONCILIATION_BUNDLE:
+    if expected in (
+        installer.CORRECTED_RECONCILIATION_BUNDLE,
+        installer.QUALIFICATION_PREDECESSOR_BUNDLE,
+    ):
         journal = paths["BASE"] / "operator/operations.sqlite3"
         with sqlite3.connect(journal) as db:
             db.execute("CREATE TABLE original_calls (id TEXT, status TEXT, result TEXT)")
@@ -2050,6 +2053,7 @@ def test_reconciliation_predecessor_pin_and_inventory_remain_frozen():
     assert changed == {
         installer.LIB / "tools/supervised_development_reconciliation.py",
         installer.LIB / "tools/supervised_development_grants.py",
+        installer.LIB / "tools/supervised_development_environment.lock.json",
         installer.LIB / "tools/supervised_development_worker.py",
         installer.LIB / "tools/supervised_development_runtime.py",
         installer.LIB / "tools/supervised_development_edits.py",
@@ -2082,6 +2086,7 @@ def test_corrected_recovery_predecessor_is_frozen_and_reviewed_changes_are_exact
     assert installer.fingerprint(installer.payload()) == installer.UPGRADE_BUNDLE
     assert {p for p in old if old[p] != installer.payload()[p]} == {
         installer.LIB / "tools/supervised_development_grants.py",
+        installer.LIB / "tools/supervised_development_environment.lock.json",
         installer.LIB / "tools/supervised_development_worker.py",
         installer.LIB / "tools/supervised_development_runtime.py",
         installer.LIB / "tools/supervised_development_edits.py",
@@ -2116,6 +2121,7 @@ def test_verifier_correction_preserves_activated_predecessor_and_changes_only_re
         "supervised_development_worker.py",
         "supervised_development_runtime.py",
         "supervised_development_edits.py",
+        "supervised_development_environment.lock.json",
     ):
         path = installer.LIB / "tools" / name
         original = subprocess.check_output(
@@ -2200,4 +2206,43 @@ def test_activated_manifest_does_not_accept_unreviewed_configuration(rehearsal, 
         record["files"][str(resource)] = hashlib.sha256(resource.read_bytes()).hexdigest()
         marker.write_bytes(canonical(record))
     with pytest.raises(Denied):
+        installer._verified_current_install(files)
+
+
+def test_pypdf_security_predecessor_and_successor_are_exact():
+    old = _historical_reconciliation_frozen_payload("fa2222d")
+    current = _historical_reconciliation_frozen_payload("a67cfd2056d24287b6a89b89661a7b522aa21d0a")
+
+    assert installer.ISOLATED_WORKER_BUNDLE == (
+        "f35fa383a3a031f339cd5046e24baaaa6c3aea109b949c073baf608448df7cee"
+    )
+    assert installer.fingerprint(old) == installer.ISOLATED_WORKER_BUNDLE
+    assert installer.fingerprint(current) == (
+        "78d1e92373985f6e4e124390763ca12aab47cc3a8e19a83e8c22f88239c04729"
+    )
+    combined = installer.payload()
+    assert installer.fingerprint(combined) == installer.UPGRADE_BUNDLE
+    assert set(combined) == set(current)
+    assert {p for p in current if current[p] != combined[p]} == {
+        installer.LIB / "tools/supervised_development_worker.py",
+        installer.LIB / "tools/supervised_development_runtime.py",
+        installer.LIB / "tools/supervised_development_edits.py",
+    }
+    assert set(old) == set(current)
+    assert {p for p in old if old[p] != current[p]} == {
+        installer.LIB / "tools/supervised_development_environment.lock.json"
+    }
+
+
+def test_pypdf_security_predecessor_cannot_repin_modified_payload(rehearsal):
+    files, policy, guardian, _, _, paths = rehearsal
+    installer.install(_historical_reconciliation_frozen_payload("fa2222d"), policy)
+    _bind_pr145_fixture_to_production_identity(paths, guardian, installer.ISOLATED_WORKER_BUNDLE)
+    target = paths["LIB"] / "tools/supervised_development_environment.lock.json"
+    target.write_bytes(target.read_bytes() + b" ")
+    marker = paths["BASE"] / "installed.json"
+    record = json.loads(marker.read_bytes())
+    record["files"][str(target)] = hashlib.sha256(target.read_bytes()).hexdigest()
+    marker.write_bytes(canonical(record))
+    with pytest.raises(Denied, match="upgrade_source_bundle_not_reviewed"):
         installer._verified_current_install(files)

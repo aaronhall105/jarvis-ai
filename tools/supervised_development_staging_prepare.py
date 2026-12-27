@@ -26,7 +26,7 @@ from tools.supervised_development_staging_io import (
 )
 
 ROOT = Path(__file__).resolve().parents[1]
-PYTHON_ROOT = Path("/opt/jarvis-supervised-worker-473c353b00a7f96b3786")
+PYTHON_ROOT = Path("/opt/jarvis-supervised-worker-96473465024dd9311dd5")
 MOBILE_ROOT = Path("/opt/jarvis-supervised-mobile-v1")
 PRODUCTION_REPOSITORY = "file:///home/aaron/jarvis-unified-production-worktree"
 IMAGE = "ubuntu-26.04-server-cloudimg-amd64.img"
@@ -397,7 +397,9 @@ def prepare(
             "-c",
             "import sys;sys.path.insert(0,'/usr/local/libexec/jarvis-autonomy-broker');"
             + (
-                "from tools.supervised_development_environment import verify_worker_environment;verify_worker_environment()"
+                "sys.path.insert(0,'/var/lib/jarvis-qualification-python-96473465024dd9311dd5');"
+                "from supervised_development_environment import verify_worker_environment;"
+                "verify_worker_environment()"
                 if name == "python"
                 else "from tools.supervised_development_mobile import SealedMobileVerifier;SealedMobileVerifier().inventory()"
             ),

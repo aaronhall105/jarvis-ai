@@ -1,0 +1,58 @@
+"""Opt-in policy for an ordinary turn after conversational memory declines it.
+
+The caller owns identity checks and supplies only independently authorised,
+reviewed non-memory functions. Reapply after each route or tool-list change.
+No Core hooks or persistent state are installed by importing this module.
+"""
+from copy import deepcopy
+from dataclasses import dataclass, replace
+import re
+
+_WRITES = frozenset({"save_memory", "forget_memory"})
+
+
+class MemoryRouteRequired(ValueError):
+    """Stop this turn before building an ordinary fallback prompt."""
+
+
+@dataclass(frozen=True)
+class MemoryFallback:
+    enabled: bool = False
+    reviewed_names: frozenset[str] = frozenset()
+
+    def __post_init__(self):
+        if self.enabled is not True:
+            raise RuntimeError("Memory fallback requires explicit opt-in")
+        if type(self.reviewed_names) is not frozenset or any(
+            type(name) is not str or not re.fullmatch(r"[a-z][a-z0-9_]*", name)
+            or "memory" in name for name in self.reviewed_names
+        ):
+            raise ValueError("Invalid non-memory function allowlist")
+
+    def restrict(self, decision):
+        """Apply before prompt construction. Memory commands stay terminal."""
+        intent = getattr(decision.intent, "value", decision.intent)
+        if type(intent) is not str or not intent or intent.casefold() in _WRITES:
+            raise MemoryRouteRequired("Memory intent or missing route")
+        return replace(decision, use_long_term_memory=False,
+                       allow_save_memory=False, allow_forget_memory=False)
+
+    def tools(self, definitions):
+        """Intersect the current authorised list with reviewed functions.
+
+        Duplicate function names are ambiguous. Drop every copy. Never union
+        the returned authorisations with a previous turn or retry.
+        """
+        selected = {}
+        for item in definitions:
+            if type(item) is not dict:
+                continue
+            name = item.get("name")
+            if type(name) is not str or name not in self.reviewed_names:
+                continue
+            if name in selected or item.get("type") != "function" or "function" in item:
+                selected[name] = None
+            else:
+                selected[name] = deepcopy(item)
+        result = [item for item in selected.values() if item is not None]
+        return result, frozenset(item["name"] for item in result)

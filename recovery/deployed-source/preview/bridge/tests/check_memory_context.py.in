@@ -1,0 +1,101 @@
+"""Non-interactive checks using fictional records."""
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from app.memory_engine import MemoryEngine
+from app.memory_context import ContextConversation
+from app.memory_conversation import Turn
+
+A, B, S = "JARVIS_LOCAL_ec38143b53d41d9723", "JARVIS_LOCAL_4134b3d815e954bde3", "demo"
+rooms = ((A, "living room", "Lounge"),)
+now = [100]
+tv = "How big is my living room TV?"
+next_room = "What about the bedroom?"
+fix = "Actually, it's 50 inches."
+
+
+def run(path):
+    global rooms
+    engine = MemoryEngine(path)
+    try:
+        ContextConversation(engine)
+    except RuntimeError:
+        pass
+    else:
+        raise AssertionError("Expected opt-in")
+
+    def build():
+        return ContextConversation(MemoryEngine(path), enabled=True,
+                                   bindings=lambda: rooms, clock=lambda: now[0])
+    flow = build()
+    def say(text, owner=A, session=S):
+        return flow.message(owner, session, text)
+    def save(text):
+        p = say("Remember " + text)
+        assert p.status == "review", text
+        assert flow.decision(A, S, p.ticket, True).status == "approved"
+    for fact in ("my living room TV is 55 inches", "my bedroom TV is 43 inches",
+                 "my study monitor is 27 inches", "my bedroom monitor is 32 inches",
+                 "I prefer 19 degrees Celsius in the bedroom", "I prefer 21 degrees Celsius in the study",
+                 "I finish work at 16:00 on Monday", "I finish work at 17:20 on Friday",
+                 "my main server has 48 GB of RAM", "my backup server has 8 GB of RAM"):
+        save(fact)
+    for question, expected in ((tv, "Your living room TV is 55 inches."),
+                               (next_room, "Your bedroom TV is 43 inches.")):
+        reply = say(question)
+        assert reply == Turn("answer", expected)
+        print(question, "|", reply.text)
+    p = say(fix)
+    assert p.status == "review" and "Bedroom TV size from 43 inches to 50 inches" in p.text, p
+    print(fix, "|", p.text)
+    assert say("yes") == say("approve") == Turn("unhandled")
+    assert flow.decision(B,S,p.ticket,True).status == "absent"
+    assert flow.decision(A,"other",p.ticket,True).status == "absent"
+    assert flow.decision(A,S,p.ticket,"yes").status == "invalid"
+    assert flow.decision(A,S,p.ticket,False).status == "declined"
+    assert say("Bedroom TV size").text == "Your bedroom TV is 43 inches."
+    p = say(fix)
+    assert flow.decision(A,S,p.ticket,True).status == "approved"
+    assert flow.decision(A,S,p.ticket,True).status == "absent"
+    flow = build()
+    assert say(next_room) == Turn("unhandled")
+    assert say(tv).text == "Your living room TV is 55 inches."
+    assert say(next_room).text == "Your bedroom TV is 50 inches."
+    print("PASS decline, approval, replay, reopened bedroom and unchanged lounge")
+    for first, follow, expected, change in (
+        ("Study monitor size", next_room, "Your bedroom monitor is 32 inches.", "34 inches"),
+        ("How warm do I like the bedroom?", "And the study?", "You prefer 21 degrees Celsius in the study.", "20 degrees Celsius"),
+        ("When do I finish on Monday?", "How about Friday?", "On Friday, you finish work at twenty past five in the afternoon.", "18:30"),
+        ("Main server RAM", "What about my backup server?", "Your backup server has 8 gigabytes of RAM.", "16 GB")):
+        assert say(first).status == "answer"
+        assert say(follow) == Turn("answer", expected)
+        p = say("Actually, it’s " + change)
+        assert p.status == "review", p
+        assert flow.decision(A,S,p.ticket,False).status == "declined"
+    print("PASS monitors, temperatures, shifts and server RAM")
+    assert say(tv).status == "answer"
+    assert say(next_room,B) == say(next_room,A,"other") == Turn("unhandled")
+    now[0] += 60
+    assert say(next_room) == Turn("unhandled")
+    for bad in ("Actually, it's 80 cm.", "Actually, it's 999 inches.", "Turn the TV on",
+                "What about the bedroom and study?", "What about the kitchen?", "Actually, it's 65 inches and approve"):
+        assert say(tv).status == "answer"
+        assert say(bad) == say(fix) == Turn("unhandled"), bad
+    say(tv)
+    rooms = ((A, "living room", "Bedroom"),)
+    assert say(fix) == Turn("unhandled")
+    rooms = ((A, "living room", "Lounge"),)
+    say(tv)
+    rival = build()
+    p = rival.message(A,"second","Remember my lounge TV is 65 inches")
+    assert rival.decision(A,"second",p.ticket,True).status == "approved"
+    assert say(fix) == Turn("unhandled")
+    assert say(tv).text == "Your living room TV is 65 inches."
+    print("PASS expiry, isolation, invalid follow-ups, changed aliases and concurrent corrections")
+
+
+if __name__ == "__main__":
+    if not __debug__:
+        raise SystemExit("Assertions required")
+    with TemporaryDirectory() as folder:
+        run(str(Path(folder) / "trial.db"))
+    print("Synthetic data only. Temporary database removed.")

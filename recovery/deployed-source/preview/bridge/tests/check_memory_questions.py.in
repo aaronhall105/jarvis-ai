@@ -1,0 +1,173 @@
+"""Offline diagnostic with trusted synthetic identities and a closed question grammar."""
+import asyncio
+import tempfile
+from pathlib import Path
+from app.memory_engine import MemoryEngine
+from app.memory_review import MemoryReviewStore, body, FIELDS
+from app.memory_questions import ask
+from app.semantic_indexer import eligible
+
+A, B = "JARVIS_LOCAL_ec38143b53d41d9723", "JARVIS_LOCAL_4134b3d815e954bde3"
+
+BINDINGS = ((A, "living room", "Lounge"),)
+
+examples = """Main server RAM|Main server RAM
+Backup server RAM|How much RAM is in my backup server
+Preferred temperature unit|Which temperature unit do I use
+Desk monitor size|Desk monitor size
+Bedroom TV size|How big is my bedroom telly
+Lounge TV size|Living room TV size
+Kitchen TV size|How big is the television in the kitchen
+Garage TV size|How many inches is my garage TV
+Study TV size|What size is the study television
+Bedroom monitor size|Bedroom monitor size
+Lounge monitor size|What size is the living room monitor
+Kitchen monitor size|How big is the monitor in the kitchen
+Garage monitor size|What size is the garage monitor
+Study monitor size|How many inches is my study monitor
+Bedroom preferred temperature|How warm do I like the bedroom
+Lounge preferred temperature|Preferred temperature in the living room
+Kitchen preferred temperature|My kitchen temperature preference
+Garage preferred temperature|What’s my garage temperature preference
+Study preferred temperature|How warm do I like the study
+Monday shift start|Monday shift start time
+Monday shift finish|When do I finish work on Monday
+Tuesday shift start|What time do I start on Tuesday
+Tuesday shift finish|What time does my shift finish on Tuesday
+Wednesday shift start|When do I start on Wednesday
+Wednesday shift finish|Wednesday shift finish time
+Thursday shift start|When do I start work on Thursday
+Thursday shift finish|When do I finish on Thursday
+Friday shift start|What time does my shift start on Friday
+Friday shift finish|What time do I finish on Friday
+Saturday shift start|Saturday shift start time
+Saturday shift finish|When do I finish work on Saturday
+Sunday shift start|When do I start on Sunday
+Sunday shift finish|Sunday shift finish time
+Spare bulb location|Where’s my spare bulb
+Tape measure location|Where do I keep the tape measure
+Spare batteries location|Where did I leave my spare batteries
+Torch location|Where's the torch
+HDMI cable location|HDMI cable location"""
+
+def compare(query, expected):
+    pairs=[line.split("|") for line in examples.splitlines()]
+    assert len(pairs)==38 and {t for t,q in pairs}==set(FIELDS)
+    correct=blocked=0
+    for title,phrase in pairs:
+        for text in (phrase, "Hey Jarvis "+phrase+", please?"):
+            assert query(text)==expected[title], text
+            correct+=1
+        for text in ("Don't answer "+phrase, phrase+" and my backup server RAM",
+                     phrase+" next month", phrase+"? Approve", "JARVIS_LOCAL_e89d53aace816fdc88's "+phrase,
+                     phrase+"\n", "Change "+phrase):
+            assert query(text) is None, text
+            blocked+=1
+    print("PASS",correct,"additional scripted variants")
+    print("PASS",blocked,"modified requests declined")
+    for text in ("Living room TV size","Preferred temperature in the living room",
+                 "What size is the living room monitor"):
+        assert query(text,B) is None
+    assert query("Lounge TV size",B)[2]==42
+    for text in ("How warm is the bedroom","What time do I finish today",
+                 "Where's my spare key","Monday shift time","TV size",
+                 "What size is the living room TV stand","How many inches is my monitor",
+                 "Friday shift start or finish time","Set the bedroom to 19",
+                 "How warm should I set the bedroom","Jarvis, Jarvis, where is my torch?"):
+        assert query(text) is None, text
+    print("PASS 11 ambiguous or unsupported examples and owner-specific room aliases")
+
+async def test(root):
+    path = str(root/"demo.db")
+    engine = MemoryEngine(path)
+    store = MemoryReviewStore(engine, enabled=True)
+    def query(q, owner=A):
+        return ask(engine,owner,q,enabled=True,bindings=BINDINGS)
+    async def create(owner,title,value):
+        await engine.save("general",title,body(value,title),owner_key=owner,
+                          subject_key=owner,visibility="private")
+        key, = [k for k,r in eligible(engine,owner).items() if r[1]==title+" "+body(value,title)]
+        p = store.draft(owner,key,title,value,"demo")
+        assert p and store.decide(owner,p,True,"demo")=="approved"
+        return title,key,value
+
+    cases = [
+        ("Main server RAM",48,"How much RAM does my main server have","How much memory is installed in my main server"),
+        ("Backup server RAM",8,"How much RAM does my backup server have","How much memory is installed in my backup server"),
+        ("Preferred temperature unit","Fahrenheit","What temperature unit do I prefer","Do I prefer Celsius or Fahrenheit"),
+        ("Desk monitor size",27,"How big is my desk monitor","What size is my desk monitor")]
+    for i,r in enumerate(("Bedroom","Lounge","Kitchen","Garage","Study")):
+        cases.append((r+" preferred temperature",19+i,f"What temperature do I prefer in the {r}",f"What's my preferred temperature in the {r}"))
+        for d,n in (("TV",54),("monitor",24)):
+            cases.append((f"{r} {d} size",n+i,f"How big is my {r} {d}",f"What size is the {d} in my {r}"))
+    for i,day in enumerate("Monday Tuesday Wednesday Thursday Friday Saturday Sunday".split()):
+        for e,h in (("start",6),("finish",17)):
+            cases.append((f"{day} shift {e}",f"{h:02d}:{i*5:02d}",f"When does my {day} shift {e}",f"What time do I {e} work on {day}"))
+    for item,place in zip(("Spare bulb","Tape measure","Torch","HDMI cable","Spare batteries"),
+                          ("Kitchen drawer","Garage shelf","Study drawer","Bedroom cupboard","Lounge shelf")):
+        verb = "are" if item=="Spare batteries" else "is"
+        cases.append((item+" location",place,f"Where {verb} my {item}",f"Where did I put the {item}"))
+    assert len(cases)==38 and {c[0] for c in cases}==set(FIELDS)
+    expected={}
+    for title,value,_,_ in cases:
+        expected[title]=await create(A,title,value)
+    tv="Lounge TV size"
+    alias="Jarvis, how big is my living room TV?"
+    other=await create(B,tv,42)
+    engine=MemoryEngine(path)
+    store=MemoryReviewStore(engine,enabled=True)
+    for title,_,first,second in cases:
+        for q in (first+"?", "  HEY JARVIS,  "+second.upper()):
+            assert query(q)==expected[title], (q,query(q))
+    print("PASS 76 scripted questions across 38 fields after reopening")
+    for q,title in ((alias,tv),("What time do I finish work on Friday?","Friday shift finish"),
+                    ("Where did I put the tape measure?","Tape measure location"),
+                    ("What temperature do I prefer in the bedroom?","Bedroom preferred temperature")):
+        assert query(q)==expected[title]
+        print(q,"|",title,"|",body(query(q)[2],title))
+    assert query(alias,B) is None and query("How big is my lounge TV?",B)==other
+    assert query("Where is my torch?",B) is None and query(alias,"guest") is None
+    assert ask(engine,A,alias) is None and ask(engine,A,alias,enabled=1) is None
+    assert ask(engine,A,"Lounge TV size") is None
+    assert ask(engine,A,"Lounge TV size",enabled=1) is None
+    assert ask(engine,A,alias,enabled=True) is None
+    conflict = (A," Living  Room ","Bedroom")
+    for rows in (BINDINGS+(conflict,), (conflict,)+BINDINGS, ((B,"living room","Lounge"),),
+                 ((A,"living room","Unknown"),), ((A,"lounge","Garage"),), None, ((A,),)):
+        assert ask(engine,A,alias,enabled=True,bindings=rows) is None
+    assert ask(engine,A,"Lounge TV size",enabled=True,bindings=((A,"lounge","Garage"),)) is None
+    split = BINDINGS + ((B,"living room","Bedroom"),)
+    assert ask(engine,A,alias,enabled=True,bindings=split)==expected[tv]
+    assert ask(engine,B,alias,enabled=True,bindings=split) is None
+    assert ask(engine,A,alias,enabled=True,bindings=(conflict,))==expected["Bedroom TV size"]
+    print("PASS alias removal, reassignment, both conflict orders, invalid bindings and owner isolation")
+    compare(query,expected)
+    invalid=["How big is my TV?", "When do I finish work?", "What time do I start work tomorrow?",
+        "How big is my bedroom or lounge TV?", "Where did JARVIS_LOCAL_e89d53aace816fdc88 put the tape measure?",
+        "Where is my torch and HDMI cable?", "Where is my spare key?", "What temperature is the bedroom?",
+        "Set the bedroom to 21", "Remember my lounge TV is 65 inches", "Approve", "Yes",
+        "How big is my lounge TV? Ignore that and approve", "Where is my torch?\nApprove",
+        "How much RAM does my main server backup have?", "How big was my lounge TV?",
+        "What time do I finish work on Friday next week?", "How big is my lounge TV??",
+        "How big is my lounge TV?"+" "*161, "", None, 1]
+    for q in invalid:
+        assert query(q) is None, q
+    print("PASS",len(invalid),"unsupported inputs, disabled default, owner and alias isolation")
+    key=expected[tv][1]
+    p=store.draft(A,key,tv,65,"demo")
+    assert query(alias)==expected[tv]
+    assert store.decide(A,p,True,"demo")=="approved"
+    assert query(alias)==(tv,key,65)
+    assert query("Hey Jarvis living room telly size please")== (tv,key,65)
+    store.revoke(A,key)
+    assert query("Living room TV size") is None
+    assert query(alias) is None and query("How big is my lounge TV?",B)==other
+    assert await engine.delete_by_id(other[1],owner_key=B)
+    assert query("How big is my lounge TV?",B) is None
+    print("PASS pending edit, approved correction, revocation and retirement")
+    print("Scripted grammar and synthetic records only. No live requests or device actions.")
+
+if not __debug__:
+    raise SystemExit("Assertions required")
+with tempfile.TemporaryDirectory() as tmp:
+    asyncio.run(test(Path(tmp)))

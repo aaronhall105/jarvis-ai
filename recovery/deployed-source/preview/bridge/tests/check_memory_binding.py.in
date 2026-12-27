@@ -1,0 +1,129 @@
+"""Offline simulated authentication and review events for the development adapter."""
+from concurrent.futures import ThreadPoolExecutor
+from tempfile import TemporaryDirectory
+from unittest.mock import Mock
+
+from app.memory_binding import MemoryBinding
+from app.memory_conversation import Turn
+from app.memory_engine import MemoryEngine
+
+
+def check(path):
+    engine = MemoryEngine(path)
+    clock = [100]
+    a, b = "stable-A", "stable-B"
+    phone, watch, other = object(), object(), object()
+    accounts = {phone: a, watch: a, other: b}
+    owners = [(a, "JARVIS_LOCAL_ec38143b53d41d9723"), (b, "JARVIS_LOCAL_4134b3d815e954bde3")]
+    events = {}
+    classify = Mock(side_effect=AssertionError("Unexpected fallback"))
+
+    def button(connection, turn, choice):
+        assert turn.status == "review" and turn.ticket
+        event = object()
+        events[event] = (connection, accounts[connection], turn.ticket, choice)
+        return event
+
+    def consume(event, connection, subject, ticket):
+        if event in events and events[event][:3] == (connection, subject, ticket):
+            return events.pop(event)[3]
+        return None
+
+    provider = Mock(side_effect=consume)
+    identity = Mock(side_effect=accounts.get)
+
+    def make(mapping=owners, enabled=False):
+        return MemoryBinding(engine, classify, mapping, identity, provider,
+                             enabled=enabled, clock=lambda: clock[0])
+
+    for flag in (None, False, "true", 1):
+        try:
+            make(enabled=flag)
+        except RuntimeError:
+            continue
+        raise AssertionError("Opt-in required")
+    for bad in [(a, "JARVIS_LOCAL_4134b3d815e954bde3"), ("C", "JARVIS_LOCAL_ec38143b53d41d9723"), ("C", "guest"), (" ", "JARVIS_LOCAL_ec38143b53d41d9723")]:
+        try:
+            make(owners + [bad], True)
+        except ValueError:
+            continue
+        raise AssertionError("Bad binding accepted")
+    adapter = make(enabled=True)
+    for invalid in (None, {}, "JARVIS_LOCAL_ec38143b53d41d9723", object(), True):
+        assert adapter.open(invalid) is None
+    p, w, o = map(adapter.open, (phone, watch, other))
+    assert all((p, w, o)) and len({p, w, o}) == 3
+    blocked = Turn("blocked")
+    query = "Bedroom TV size"
+    save = "Remember my bedroom TV is 55 inches"
+    edit = save.replace("55", "65")
+    answer = Turn("answer", "Your bedroom TV is 55 inches.")
+
+    def say(handle, text=query, **extra):
+        return adapter.message(handle, {"text": text, **extra}, final=True, pending=False)
+
+    for field in ("owner", "user_name", "user_id", "device_id", "session_id",
+                  "approved", "verified", "trusted_event", "generation"):
+        assert say(p, save, **{field: True}) == blocked
+    for flags in ({}, dict(final=1, pending=False), dict(final=True, pending=0),
+                  dict(final=True, pending=False, allow_general=1)):
+        assert adapter.message(p, {"text": save}, **flags) == blocked
+    print("PASS opt-in, mapping validation, unknown connections, client fields and server flags")
+    review = say(p, save)
+    event = button(phone, review, True)
+    for h in (w, o):
+        assert adapter.decision(h, review.ticket, event) == blocked
+    assert adapter.decision(p, "wrong", event) == blocked
+    for bad in (True, "approve", {}, object(), button(phone, review, 1)):
+        assert adapter.decision(p, review.ticket, bad) == blocked
+    provider.side_effect = RuntimeError("unavailable")
+    assert adapter.decision(p, review.ticket, event) == blocked
+    provider.side_effect = consume
+    assert say(p, "approve").status == "unsupported" and say(w).status == "unsupported"
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        results = list(pool.map(lambda _: adapter.decision(p, review.ticket, event).status,
+                                range(8)))
+    assert sorted(results) == ["approved"] + ["blocked"] * 7
+    assert adapter.decision(p, review.ticket, button(phone, review, True)).status == "absent"
+    assert say(w) == answer and say(o).status == "unsupported"
+    print("PASS separate event, wrong session and ticket, provider failure, 8 attempts, one approval")
+    change = say(p, edit)
+    stale = button(phone, change, True)
+    new = adapter.open(phone)
+    assert say(p) == blocked and adapter.decision(new, change.ticket, stale).status == "absent"
+    change = say(new, edit)
+    assert adapter.decision(new, change.ticket, button(phone, change, False)).status == "declined"
+    accounts[phone] = b
+    assert say(new) == blocked
+    accounts[phone] = a
+    assert say(new) == blocked
+    new = adapter.open(phone)
+    identity.side_effect = RuntimeError("unavailable")
+    assert say(new) == blocked
+    identity.side_effect = accounts.get
+    assert say(new) == blocked
+    adapter.close(w)
+    assert say(w) == blocked
+    new = adapter.open(phone)
+    change = say(new, edit)
+    clock[0] += 120
+    assert adapter.decision(new, change.ticket, button(phone, change, True)) == blocked
+    assert say(new) == blocked
+    p, w, o = map(adapter.open, (phone, watch, other))
+    change = say(p, edit)
+    adapter.revoke(a)
+    assert adapter.decision(p, change.ticket, button(phone, change, True)) == blocked
+    assert say(w) == blocked and adapter.open(phone) is None and say(o).status == "unsupported"
+    # New test configuration deliberately restores the synthetic mapping.
+    adapter = make(enabled=True)
+    assert say(adapter.open(phone)) == answer
+    assert say(adapter.open(other)).status == "unsupported"
+    classify.assert_not_called()
+    print("PASS reconnect, decline, changed identity, resolver failure, close, expiry, revocation and recall")
+
+
+if __name__ == "__main__":
+    if not __debug__:
+        raise RuntimeError("Assertions required")
+    with TemporaryDirectory() as folder:
+        check(folder + "/binding.db")

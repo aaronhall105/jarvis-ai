@@ -7,7 +7,7 @@ against an unloaded unit. That first transaction booted no guest. Later formal r
 The corrected, evidence-bound continuation requires a new exact-manifest approval. PR169 remains
 unmerged; passing source tests never substitute for real guest evidence.
 
-The production verifier candidate is `7bc60545058fdfe53cd16a9b4769840768105df0`.
+The production verifier candidate is `e2d57c83a50cc093e56a99cedf9913307c9d9379`.
 Unchanged application source is `bfba07aaf56cc1fb9674269c53a0e3298e04db96`.
 The installation manifest binds the separate staging harness commit, every input
 byte and the explicit differences from the production entry point. Changes to

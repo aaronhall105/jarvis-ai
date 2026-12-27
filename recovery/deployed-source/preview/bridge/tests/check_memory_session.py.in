@@ -1,0 +1,196 @@
+"""In-process HTTP trial. Opaque credentials from a simulated login provider."""
+import asyncio
+import json
+import secrets
+import sqlite3
+from contextlib import closing
+from tempfile import TemporaryDirectory
+from app.memory_engine import MemoryEngine
+from app.memory_signed import READ, DRAFT, DECIDE
+from app.personal_request_auth import sign_request
+from app.personal_replay_store import PersonalReplayStore
+from app.identity_policy import Permission
+
+if not __debug__:
+    raise RuntimeError("Assertions required")
+routes = {"read": READ, "draft": DRAFT, "decision": DECIDE}
+from app.memory_http import PREFIX as prefix
+from app.memory_session import MemorySessions
+
+async def trial(root):
+    a,b = "a"*32,"b"*32
+
+    accounts, tickets, sid = {}, {}, {}
+    offline = set()
+    def resolve(c):
+        if c in offline:
+            raise RuntimeError("synthetic outage")
+        return accounts.get(c)
+
+    key,ui = secrets.token_bytes(32),secrets.token_bytes(32)
+    clock = [500]
+    db = root+"/synthetic.db"
+    args=(MemoryEngine(db),{a:"JARVIS_LOCAL_ec38143b53d41d9723",b:"JARVIS_LOCAL_4134b3d815e954bde3"},resolve,
+          PersonalReplayStore(root+"/nonces.db"),key,ui)
+    for opts in ({}, {"enabled":1}, {"enabled":True,"capacity":0},
+                 {"enabled":True,"lifetime":True}):
+        try:
+            MemorySessions(*args,**opts)
+        except (ValueError,RuntimeError):
+            continue
+        raise AssertionError("Invalid settings accepted")
+    app=MemorySessions(*args,enabled=True,clock=lambda:clock[0],lifetime=30,capacity=4)
+    rights=[Permission.MEMORY_READ, Permission.MEMORY_WRITE]
+    app.set_permissions(a,rights)
+    app.set_permissions(b,rights[:1])
+    assert app.issue(a) is None and app.issue(object()) is None
+    def login(subject):
+        c=object()
+        accounts[c]=subject
+        token,sid[c]=app.issue(c)
+        tickets[token]=c
+        return token
+    def logout(token):
+        c=tickets.pop(token)
+        app.revoke(c)
+        accounts.pop(c)
+
+    phone,watch,other = login(a),login(a),login(b)
+    assert len(set(sid.values()))==3
+    assert app.issue(tickets[phone]) is None
+    spare=login(b)
+    extra_login=object()
+    accounts[extra_login]=a
+    assert app.issue(extra_login) is None
+    logout(spare)
+    print("PASS strict opt-in, unknown login, duplicate issuance and capacity limit")
+    async def post(token,action,data,code=200,mime=b"application/json",query=b"",extra=(),method="POST",scheme="https",state=None,interrupt=None):
+        raw = data if isinstance(data,bytes) else json.dumps(data).encode()
+        scope = dict(type="http",asgi={"version":"3.0"},http_version="1.1",
+                     scheme=scheme,server=("trial.invalid",443),client=("test",1),
+                     method=method,path=prefix+action,root_path="",query_string=query,
+                     headers=[(b"content-type",mime),*extra],state=state or {})
+        if token is not None:
+            scope["headers"].append((b"authorization",token))
+        incoming = iter([dict(type="http.request",body=raw[:7],more_body=True),
+                         dict(type="http.request",body=raw[7:],more_body=False)])
+        sent = []
+        async def receive():
+            nonlocal interrupt
+            if interrupt:
+                interrupt()
+                interrupt = None
+            return next(incoming,{"type":"http.disconnect"})
+        async def send(event):
+            sent.append(event)
+        await app(scope,receive,send)
+        assert sent[0]["status"] in (code if isinstance(code,tuple) else (code,)),(action,code,sent[0]["status"])
+        result=json.loads(b"".join(x.get("body",b"") for x in sent))
+        assert dict(sent[0]["headers"])[b"cache-control"] == b"no-store"
+        if sent[0]["status"] == 503:
+            assert result == {"status":"unavailable"}
+        elif sent[0]["status"] != 200:
+            assert result == {"status":"denied"}
+        return result
+
+    def msg(c,text,action="read",**extra):
+        c = tickets[c]
+        return sign_request(key,accounts[c],routes[action],dict(session=sid[c],text=text,**extra))
+    def button(c,review,choice=True,signer=ui,**extra):
+        c = tickets[c]
+        body=dict(session=sid[c],ticket=review["ticket"],preview=review["text"],approved=choice)
+        body.update(extra)
+        return sign_request(signer,accounts[c],DECIDE,body)
+    def snapshot():
+        with closing(sqlite3.connect(db)) as conn:
+            return list(conn.iterdump())
+
+    save="Remember my bedroom TV is 55 inches"
+    ask="How big is my bedroom TV?"
+    first=snapshot()
+
+    forged={"memory_connection":tickets[phone]}
+    for bad in (None,b"",b"Bearer unknown",phone+b" ",sid[tickets[phone]].encode()):
+        await post(bad,"draft",msg(phone,save,"draft"),401,state=forged)
+    await post(phone,"read",msg(phone,ask),401,scheme="http")
+    await post(phone,"read",msg(phone,ask),401,extra=[(b"authorization",phone)])
+    await post(other,"draft",msg(phone,save,"draft"),403,state=forged,extra=[(b"x-user-id",a.encode())])
+    assert snapshot()==first
+    print("PASS missing, invalid and duplicate credentials, HTTP scheme and conflicting identity state")
+    review=await post(phone,"draft",msg(phone,save,"draft"))
+    assert review["status"]=="review"
+    drafted=snapshot()
+    assert [line for line in drafted if not line.startswith('INSERT INTO "memory_first_save_tickets"')]==first
+    assert await post(watch,"read",msg(watch,ask))=={"status":"unsupported"}
+    await post(watch,"decision",button(phone,review),403)
+    await post(other,"decision",button(phone,review),403)
+    assert snapshot()==drafted
+    event=button(phone,review)
+    assert await post(phone,"decision",event)=={"status":"approved"}
+    await post(phone,"decision",event,403)
+    expected={"status":"answer","text":"Your bedroom TV is 55 inches."}
+    assert await post(watch,"read",msg(watch,ask))==expected
+    assert await post(other,"read",msg(other,ask),state=forged)=={"status":"unsupported"}
+    print("PASS separate requests, phone-only ticket, replay refusal, same-owner recall and other-owner isolation")
+    saved=snapshot()
+    edit=save.replace("55","65")
+    after_draft=None
+    async def pending(token):
+        nonlocal after_draft
+        change=await post(token,"draft",msg(token,edit,"draft"))
+        assert change["status"]=="review"
+        after_draft=snapshot()
+        assert [line for line in after_draft if not line.startswith('INSERT INTO "memory_review_drafts"')]==saved
+        return button(token,change)
+    interrupted=await pending(phone)
+    prior=tickets[phone]
+    await post(phone,"decision",interrupted,403,interrupt=lambda:accounts.update({prior:b}))
+    accounts[prior]=a
+    await post(phone,"decision",interrupted,403)
+    assert snapshot()==after_draft
+    logout(phone)
+    phone=login(a)
+    print("PASS identity changed during body receipt and restored, pending approval refused")
+    old=await pending(phone)
+    await post(phone,"decision",old,403,interrupt=lambda:logout(phone))
+    await post(phone,"decision",old,401)
+    assert await post(watch,"read",msg(watch,ask))==expected
+    phone=login(a)
+    await post(phone,"decision",old,403)
+    assert snapshot()==after_draft
+    print("PASS logout during body receipt, revoked credential and stale decision after fresh login")
+    for failure in ("switch","outage"):
+        event=await pending(phone)
+        c=tickets[phone]
+        if failure=="switch":
+            accounts[c]=b
+        else:
+            offline.add(c)
+        await post(phone,"decision",event,401)
+        accounts[c]=a
+        offline.discard(c)
+        await post(phone,"decision",event,401)
+        assert snapshot()==after_draft
+        phone=login(a)
+    print("PASS account change and resolver outage invalidate the affected credential even after recovery")
+    event=await pending(phone)
+    app.set_permissions(a,rights[:1])
+    await post(phone,"decision",event,401)
+    await post(watch,"read",msg(watch,ask),401)
+    fresh=login(a)
+    assert await post(fresh,"read",msg(fresh,ask))==expected
+    await post(fresh,"draft",msg(fresh,edit,"draft"),403)
+    app.set_permissions(a,rights)
+    await post(phone,"decision",event,401)
+    phone=login(a)
+    event=await pending(phone)
+    await post(phone,"decision",event,403,interrupt=lambda:clock.__setitem__(0,clock[0]+30))
+    await post(phone,"decision",event,401)
+    assert snapshot()==after_draft
+    fresh=login(a)
+    assert await post(fresh,"read",msg(fresh,ask))==expected
+    print("PASS permission downgrade, read-only login, restoration, expiry and preserved approved value")
+    print("In-process synthetic logins and ASGI only. No real authentication, TLS or devices.")
+if __name__ == "__main__":
+    with TemporaryDirectory() as root:
+        asyncio.run(trial(root))

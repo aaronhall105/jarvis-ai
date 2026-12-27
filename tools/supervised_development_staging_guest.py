@@ -23,7 +23,7 @@ INPUT = Path("/mnt/jarvis-input")
 STATE = Path("/var/lib/jarvis-staging")
 LIB = Path("/usr/local/libexec/jarvis-autonomy-broker")
 MANIFEST = Path("/etc/jarvis-staging/run.json")
-PYTHON = Path("/opt/jarvis-supervised-worker-473c353b00a7f96b3786/bin/python3.14")
+PYTHON = Path("/opt/jarvis-supervised-worker-96473465024dd9311dd5/bin/python3.14")
 STAGING_MODULES = (
     "staging",
     "staging_io",

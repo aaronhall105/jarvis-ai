@@ -1,0 +1,269 @@
+const icons={
+ like:'M7 10H3v11h4zM7 10l5-8q3 0 2 4l-1 3h7q2 0 1 4l-2 7q0 1-2 1H7z',menu:'M3 6h18M3 12h12M3 18h18',new:'M14 4H5q-2 0-2 2v13q0 2 2 2h13q2 0 2-2v-8M10 11l9-9 3 3-9 9-4 1z',
+ down:'M6 9l6 6 6-6',more:'M5 12h.1M12 12h.1M19 12h.1',plus:'M3 12h18M12 3v18',
+ mic:'M9 5a3 3 0 016 0v7a3 3 0 01-6 0zM5 10v2a7 7 0 0014 0v-2M12 19v3',
+ wave:'M3 10v4M7.5 5v14M12 2v20M16.5 7v10M21 10v4',
+ send:'M12 20V4M5 11l7-7 7 7',close:'M6 6l12 12M6 18L18 6',
+ audio:'M3 9h4l5-4v14l-5-4H3zM16 9q3 3 0 6M19 6q6 6 0 12',
+ copy:'M8 8h13v13H8zM16 5V3H3v13h2',
+ save:'M5 21V3h14v18l-7-4zM9 10l2 2 4-5',
+ keys:'M2 5h20v14H2zM6 9h.1M10 9h.1M14 9h.1M18 9h.1M6 12h.1M10 12h.1M14 12h.1M18 12h.1M8 15h8',
+ mark:'M1 13C5 13 5 7 9 7s4 10 8 10 3-5 6-5',stop:'M6 6h12v12H6z'
+};
+const icon=k=>'<svg aria-hidden="true" viewBox="0 0 24 24" fill="'+(k==='stop'?'currentColor':'none')+'" stroke="currentColor" stroke-width="'+(k==='more'?3.4:k==='wave'||k==='mark'?2.3:1.7)+'" stroke-linecap="round" stroke-linejoin="round"><path d="'+icons[k]+'"/></svg>';
+const btn=(id,k,label,cls='')=>'<button id="'+id+'" class="'+cls+'" aria-label="'+label+'" title="'+label+'">'+icon(k)+'</button>';
+const make=(parent,tag,cls,text)=>{let n=document.createElement(tag);n.className=cls;if(text!=null)n.textContent=text;parent.append(n);return n};
+const CSS=`
+:host{display:block;min-height:0;overflow:hidden;background:#000;color:#f5f5f7;color-scheme:dark;font:17px/1.45 Roboto,system-ui,sans-serif;--ice:#46beff;--fill:#242426}
+*{box-sizing:border-box}button,textarea{font:inherit;color:inherit;background:none;border:0}button{cursor:pointer;padding:0;min-height:44px;min-width:44px;border-radius:24px;display:inline-flex;align-items:center;justify-content:center;gap:8px;-webkit-tap-highlight-color:transparent}button:active{background:#303033}button:focus-visible{outline:2px solid var(--ice)}button:disabled{opacity:.4;cursor:default}svg{width:23px;height:23px;flex:none}
+main{height:100vh;height:calc(var(--jarvis-room,100dvh) - var(--safe-area-inset-bottom,env(safe-area-inset-bottom,0px)));max-width:850px;margin:auto;display:flex;flex-direction:column;position:relative;overflow:hidden;background:#000}
+header,footer{flex-shrink:0;background:#000}#notice{max-height:20%;overflow:auto}header,footer,.row{display:flex;align-items:center}header{padding:6px 8px;min-height:58px;justify-content:space-between}#title{font-size:21px;font-weight:600;position:absolute;left:50%;transform:translateX(-50%)}#title svg,.tools .detail svg{width:15px;height:15px;color:#aaa}
+#log{min-height:0;flex:1;overflow-y:auto;padding:6px 17px 18px;overscroll-behavior:contain;scrollbar-width:thin;scrollbar-color:#333 transparent}
+.date{text-align:center;font-size:13px;color:#929298;margin:5px 0 20px}.user{margin:15px 0 21px auto;padding:10px 15px;background:var(--fill);border-radius:21px;width:fit-content;max-width:77%;white-space:pre-wrap;overflow-wrap:anywhere}.answer{display:flex;gap:10px;align-items:flex-start}.answer>svg{color:#18afff;width:22px;margin-top:1px}.body{flex:1;min-width:0;white-space:pre-wrap;overflow-wrap:anywhere}.tools{margin:4px 0 12px 24px;display:flex;color:#acacb3}.tools svg{width:19px}.tools .detail{margin-left:auto;font-size:13px;gap:3px}
+.saved{color:var(--ice);display:flex;align-items:center;gap:9px;margin:8px 0}.saved svg{width:20px}.info{font-size:13px;white-space:pre-wrap;color:#bbb;background:#151516;border-radius:15px;padding:12px;margin:0 0 12px 28px;overflow-wrap:anywhere}
+footer{margin:6px 13px 14px;gap:2px;background:#000;border:1px solid #303034;border-radius:29px;padding:5px}textarea{min-width:0;flex:1;padding:9px 5px;outline:none;resize:none;line-height:23px;max-height:118px}textarea::placeholder{color:#a7a7aa}.blue{background:linear-gradient(140deg,#149fff,#0062ef);color:white}#primary{margin-left:1px}
+#empty{height:100%;display:flex;flex-direction:column;justify-content:center;align-items:center;gap:10px;text-align:center}#empty>svg{color:#19aaff;width:54px;height:54px}h2{font-weight:550;letter-spacing:-.55px;margin:0 0 14px;font-size:25px}.chip{border:1px solid #303034;padding:9px 17px;color:#d8d8dc;font-size:14px}
+#voice{flex:1;display:flex;flex-direction:column;align-items:center;justify-content:space-evenly;text-align:center;min-height:0;padding:0 16px 6%}canvas{width:min(92vw,46vh,420px);max-height:49%;object-fit:contain;aspect-ratio:1}#state{font-size:26px;font-weight:550;letter-spacing:-.5px}#match{color:var(--ice);font-size:15px;margin-top:8px;justify-content:center;gap:7px}#match svg{width:18px}#spoken{font-size:19px;max-width:520px;padding:0 9px;max-height:20%;overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere;min-height:50px}
+#controls{gap:clamp(18px,8vw,48px)}#controls button{background:#222225;width:59px;height:59px;border-radius:50%}#controls #record{width:78px;height:78px;background:linear-gradient(145deg,#10a2ff,#005ced)}#record svg{width:32px;height:32px}
+#notice{background:#17222c;color:#bfe6ff;border-radius:14px;padding:10px 14px;margin:3px 14px;font-size:14px;overflow-wrap:anywhere}
+dialog{border:1px solid #353538;width:min(92%,420px);max-height:76%;background:#18181b;color:#fff;border-radius:24px;padding:18px}dialog::backdrop{background:#000a}dialog h2{margin:0;font-size:20px}dialog .row{justify-content:space-between;margin-bottom:10px}dialog .item{width:100%;justify-content:start;padding:9px 12px;border-radius:12px;text-align:left;overflow-wrap:anywhere}dialog p{color:#aaa;font-size:14px}
+[hidden]{display:none!important}@media(max-height:520px){#voice{padding-bottom:5px}canvas{max-height:28%}#controls #record{height:52px;width:52px}#controls button{height:46px;width:46px}#state{font-size:20px}}
+`;
+class JarvisChat extends HTMLElement{
+ constructor(){
+  super();this.attachShadow({mode:'open'});this.$=id=>this.shadowRoot.getElementById(id);
+  this.shadowRoot.innerHTML=`<style>${CSS}</style><main>
+  <header>${btn('menu','menu','Chats')}<button id="title">Jarvis ${icon('down')}</button><div class="row">${btn('new','new','New chat')}${btn('more','more','Options')}</div></header>
+  <section id="log" aria-label="Conversation"></section>
+  <section id="voice" hidden><canvas width="720" height="720"></canvas><div><div id="state" role="status">Ready</div><div id="match" class="row">${icon('wave')}<span id="who">Jarvis Assist</span></div></div><div id="spoken"></div><div class="row" id="controls">${btn('keyboard','keys','Return to chat')}${btn('record','mic','Speak')}${btn('exit','close','Close voice mode')}</div></section>
+  <aside id="notice" role="status" hidden></aside>
+  <footer id="bar">${btn('plus','plus','Suggestions')}<textarea id="input" aria-label="Message Jarvis" placeholder="Message Jarvis" rows="1"></textarea>${btn('mic','mic','Voice message')}${btn('primary','wave','Voice mode','blue')}</footer>
+  <dialog id="dialog"><div class="row"><h2 id="heading"></h2>${btn('dismiss','close','Close')}</div><div id="actions"></div></dialog></main>`;
+  const on=(id,fn)=>this.$(id).onclick=fn;
+  this.chats=[];this.audio=new Audio();this.level=0;
+  on('menu',()=>this.voice?this.mode(false):this.history());on('new',()=>this.fresh());
+  on('dismiss',()=>this.$('dialog').close());on('more',()=>this.options());on('title',()=>this.options());
+  on('plus',()=>this.suggestions());on('keyboard',()=>this.mode(false));on('exit',()=>this.mode(false));
+  on('record',()=>this.record());on('mic',()=>this.record());
+  on('primary',()=>this.run||this.playing?this.stop():this.$('input').value.trim()?this.send():this.mode(true));
+  this.$('input').oninput=()=>this.buttons();
+  this.$('input').onkeydown=e=>{if(e.key==='Enter'&&!e.shiftKey&&!e.isComposing){e.preventDefault();this.send()}};
+  this.hide=()=>{if(document.hidden)this.stop()};
+  this.ready=false;this.fresh()
+ }
+ connectedCallback(){
+  this.fit=()=>{
+   cancelAnimationFrame(this.resizeFrame);
+   this.resizeFrame=requestAnimationFrame(()=>{
+    if(!this.isConnected)return;
+    const v=window.visualViewport;
+    if(v&&v.scale>1.05)return;
+    const top=this.getBoundingClientRect().top;
+    const height=Math.floor((v?.height||window.innerHeight)+(v?.offsetTop||0)-Math.max(0,top));
+    if(height<120)return;
+    const log=this.$('log'),tail=log.scrollHeight-log.scrollTop-log.clientHeight<64;
+    this.style.setProperty('--jarvis-room',height+'px');
+    if(tail)log.scrollTop=log.scrollHeight;
+   })
+  };
+  window.addEventListener('resize',this.fit);
+  window.visualViewport?.addEventListener('resize',this.fit);
+  window.visualViewport?.addEventListener('scroll',this.fit);
+  this.fit();this.settle=setTimeout(this.fit,400);
+  document.addEventListener('visibilitychange',this.hide);this.init()}
+ disconnectedCallback(){
+  clearTimeout(this.settle);cancelAnimationFrame(this.resizeFrame);
+  window.removeEventListener('resize',this.fit);
+  window.visualViewport?.removeEventListener('resize',this.fit);
+  window.visualViewport?.removeEventListener('scroll',this.fit);
+  document.removeEventListener('visibilitychange',this.hide);this.stop();cancelAnimationFrame(this.frame);this.voice=false;this.pipe=null;this.ready=false;this.layout();this.chats=[];this.fresh();this.$('dialog').close();this.$('actions').replaceChildren()}
+ set hass(h){if(this.h&&this.h.user?.id!==h.user?.id){this.stop();this.pipe=null;this.chats=[];this.fresh();this.$('dialog').close();this.$('actions').replaceChildren();this.ready=false}
+ this.h=h;this.init()}
+ async init(){
+  if(!this.isConnected||!this.h||this.ready)return;this.ready=true;
+  try{const r=await this.h.callWS({type:'assist_pipeline/pipeline/list'});
+   const p=r.pipelines.filter(p=>p.name.trim().toLowerCase()==='jarvis');
+   if(p.length!==1)throw Error();this.pipe=p[0];this.buttons()
+  }catch{this.note('Could not select a unique Assist pipeline named Jarvis. Check Voice assistants and reopen this panel.')}
+ }
+ note(msg='',ms=0){clearTimeout(this.timer);this.$('notice').hidden=!msg;this.$('notice').textContent=msg;if(ms)this.timer=setTimeout(()=>this.note(),ms)}
+ symbol(id,k,label){let b=this.$(id);b.innerHTML=icon(k);b.title=label;b.setAttribute('aria-label',label)}
+ buttons(){
+  const i=this.$('input');i.style.height='auto';i.style.height=Math.min(118,i.scrollHeight)+'px';
+  const busy=this.run||this.playing,has=i.value.trim();
+  this.symbol('primary',busy?'stop':has?'send':'wave',busy?'Stop':has?'Send':'Voice mode');
+  this.symbol('record',busy&&!this.run?.mic?'stop':'mic',this.run?.mic?'Finish speaking':busy?'Stop':'Speak');
+  this.symbol('mic',this.run?.mic?'stop':'mic',this.run?.mic?'Finish speaking':'Voice message');
+  this.$('mic').disabled=!!busy&&!this.run?.mic;
+  for(let id of ['primary','mic','record'])if(!this.pipe)this.$(id).disabled=true;else if(id!=='mic')this.$(id).disabled=false;
+ }
+ fresh(){this.open({messages:[],id:null,day:new Date().toDateString()})}
+ open(c){this.stop();this.chat=c;this.$('input').value='';this.$('spoken').textContent='';this.$('who').textContent='Jarvis Assist';this.note();this.render();this.buttons()}
+ sheet(title){this.$('heading').textContent=title;let el=this.$('actions');el.replaceChildren();el.removeAttribute('style');this.$('dialog').showModal();return el}
+ item(el,text,click,cls='item'){let b=make(el,'button',cls,text);b.onclick=()=>{this.$('dialog').close();click()};return b}
+ history(){let el=this.sheet('Chats');this.item(el,'＋  New chat',()=>this.fresh());for(let c of this.chats)this.item(el,c.messages[0]?.text.slice(0,65)||'Voice chat',()=>this.open(c));make(el,'p','','Only chats from this panel session are shown. Leaving the panel clears this list.')}
+ options(){let el=this.sheet('Jarvis');this.item(el,'Home Assistant menu',()=>this.dispatchEvent(new CustomEvent('hass-toggle-menu',{bubbles:true,composed:true})));this.item(el,'New chat',()=>{this.mode(false);this.fresh()});this.item(el,'Clear panel history',()=>{this.chats=[];this.mode(false);this.fresh()});make(el,'p','','Clearing the panel leaves saved memories and Home Assistant logs unchanged.');if(this.pipe)make(el,'p','','Speech input · '+this.pipe.stt_engine+'\nSpeech output · '+this.pipe.tts_engine).style.whiteSpace='pre-line'}
+ prompts(el){for(let t of ['What size is my living room TV?','What’s on my calendar today?','Which lights are on?'])this.item(el,t,()=>{this.$('input').value=t;this.buttons();this.$('input').focus()},'chip')}
+ suggestions(){let el=this.sheet('Try asking');el.style.display='grid';el.style.gap='6px';this.prompts(el)}
+ render(){
+  let l=this.$('log');l.replaceChildren();
+  if(!this.chat.messages.length){let a=make(l,'div','');a.id='empty';a.innerHTML=icon('mark')+'<h2>How can I help?</h2>';this.prompts(a);return}
+  make(l,'div','date',this.chat.day===new Date().toDateString()?'Today':this.chat.day);
+  for(let m of this.chat.messages)this.draw(m);l.scrollTop=l.scrollHeight
+ }
+ draw(m){
+  let l=this.$('log');if(m.user){make(l,'div','user',m.text);return}
+  let a=make(l,'div','answer');a.innerHTML=icon('mark');let body=make(a,'div','body',m.text||'Thinking…');
+  if(!m.done){this.live=body;return}
+  if(m.text){body.replaceChildren();for(let v of m.text.split(/(\*\*[^*\n]+\*\*|\b\d+(?:\.\d+)? (?:inches|cm|metres|miles|litres)\b)/gi))if(/^\*\*|^\d+(?:\.\d+)? (?:inches|cm|metres|miles|litres)$/i.test(v))make(body,'strong','',v.replace(/\*\*/g,''));else body.append(v)}
+  if(m.saved){let badge=make(l,'div','saved');badge.innerHTML=icon('save')+'Memory saved'}
+  let tools=make(l,'div','tools');const add=(k,label,fn)=>{let b=make(tools,'button','');b.innerHTML=icon(k);b.title=label;b.setAttribute('aria-label',label);b.onclick=fn;return b};
+  add('copy','Copy',async()=>{try{await navigator.clipboard.writeText(m.text);this.note('Copied',1700)}catch{this.note('Select the text to copy it manually.',3500)}});
+  add('audio','Read aloud',()=>{if(this.run)return;if(this.playing)this.stop();else this.start('tts',m.text)});
+  let like=add('like','Mark useful in this chat',()=>{m.liked=!m.liked;like.style.color=m.liked?'var(--ice)':'';like.setAttribute('aria-pressed',String(m.liked))});like.style.color=m.liked?'var(--ice)':'';like.setAttribute('aria-pressed',String(!!m.liked));
+  let d=add('down','Details',()=>{info.hidden=!info.hidden;d.setAttribute('aria-expanded',String(!info.hidden))});d.className='detail';d.prepend('Details');
+  let info=make(l,'div','info',['Jarvis Assist',...m.tools,m.match].filter(Boolean).join('\n'));info.hidden=true
+ }
+ layout(){this.$('voice').hidden=!this.voice;this.$('log').hidden=this.$('bar').hidden=this.voice;this.$('new').hidden=this.voice;this.symbol('menu',this.voice?'down':'menu',this.voice?'Back to chat':'Chats');this.buttons()}
+ mode(v){this.stop();this.voice=v;this.layout();cancelAnimationFrame(this.frame);if(v){this.orb();this.record()}else this.render()}
+ state(s){this.$('state').textContent=s;if(!this.voice&&this.run?.kind==='stt')this.note(s)}
+ send(){let i=this.$('input'),v=i.value.trim();if(!v||this.run||this.playing||!this.pipe)return;i.value='';this.start('intent',v)}
+ record(){if(this.run?.mic)return this.endMic(this.run,true);if(this.run||this.playing)return this.stop();this.start('stt','')}
+ async start(kind,text){
+  if(this.run||!this.pipe)return;
+  const speak=kind!=='intent',voice=kind==='stt';
+  let r=this.run={kind,conn:this.h.connection,socket:this.h.connection.socket,m:{tools:[],text:''}};
+  this.note();this.buttons();if(voice){this.$('who').textContent='Jarvis Assist';this.$('spoken').textContent='';this.state('Starting microphone…')}
+  if(kind==='intent')this.ask(r,text);
+  try{
+   if(!r.socket||r.socket.readyState!==1)throw Error('Home Assistant is disconnected.');
+   if(speak&&!this.pipe.tts_engine)throw Error('Jarvis has no text-to-speech engine.');
+   r.closed=()=>this.fail(r,'Connection lost. Check the result before retrying.');
+   r.socket.addEventListener('close',r.closed,{once:true});
+   if(voice){
+    if(!this.pipe.stt_engine)throw Error('Jarvis has no speech-to-text engine.');
+    if(!navigator.mediaDevices?.getUserMedia||!window.isSecureContext)throw Error('Open Home Assistant over HTTPS and allow microphone access.');
+    const stream=await navigator.mediaDevices.getUserMedia({audio:{channelCount:1,echoCancellation:true,noiseSuppression:true}});
+    if(this.run!==r){stream.getTracks().forEach(t=>t.stop());return}
+    r.stream=stream;r.ctx=new AudioContext();await r.ctx.resume();if(this.run!==r)return;
+    r.src=r.ctx.createMediaStreamSource(stream);
+    r.node=r.ctx.createScriptProcessor(2048,1,1);
+    r.node.onaudioprocess=e=>{
+     if(this.run!==r||!r.mic)return;
+     let x=e.inputBuffer.getChannelData(0),a=new Uint8Array(1+x.length*2),v=new DataView(a.buffer),pow=0;
+     a[0]=r.handler;
+     for(let i=0;i<x.length;i++){pow+=x[i]*x[i];v.setInt16(1+i*2,Math.max(-32768,Math.min(32767,x[i]*32768)),true)}
+     this.level=Math.min(1,Math.sqrt(pow/x.length)*10);
+     if(r.socket.readyState===1&&r.socket.bufferedAmount<512000)r.socket.send(a);
+     else this.fail(r,'Audio connection interrupted.')
+    }
+   }
+   r.timeout=setTimeout(()=>this.fail(r,'Assist timed out. Check the result before retrying.'),95000);
+   let msg={type:'assist_pipeline/run',pipeline:this.pipe.id,start_stage:kind,end_stage:speak?'tts':'intent',input:voice?{sample_rate:r.ctx.sampleRate}:{text},timeout:90};
+   if(this.chat.id&&kind!=='tts')msg.conversation_id=this.chat.id;
+   let off=await r.conn.subscribeMessage(ev=>this.event(r,ev),msg,{resubscribe:false,preCheck:()=>this.run===r&&r.conn.socket===r.socket});
+   if(this.run===r)r.off=off;else Promise.resolve(off()).catch(()=>{})
+  }catch(e){this.fail(r,e.name==='NotAllowedError'?'Allow microphone access in Home Assistant and Android.':e.message||'Could not start Assist.')}
+ }
+ ask(r,text){
+  if(r.asked)return;r.asked=true;
+  if(!this.chats.includes(this.chat)){this.chats.unshift(this.chat);this.chats.length=Math.min(20,this.chats.length)}
+  this.chat.messages.push({user:true,text},r.m);this.render();this.$('spoken').textContent=text
+ }
+ endMic(r,send){
+  if(!r)return;clearTimeout(r.cap);
+  if(send&&r.mic&&r.socket.readyState===1)r.socket.send(new Uint8Array([r.handler]));
+  r.mic=false;this.level=0;r.stream?.getTracks().forEach(t=>t.stop());r.stream=null;
+  if(r.node){r.node.onaudioprocess=null;r.node.disconnect();r.node=null}
+  r.src?.disconnect();r.src=null;
+  if(r.ctx){r.ctx.close().catch(()=>{});r.ctx=null}
+  if(send)this.state('Transcribing…');this.buttons()
+ }
+ event(r,e){
+  if(this.run!==r)return;
+  let d=e.data||{},m=r.m;
+  switch(e.type){
+   case 'run-start':
+    if(r.kind!=='tts'&&d.conversation_id)this.chat.id=d.conversation_id;
+    r.handler=d.runner_data?.stt_binary_handler_id;break;
+   case 'stt-start':
+    if(!Number.isInteger(r.handler)||!r.node)return this.fail(r,'No Assist audio channel.');
+    r.mic=true;r.src.connect(r.node);r.node.connect(r.ctx.destination);this.state('Listening…');this.buttons();
+    r.cap=setTimeout(()=>this.endMic(r,true),14500);break;
+   case 'stt-vad-end':this.endMic(r,false);this.state('Transcribing…');break;
+   case 'stt-end':
+    this.endMic(r,false);if(!d.stt_output?.text)return this.fail(r,'I didn’t hear a question. Tap the microphone to retry.');
+    this.ask(r,d.stt_output.text);this.state('Thinking…');break;
+   case 'intent-progress':{
+    let t=d.chat_log_delta;if(!t)break;
+    if(t.role==='tool_result'){
+     let a=t.result?.data||{},ok=t.result?.error===false&&a.success!==false;
+     m.tools.push((t.tool_name||'Tool')+(ok?' · completed':' · check result'));
+     if(ok&&t.tool_name==='jarvis_personal_memory_confirm'&&a.saved===true&&a.confirmed===true)m.saved=true;
+     if(ok&&r.kind==='stt'&&t.tool_name==='jarvis_native_identity'&&a.personal_access_authorised===true&&['JARVIS_LOCAL_a933c8db2df94d9a1a','JARVIS_LOCAL_e89d53aace816fdc88'].includes(a.voice_match)){
+       m.match='Voice match · '+a.voice_match;this.$('who').textContent=m.match
+     }
+    }else if(typeof t.content==='string'&&r.asked){
+      m.text+=t.content;this.live.textContent=m.text;let l=this.$('log');if(l.scrollHeight-l.scrollTop-l.clientHeight<120)l.scrollTop=l.scrollHeight
+    }break}
+   case 'intent-end':{
+    let out=d.intent_output;if(out?.conversation_id)this.chat.id=out.conversation_id;
+    m.text=out?.response?.speech?.plain?.speech||m.text||'No spoken response.';
+    m.done=true;this.render();this.$('spoken').textContent=m.text;this.$('spoken').scrollTop=0;this.state('Preparing reply…');break}
+   case 'tts-end':r.url=d.tts_output?.url;break;
+   case 'error':this.fail(r,d.message||d.code||'Assist error');break;
+   case 'run-end':
+    if(r.kind!=='tts'&&!m.done)return this.fail(r,'Assist ended without a reply.');
+    this.release(r);this.note();this.state('Ready');
+    if(r.url)this.play(r.url);else if(r.kind!=='intent')this.note('Audio unavailable. The reply is in chat.');break
+  }
+ }
+ play(url){
+  let u;try{u=new URL(url,location.href)}catch{this.note('Invalid audio link.');return}
+  if(!['https:','http:'].includes(u.protocol)||u.origin!==location.origin){this.note('Audio URL outside this Home Assistant origin. Open chat to read the reply.');return}
+  let a=this.audio=new Audio(u.href);this.playing=true;this.state('Speaking…');this.buttons();
+  a.onended=()=>{if(a!==this.audio)return;this.playing=false;this.state('Ready');this.buttons()};
+  a.play().catch(()=>{if(a!==this.audio)return;a.onended();this.note('Playback unavailable. Open chat to read the answer.')})
+ }
+ release(r){
+  clearTimeout(r.timeout);this.endMic(r,false);r.socket?.removeEventListener('close',r.closed);
+  if(r.off)Promise.resolve(r.off()).catch(()=>{});this.run=null;this.buttons()
+ }
+ fail(r,msg){if(this.run!==r)return;this.stop();this.note(String(msg).slice(0,200))}
+ stop(){
+  let r=this.run;if(r){this.release(r);if(r.asked&&!r.m.done){r.m.done=true;r.m.text=(r.m.text+'\nReply interrupted.').trim();this.render()}}
+  this.audio.pause();this.audio=new Audio();this.playing=false;this.state('Ready');this.buttons();this.note()
+ }
+ orb(){
+  const canvas=this.shadowRoot.querySelector('canvas'),g=canvas.getContext('2d'),reduce=matchMedia('(prefers-reduced-motion: reduce)').matches;
+  let last=-100,volume=0;
+  const frame=ts=>{
+   if(!this.voice||!this.isConnected)return;
+   if(!reduce)this.frame=requestAnimationFrame(frame);
+   if(ts-last<32)return;last=ts;
+   let time=reduce?0:ts*.001;volume+=((this.playing?.38+.18*Math.sin(time*8):this.level)-volume)*.24;
+   const R=258+volume*23+4*Math.sin(time*2);
+   g.setTransform(1,0,0,1,360,360);g.clearRect(-360,-360,720,720);
+   let halo=g.createRadialGradient(0,0,0,0,0,R*1.29);
+   for(let [x,c] of [[0,'#000514'],[.78/1.29,'#001535'],[.95/1.29,'#003477'],[1/1.29,'#007aff'],[1.04/1.29,'#00306e'],[1,'#00000000']])halo.addColorStop(x,c);
+   g.fillStyle=halo;g.fillRect(-360,-360,720,720);g.save();g.rotate(.21*Math.sin(time*.7));
+   g.beginPath();g.arc(0,0,R,0,Math.PI*2);g.clip();g.globalCompositeOperation='lighter';
+   for(let j=0;j<3;j++){
+    g.rotate(j===0?.38:j===1?-.23:-.46);
+    for(let i=0;i<46;i++){
+     let f=i/45,b=(j===0?-.42:j===1?.42:-.03),bright=i===0||i===45;
+     g.beginPath();
+     for(let k=0;k<=150;k++){
+      let x=k/75-1,w=Math.sqrt(Math.max(0,1-x*x));
+      let y=w*(b+.37*(f-.5)*2+(.24+volume*.17)*Math.sin(x*3.3+time*(.55+j*.1)+j*2+f*1.2)+.10*Math.sin(5*x+f*3-time*.8+j));
+      if(!k)g.moveTo(x*R,y*R);else g.lineTo(x*R,y*R)
+     }
+     g.strokeStyle=bright?'#40baff':'rgba(0,135,255,'+(j===2?.14:.64)+')';g.lineWidth=bright?3.1:1.3;
+     g.shadowBlur=bright?14:0;g.shadowColor='#009fff';g.stroke()
+    }
+   }
+   g.restore();g.beginPath();g.arc(0,0,R,0,Math.PI*2);g.strokeStyle='#76d8ff';g.lineWidth=2;g.stroke()
+  };frame(0)
+ }
+}
+if(!customElements.get('jarvis-assist-chat'))customElements.define('jarvis-assist-chat',JarvisChat);
