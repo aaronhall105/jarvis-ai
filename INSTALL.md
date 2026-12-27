@@ -1,8 +1,8 @@
 # Installing Jarvis
 
-These instructions cover the current unified prerelease, `v19.0.0-alpha39`,
-from the sole long-lived branch `jarvis/unified-production`. Core application
-version is `3.7.0`; realtime protocol version is `2`.
+Use the [source version in the README](README.md) on `jarvis/unified-production`.
+For an existing server, start with [safe updates](#updating-source-safely).
+The fresh installation below assumes a new, empty checkout.
 
 Production data, credentials, Android application data, and Watch settings must
 be preserved during updates.
@@ -40,10 +40,22 @@ cp .env.example .env
 chmod 600 .env
 ```
 
-Set only the values needed by the deployment. At minimum, configure the model
-provider and authenticated client access. Home Assistant, integrations,
-realtime voice, vision, and proactive work are optional and remain unavailable
-or Setup Required until configured.
+Edit `.env` locally before starting Core.
+
+| Setting | What to put here |
+| --- | --- |
+| `OPENAI_API_KEY` | Your private provider key. Core checks for this at startup. |
+| `OPENAI_MODEL` and `JARVIS_REASONING_EFFORT` | A model your project can access and an effort value it accepts. |
+| `JARVIS_WEB_SEARCH_MODEL` | A model that supports web search if you enable it. |
+| `JARVIS_EXECUTIVE_MODEL` | Check access separately if you use task planning. |
+| `JARVIS_MOBILE_VOICE_TOKEN` | A private credential shared with trusted clients. |
+| `HOME_ASSISTANT_URL` and `HOME_ASSISTANT_TOKEN` | Your server address and credential for home features. |
+
+Vision is off in the example. Before enabling it, check camera permissions,
+image support, privacy and costs. The example models depend on account access. Check each enabled provider,
+including voice and vision, before relying on it. A missing model can cause
+a 404 error. An unsupported reasoning effort can break chat even when the
+server is ready. Provider calls may incur charges.
 
 Never commit `.env`. Never place access tokens, refresh tokens, OAuth client
 secrets, encryption keys, Home Assistant credentials, or signing material in
@@ -63,35 +75,31 @@ maintenance and never recreate it during a normal source deployment.
 
 ## 3. Start or update Core
 
-For a fresh local deployment:
+The supplied Compose file publishes TCP port 8000 on the host. Restrict access
+to trusted clients before starting. For a fresh installation run
 
 ```bash
-docker compose up -d --build
+docker compose config --quiet
+docker compose up -d --build jarvis-core
 docker compose ps
-curl -fsS http://localhost:8000/health
+curl -fsS http://localhost:8000/health/live
 curl -fsS http://localhost:8000/health/ready
 ```
 
-For the established production layout, use the repository's guarded deployment
-workflow:
-
-```bash
-./tools/deploy_unified_core.sh --verify-only
-./tools/deploy_unified_core.sh
-```
-
-The guarded workflow requires a clean `jarvis/unified-production` worktree at
-the exact remote head, validates the product baseline, checks persistent
-databases before and after replacement, preserves known mounts, and verifies
-the deployed source SHA.
+Liveness checks the server process. Readiness checks dependencies. If readiness
+returns 503, check provider access, connectivity and storage. After both pass,
+try a follow-up question and a read-only home query if configured. A search
+health check confirms model access. Only a real search tests returned sources.
 
 Do not expose an unauthenticated Core directly to the public internet.
 
 ## 4. Install or update the Phone client
 
-Download the production-signed Phone APK and its checksum from the
-[v19.0.0-alpha39 release](https://github.com/aaronhall105/jarvis-ai/releases/tag/v19.0.0-alpha39).
-The package is `com.aaron.jarvisvoice`.
+Choose a published build with signed Phone and Watch APKs from
+[GitHub Releases](https://github.com/aaronhall105/jarvis-ai/releases).
+Check the manifest, signing report and checksum before installing. If no
+suitable signed pair is available, keep your installed version. The phone
+package is `com.aaron.jarvisvoice`.
 
 Install it over the existing Jarvis application. Do not uninstall Jarvis or
 clear application data to perform an update; doing so can remove conversations,
@@ -167,12 +175,33 @@ authenticated network path. See [Developer mode](docs/developer-mode.md).
 
 ## Updating source safely
 
+1. Record the running image, commit, Compose file order, overrides and mounts.
+   Preserve the existing Unix user, model settings and custom modules.
+2. Back up private configuration and take a consistent backup of persistent
+   data. Check that the backup is readable and keep the previous image.
+3. Review local edits and incoming changes, especially any files mounted
+   directly into Core. Updating Git can change a mounted file immediately.
+
+For a clean checkout once those checks are complete
+
 ```bash
-git fetch origin --prune
-git switch jarvis/unified-production
-git pull --ff-only origin jarvis/unified-production
+# In the existing production checkout
+test "$(git branch --show-current)" = jarvis/unified-production &&
+  test -z "$(git status --porcelain)" &&
+  git pull --ff-only origin jarvis/unified-production
 ```
 
 Do not force-reset a checkout containing uncommitted work. Validate source,
 database integrity, runtime health, and exact provenance before and after a
 production deployment.
+
+Updating Git alone does not replace a container. For the standard managed
+layout, review `tools/deploy_unified_core.sh` and its `--verify-only` path.
+If your installation uses additional Compose files, use the deployment
+procedure that retains them. A plain Compose rebuild may omit local overrides.
+
+Test the candidate separately. Compare the startup command, user, mounts and
+settings before switching. After the switch, verify the revision, both health
+endpoints, memory and connected services. If checks fail, restore the previous
+image and configuration. Preserve newer data and review schema compatibility
+before considering a database restore.
