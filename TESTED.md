@@ -4,7 +4,41 @@ This document records validation categories for the unified Jarvis product. It
 does not replace CI logs, signed release manifests, runtime health, or physical
 device evidence.
 
-## Phase 1 candidate (not released)
+## Production check on 27 December 2026
+
+The following results cover [commit c4c8591](https://github.com/aaronhall105/jarvis-ai/commit/c4c8591bd25ab506702e950e5b58f5caa8481bc0).
+Check the [current source](README.md) and the [Actions history](https://github.com/aaronhall105/jarvis-ai/actions)
+when evaluating a later revision.
+
+| Scope | Evidence | Limit |
+| --- | --- | --- |
+| PR #175 | [Jarvis CI](https://github.com/aaronhall105/jarvis-ai/actions/runs/52167740073) and [CodeQL](https://github.com/aaronhall105/jarvis-ai/actions/runs/52167740074) passed on the PR head | A separate run on the squash commit was unconfirmed |
+| Offline Core image | Import, syntax, routing, simulated search health and isolated memory tests passed | No live provider or physical device was needed |
+| Operator-reported Ubuntu deployment | All 87 selected module checksums matched the intended build with local overrides. Both readiness checks returned HTTP 200, including integrations, Home Assistant and storage | One installation. Individual devices and all optional accounts were not tested |
+| Recovery | An earlier startup user mismatch triggered rollback. The previous Core passed readiness. The corrected deployment then passed | Mounted data stayed in place. Database restore was not tested |
+
+### What to check next on a deployment
+
+Test a two-turn conversation, a real search with sources and an authorised
+home read. Live calls can incur charges. Check audio, interruption, updates
+and conversation continuity on physical devices before claiming device support
+has been verified for a build.
+
+### Documentation checks
+
+Run `python3 tools/tests/test_current_documentation.py` for README links and
+version consistency. Run `python3 tools/verify_product_baseline.py --skip-ref`
+to compare the baseline with the product. Jarvis CI runs both through the
+tools test suite and baseline step.
+
+---
+
+## Historical evidence — earlier candidates only
+
+The sections below preserve earlier reports as written. Their dates, pending
+items and release labels apply to those older builds.
+
+### Phase 1 candidate (historical)
 
 The alpha40/190420 candidate adds an Android dashboard, disabled-by-default
 observe-only API and protected autonomy tooling. Current local results and exact
@@ -14,9 +48,9 @@ Guardian remains STOPPED; no autonomous engineering is enabled. The following
 sections retain historical alpha39 and earlier validation, not current integration
 availability or proof for this candidate.
 
-## Previously validated source and release
+### Previously validated source and release
 
-- Current release candidate: `v19.0.0-alpha39`
+- Historical release candidate: `v19.0.0-alpha39`
 - Release source: the immutable tag, product manifest, and OTA manifest must
   record the exact approved `jarvis/unified-production` revision
 - Authoritative branch: `jarvis/unified-production`
@@ -30,7 +64,7 @@ verifies package/version/signing identity and compiled product markers, and
 generates checksums, inspection reports, a product manifest, and OTA metadata
 from the exact published bytes.
 
-## Core and repository checks
+### Core and repository checks
 
 The alpha39 release candidate adds deterministic durable room occupancy to the
 Core-owned HomeExperience projection,
@@ -45,7 +79,7 @@ immutable OTA workflow run rather than inferred here.
 The protected release PR and post-merge alpha39 head must repeat the applicable
 checks before the immutable release tag is created.
 
-## Google Personal Integrations v1
+### Google Personal Integrations v1
 
 Controlled live validation established:
 
@@ -69,7 +103,7 @@ account did not contain suitable test contacts to prove both unique and
 ambiguous-name resolution live. Automated tests cover both paths and fail
 closed without inventing addresses.
 
-## Android Phone and Wear OS
+### Android Phone and Wear OS
 
 The alpha38 source retains the approved Phone/Watch lineage, shared protocol,
 Integrations activity and OAuth deep link, Developer capability,
@@ -83,7 +117,7 @@ cached task state, and a generic bounded/continuous progress renderer. Package, 
 production signature, resources, manifest, and compiled markers are verified
 again from the final signed alpha38 APKs during publication.
 
-## Persistence and runtime
+### Persistence and runtime
 
 The unified deployment workflow performs read-only SQLite integrity checks
 before and after Core replacement. Google live validation preserved persistent
@@ -95,7 +129,7 @@ Core and Developer report the deployed source revision. If exact alpha38
 provenance requires redeployment after the release-only merge, the guarded
 deployment path must preserve those stores and recheck provider health.
 
-## Physical validation status
+### Physical validation status
 
 The alpha26 Phone completed an earlier in-place OTA with data preservation and
 serves as the physical rollback baseline. Publishing alpha28 does not by itself

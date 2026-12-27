@@ -2,8 +2,8 @@
 
 `jarvis/unified-production` is the sole authoritative source for future Jarvis
 Core deployments, Android and Wear builds, OTA manifests, and production
-releases. The current release candidate is `v19.0.0-alpha39`, with Core
-application version `3.7.0` and realtime protocol `2`.
+releases. See the [source version](../README.md) and the
+[machine-readable baseline](JARVIS_PRODUCT_BASELINE.json).
 
 ## Lineage decision
 
@@ -74,14 +74,14 @@ manifest routes, runtime markers, and workflow restrictions.
 
 ## Historical branch disposition
 
-Every historical feature branch recorded in the machine-readable baseline was
+At consolidation, every historical feature branch recorded in the machine-readable baseline was
 audited before cleanup. Useful capabilities were reconciled into
 `jarvis/unified-production`; final heads and lineage decisions were preserved
 through archive tags, Git history, recovery evidence, and the consolidation
 lineage manifest. The historical branches were then deleted from active local
 and remote development.
 
-The only active long-lived branch is now `jarvis/unified-production`.
+This historical audit does not cover later branches. The production branch is `jarvis/unified-production`.
 Historical branch names and their original SHAs remain in the manifests as
 intentional reconciliation evidence. They must not be interpreted as current
 deployment, release, or contribution targets, and no workflow or active runtime

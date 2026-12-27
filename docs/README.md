@@ -16,7 +16,8 @@ release instructions apply only to `jarvis/unified-production`.
 - [Machine-readable product baseline](JARVIS_PRODUCT_BASELINE.json)
 - [Contributing](../CONTRIBUTING.md)
 - [Security](../SECURITY.md)
-- [Alpha27 release notes](releases/CHANGES_V19_0_0_ALPHA27.md)
+- [Source version and everyday features](../README.md)
+- [Earlier alpha27 notes](releases/CHANGES_V19_0_0_ALPHA27.md)
 
 ### Capabilities and services
 
@@ -63,5 +64,5 @@ instructions.
 - [Consolidation lineage evidence](JARVIS_CONSOLIDATION_LINEAGE.json)
 
 Old branch names and source SHAs may appear in baseline and lineage evidence.
-That is intentional: the branches were audited, archived, reconciled, and
-removed from active development.
+These records describe earlier consolidation decisions. Check current branch
+history before considering any further cleanup.

@@ -181,5 +181,4 @@ Core/Phone/Watch source SHAs in the product and OTA manifests. Channel metadata
 is hosted as validated GitHub Release assets; no development branch stores
 mutable OTA state.
 
-The current release candidate is `v19.0.0-alpha40`, Core application version
-`3.7.0`, realtime protocol `2`.
+See the [source version and protocol](README.md) and [release history](docs/releases/README.md).

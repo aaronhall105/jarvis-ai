@@ -2,17 +2,37 @@
 
 Historical release notes are retained for traceability.
 
-The current unified release candidate is [Jarvis v19.0.0-alpha40](CHANGES_V19_0_0_ALPHA40.md).
-It is not published or physically certified yet. The latest published release
-remains [Jarvis v19.0.0-alpha39](CHANGES_V19_0_0_ALPHA39.md).
+See the [current source version](../../README.md). Check [GitHub Releases](https://github.com/aaronhall105/jarvis-ai/releases)
+for actual signed downloads. A candidate note alone does not establish publication.
+
+## Recent source notes
+
+- [Alpha52](CHANGES_V19_0_0_ALPHA52.md)
+- [Alpha51](CHANGES_V19_0_0_ALPHA51.md)
+- [Alpha50](CHANGES_V19_0_0_ALPHA50.md)
+- [Alpha49](CHANGES_V19_0_0_ALPHA49.md)
+- [Alpha48](CHANGES_V19_0_0_ALPHA48.md)
+- [Alpha47](CHANGES_V19_0_0_ALPHA47.md)
+- [Alpha46](CHANGES_V19_0_0_ALPHA46.md)
+- [Alpha45](CHANGES_V19_0_0_ALPHA45.md)
+- [Alpha44](CHANGES_V19_0_0_ALPHA44.md)
+- [Alpha43](CHANGES_V19_0_0_ALPHA43.md)
+- [Alpha40](CHANGES_V19_0_0_ALPHA40.md)
+- [Alpha39](CHANGES_V19_0_0_ALPHA39.md)
 
 ## Archived releases
 
+- [Jarvis v19.0.0-alpha38](CHANGES_V19_0_0_ALPHA38.md)
 - [Jarvis v19.0.0-alpha37](CHANGES_V19_0_0_ALPHA37.md)
 - [Jarvis v19.0.0-alpha36](CHANGES_V19_0_0_ALPHA36.md)
 - [Jarvis v19.0.0-alpha35](CHANGES_V19_0_0_ALPHA35.md)
+- [Jarvis v19.0.0-alpha34](CHANGES_V19_0_0_ALPHA34.md)
 - [Jarvis v19.0.0-alpha33](CHANGES_V19_0_0_ALPHA33.md)
 - [Jarvis v19.0.0-alpha32](CHANGES_V19_0_0_ALPHA32.md)
+- [Jarvis v19.0.0-alpha31](CHANGES_V19_0_0_ALPHA31.md)
+- [Jarvis v19.0.0-alpha30](CHANGES_V19_0_0_ALPHA30.md)
+- [Jarvis v19.0.0-alpha29](CHANGES_V19_0_0_ALPHA29.md)
+- [Jarvis v19.0.0-alpha28](CHANGES_V19_0_0_ALPHA28.md)
 - [Jarvis v19.0.0-alpha27](CHANGES_V19_0_0_ALPHA27.md)
 - [Jarvis v19.0.0-alpha26](CHANGES_V19_0_0_ALPHA26.md)
 - [Jarvis v19.0.0-alpha25](CHANGES_V19_0_0_ALPHA25.md)

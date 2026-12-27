@@ -1,133 +1,71 @@
 # Jarvis AI
 
-[![Jarvis CI](https://github.com/aaronhall105/jarvis-ai/actions/workflows/jarvis-ci.yml/badge.svg?branch=jarvis%2Funified-production)](https://github.com/aaronhall105/jarvis-ai/actions/workflows/jarvis-ci.yml)
-[![CodeQL](https://github.com/aaronhall105/jarvis-ai/actions/workflows/codeql.yml/badge.svg?branch=jarvis%2Funified-production)](https://github.com/aaronhall105/jarvis-ai/actions/workflows/codeql.yml)
-[![Android OTA release](https://github.com/aaronhall105/jarvis-ai/actions/workflows/android-ota-release.yml/badge.svg)](https://github.com/aaronhall105/jarvis-ai/actions/workflows/android-ota-release.yml)
-[![Release](https://img.shields.io/badge/release-v19.0.0--alpha39-orange)](https://github.com/aaronhall105/jarvis-ai/releases/tag/v19.0.0-alpha39)
+Jarvis is a personal assistant you run on your own server. Ask a question on
+your phone, speak through your watch, or check your home through Home Assistant.
+The server runs the assistant and keeps its conversation history. Some features
+send requests to external providers and may cost money.
 
-Jarvis is a self-hosted unified AI assistant with one authoritative Brain/Core,
-an Android Phone client, a Wear OS client, Home Assistant capabilities,
-realtime voice, durable work, integrations, and controlled developer tooling.
+**Source version** `19.0.0-alpha52` · **Android build** `190540` · **Core** `3.7.0` · **Realtime protocol** `2`
 
-> **Current product:** `v19.0.0-alpha39` on the sole long-lived and default
-> branch, `jarvis/unified-production`. Core application version is `3.7.0`
-> and realtime protocol version is `2`.
+[Install Jarvis](INSTALL.md) · [What changed](CHANGELOG.md) · [What was tested](TESTED.md) · [All guides](docs/README.md)
 
-## Product capabilities
+## What can I do?
 
-- One Brain/Core owns identity, conversations, memory, planning, capability
-  resolution, verification, receipts, and responses.
-- Android Phone and Wear OS clients use the same authenticated realtime and
-  conversation architecture through the shared `wearprotocol` module.
-- Persistent conversations, long-term memory, durable follow-ups, monitoring,
-  recurring work, and restart recovery.
-- Realtime text and voice with turn IDs, delivery fencing, interruption,
-  barge-in, recovery, endpoint routing, and Phone/Watch continuity.
-- Android wake word, default-assistant role, compact overlay, chat history,
-  Developer mode, Integrations, diagnostics, and in-place OTA updates.
-- Grounded Home Assistant reads, presence evidence, verified writes, action
-  receipts, proactive household intelligence, vision, cameras, and Frigate.
-- External Agent connectors, Web/research provenance, SSRF protections,
-  capability health, and approval-aware action execution.
-- Principal-scoped Integrations & Accounts with encrypted credentials and
-  Google, Gmail, Calendar, Contacts, and Microsoft Graph mail support when
-  configured.
-- An authenticated Developer/Codex gateway and approval-gated self-improvement
-  lifecycle.
-
-Google and Microsoft integrations report **Setup Required** until credentials
-are configured and live provider health is verified. Alpha28 includes the
-multi-provider Email Assistant and Outlook connection UI. Microsoft app setup
-and Aaron's browser consent are still required before Outlook can report
-Connected. Setup state is never reported as a connected account.
-
-## Current architecture
-
-```text
-Phone ───────────────┐
-                    ├── authenticated HTTP / shared realtime protocol
-Wear OS ─────────────┘                         │
-                                              ▼
-                                   Jarvis Brain / Core
-                         ┌────────────────────┼────────────────────┐
-                         │                    │                    │
-              Conversation + Memory     Planner + Registry   Durable Work
-                         │                    │                    │
-                         └────────── verification + receipts ──────┘
-                                              │
-                     ┌────────────────────────┼───────────────────────┐
-                     ▼                        ▼                       ▼
-              Home Assistant        External Agent / Web      Integrations
-             presence + vision       research + providers     Google + mail
-                                              │
-                                              ▼
-                            response to the originating endpoint
-```
-
-Phone and Watch are clients of the same Brain; they do not maintain independent
-intelligence, identity, or server-side conversation truth. See
-[ARCHITECTURE.md](ARCHITECTURE.md) for component ownership and data flow.
-
-## Repository layout
-
-| Path | Purpose |
+| Try asking | What Jarvis uses |
 | --- | --- |
-| `bridge/` | Jarvis Brain/Core APIs, policies, capabilities, realtime, persistence, and tests |
-| `android/jarvis-voice-client/app/` | Android Phone chat, voice, assistant, Integrations, Developer, and OTA client |
-| `android/jarvis-voice-client/wear/` | Wear OS activity, Tile, assistant, voice, and channel endpoint |
-| `android/jarvis-voice-client/wearprotocol/` | Shared Phone/Watch wire protocol |
-| `developer_gateway/` | Authenticated and audited Developer/Codex gateway |
-| `home_assistant/` | Home Assistant conversation integration and tests |
-| `tools/` | Validation, release, deployment, recovery, and maintenance utilities |
-| `docs/` | Current product documentation and clearly labeled archives |
-| `.github/workflows/` | Unified CI, CodeQL, and tag-only Phone/Watch release pipeline |
+| “I have 12 marbles.” Then “What if I add seven?” | The conversation so you can ask follow-up questions |
+| “Remember that I prefer short answers.” | Personal memory, when enabled for your account |
+| “Which lights are on?” | Live information from Home Assistant |
+| “Turn off the kitchen lights.” | Device controls with permission and result checks |
+| “Remind me tomorrow morning.” | Tasks, reminders and follow-ups |
+| “What changed today? Show me the sources.” | Web search with links, when configured |
+| “What's on my calendar?” | A connected calendar account with your permission |
 
-Production configuration, credentials, databases, conversations, memory, logs,
-and signing material live outside Git through private files and persistent
-runtime mounts.
+These are examples. Available features depend on your devices, accounts and permissions.
 
-## Quick start
+## How the parts work together
 
-```bash
-git clone --branch jarvis/unified-production \
-  https://github.com/aaronhall105/jarvis-ai.git
-cd jarvis-ai
-cp .env.example .env
-```
+- **Server (Core)** runs on Linux using Docker. It handles requests, memory,
+  tasks and permissions. Keep model keys and private data here.
+- **Android phone** lets you type, talk, review tasks and change settings.
+  You can set it as your assistant or enable wake-word listening.
+- **Wear OS watch** gives you voice access to the same server from your wrist.
+- **Home Assistant** supplies device states and controls. With suitable sensors
+  and cameras, Jarvis can also use room occupancy, imagery and household alerts.
+- **Optional services** connect documents, web research, Google services and
+  Outlook mail. An account needs setup and consent before Jarvis can use it.
 
-Configure only the services required by the deployment, keep `.env` private,
-then follow [INSTALL.md](INSTALL.md). Do not expose an unauthenticated Core to
-the public internet.
+For setup details, see [connected accounts](docs/INTEGRATIONS_ACCOUNTS_V1.md),
+[web and external tools](docs/EXTERNAL_AGENT_PLATFORM.md) and the
+[watch guide](docs/wear-endpoint-v1.md).
 
-## Phone and Watch releases
+## Where should I start?
 
-The production-signed Phone and Watch APKs, checksums, public signing reports,
-inspection reports, product manifest, and OTA manifest are attached to the
-[v19.0.0-alpha39 prerelease](https://github.com/aaronhall105/jarvis-ai/releases/tag/v19.0.0-alpha39).
-Install updates in place; do not uninstall or clear application data as an
-upgrade workaround.
+1. **New installation** — follow the [server setup](INSTALL.md). Start on a
+   trusted network and check that Core is ready before connecting devices.
+2. **Phone or watch** — check [published releases](https://github.com/aaronhall105/jarvis-ai/releases)
+   for signed downloads. The source version above does not confirm a published
+   APK or the version installed on your device. Update in place to keep data.
+3. **Existing server** — [review the upgrade steps](INSTALL.md#updating-source-safely)
+   before rebuilding. Keep your data, private settings and Docker Compose overrides.
 
-## Documentation
+## For maintainers
 
-- [Installation](INSTALL.md)
-- [Architecture](ARCHITECTURE.md)
-- [Changelog](CHANGELOG.md)
-- [Validation status](TESTED.md)
-- [Documentation index](docs/README.md)
-- [Product baseline](docs/JARVIS_PRODUCT_BASELINE.md)
-- [Personal Assistant v1](docs/PERSONAL_ASSISTANT_V1.md)
-- [Integrations & Accounts](docs/INTEGRATIONS_ACCOUNTS_V1.md)
-- [External Agent Platform](docs/EXTERNAL_AGENT_PLATFORM.md)
-- [Developer mode](docs/developer-mode.md)
-- [Android OTA releases](docs/ANDROID_OTA_RELEASES.md)
-- [Wear endpoint](docs/wear-endpoint-v1.md)
-- [Alpha28 release notes](docs/releases/CHANGES_V19_0_0_ALPHA28.md)
-- [Contributing](CONTRIBUTING.md)
-- [Security policy](SECURITY.md)
+Use `jarvis/unified-production` for production. The [architecture guide](ARCHITECTURE.md)
+explains how the parts communicate. The [product baseline](docs/JARVIS_PRODUCT_BASELINE.md)
+lists the features a release must preserve. See [validation](TESTED.md) for what
+still needs a real device or provider. The [developer gateway](docs/developer-mode.md) is optional.
+Experimental self-development remains separate from everyday use.
 
-## Security
+| Folder | Contents |
+| --- | --- |
+| `bridge/` | Core and server tests |
+| `android/jarvis-voice-client/` | Phone, watch and shared messages |
+| `home_assistant/` | Home Assistant integrations and tests |
+| `developer_gateway/` | Optional developer access |
+| `tools/` and `.github/workflows/` | Checks, deployment and release automation |
 
-Never commit `.env`, access or refresh tokens, OAuth codes, Home Assistant
-credentials, private keys, signing files, runtime databases, personal logs,
-conversation data, or household imagery. Report vulnerabilities through the
-private process in [SECURITY.md](SECURITY.md).
+[Contributing](CONTRIBUTING.md) · [Jarvis CI](https://github.com/aaronhall105/jarvis-ai/actions/workflows/jarvis-ci.yml) · [CodeQL](https://github.com/aaronhall105/jarvis-ai/actions/workflows/codeql.yml) · [Android releases](docs/ANDROID_OTA_RELEASES.md)
+
+Keep credentials, databases, conversations, logs, household images and signing
+keys outside Git. Follow the [security policy](SECURITY.md) to report a problem privately.

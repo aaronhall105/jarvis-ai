@@ -1,6 +1,29 @@
 # Changelog
 
-## Current prerelease
+## Production source
+
+See the [version in the README](README.md) and [source notes](docs/releases/README.md).
+Check the [release page](https://github.com/aaronhall105/jarvis-ai/releases)
+for downloadable builds.
+
+### 27 December 2026 — conversation and search
+
+- [PR #175](https://github.com/aaronhall105/jarvis-ai/pull/175) keeps a follow-up
+  about a puzzle from being mistaken for a home status request when there is
+  no clear home reference. Explicit device requests still use home information.
+- Search readiness now checks access to the configured model and caches a
+  successful check. It no longer runs a search to determine readiness.
+  Real searches still need verifiable sources.
+- The production tree includes personal memory services and contextual ranking.
+  Availability depends on local setup and account permissions.
+
+### Earlier client changes
+
+Alpha51 simplified navigation between Home, Chat, Tasks and Settings.
+See [alpha51](docs/releases/CHANGES_V19_0_0_ALPHA51.md) and
+[alpha52](docs/releases/CHANGES_V19_0_0_ALPHA52.md) for the original notes.
+
+## Historical prereleases
 
 ### v19.0.0-alpha39 — room occupancy intelligence
 
