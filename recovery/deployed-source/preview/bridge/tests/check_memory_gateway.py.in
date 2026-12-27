@@ -1,0 +1,99 @@
+"""Synthetic gateway lifecycle. No service imports or model calls."""
+from dataclasses import dataclass
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from unittest.mock import Mock
+
+from app.memory_engine import MemoryEngine
+from app.memory_gateway import MemoryGateway, RestrictedRequest
+from app.memory_conversation import Turn
+
+
+@dataclass(frozen=True)
+class General:
+    intent: str = "general"
+    use_long_term_memory: bool = True
+    allow_save_memory: bool = False
+    allow_forget_memory: bool = False
+    allow_home_control: bool = False
+    allow_routine_run: bool = False
+    allow_home_read: bool = False
+    allow_admin_read: bool = False
+    allow_admin_propose: bool = False
+
+
+def check(path):
+    engine = MemoryEngine(path)
+    clock = [100]
+    classify = Mock(return_value=General())
+    for flag in (None, False, 1, "yes"):
+        try:
+            MemoryGateway(engine, classify, enabled=flag)
+        except RuntimeError:
+            continue
+        raise AssertionError("Opt-in required")
+    gateway = MemoryGateway(engine, classify, enabled=True, clock=lambda: clock[0])
+    a, b, s = "JARVIS_LOCAL_ec38143b53d41d9723", "JARVIS_LOCAL_4134b3d815e954bde3", "phone"
+    options = dict(verified=True, final=True, pending=False, allow_general=True)
+
+    def say(text, owner=a, session=s, **kw):
+        return gateway.message(owner, session, text, **{**options, **kw})
+
+    def decide(turn, approved, owner=a, session=s, **kw):
+        flags = dict(verified=True, trusted_event=True)
+        return gateway.decision(owner, session, turn.ticket, approved, **{**flags, **kw}).status
+
+    query = "Tell me a joke"
+    save = "Remember my bedroom TV is 55 inches"
+    assert gateway.message(a, s, save).status == "blocked"
+    for opts in (dict(verified=1), dict(final=1), dict(pending=0), dict(owner="guest"),
+                 dict(session=" "), dict(final=False), dict(pending=True)):
+        assert say(save, **opts).status == "blocked"
+    for text in ("", None, "x"*161, "y\nz"):
+        assert say(text).status == "invalid"
+    for text in ("Bedroom TV size", "Remember my bedroom TV is 55 cm", "save my details",
+                 "erase this memory", "approve", "yes", "decline", "What's my favourite colour?"):
+        assert say(text).status == "unsupported", text
+    assert say(query, allow_general=1).status == "blocked"
+    assert gateway.message(a, s, query, verified=True, final=True, pending=False).status == "blocked"
+    p = say(save)
+    assert p.status == "review" and p.ticket
+    assert decide(p, True, b) == decide(p, True, a, "watch") == "absent"
+    assert decide(p, True, trusted_event=1) == decide(p, True, verified=False) == "blocked"
+    assert decide(p, "yes") == "invalid"
+    assert say("approve").status == "unsupported"
+    classify.assert_not_called()
+    print("PASS strict flags, missing recall, invalid input, separate trusted decisions and session isolation")
+    request = say(query)
+    assert isinstance(request, RestrictedRequest)
+    classify.assert_called_once_with(query, [])
+    request.arguments["input_items"].clear()
+    other = say(query, b, "watch")
+    assert other.arguments["input_items"] == [{"role": "user", "content": query}]
+    assert not other.arguments["tool_definitions"]
+    assert decide(p, True) == "approved" and decide(p, True) == "absent"
+    answer = Turn("answer", "Your bedroom TV is 55 inches.")
+    assert say("How big is my telly?").status == "clarify"
+    assert say("bedroom") == answer
+    edit = say("Actually, it's 50 inches.")
+    assert edit.status == "review" and decide(edit, False) == "declined"
+    edit = say("Remember my bedroom TV is 65 inches")
+    clock[0] += 60
+    assert decide(edit, True) == "expired"
+    gateway = MemoryGateway(MemoryEngine(path), classify, enabled=True)
+    assert say("Bedroom TV size") == answer
+    assert say("Bedroom TV size", b).status == "unsupported"
+    assert classify.call_count == 2
+    print("PASS restricted request isolation, pending approval, replay, clarification, decline, expiry and reopen")
+    for decision in (General(allow_home_read=True), General(allow_save_memory=True),
+                     General(intent="forget_memory"), General(intent="unknown"), None):
+        classify.return_value = decision
+        assert say(query).status == "unsupported"
+    print("PASS conflicting, missing and non-general classifications withheld")
+
+
+if __name__ == "__main__":
+    if not __debug__:
+        raise RuntimeError("Assertions required")
+    with TemporaryDirectory() as folder:
+        check(str(Path(folder)/"gateway.db"))

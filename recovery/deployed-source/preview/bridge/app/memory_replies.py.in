@@ -1,0 +1,52 @@
+"""Opt-in English text replies for confirmed fields. Caller supplies trusted identity and bindings."""
+from .memory_review import MAIN, BACK, SCREENS, TEMPS, TIMES, LOCATIONS, valid
+from .memory_questions import ask
+
+HOURS = "twelve one two three four five six seven eight nine ten eleven".split()
+MINUTES = {5:"five",10:"ten",15:"quarter",20:"twenty",25:"twenty-five",30:"half"}
+
+def _clock(value):
+    h, m = map(int, value.split(":"))
+    if m % 5:
+        return f"{h % 12 or 12}:{m:02d} {'am' if h < 12 else 'pm'}"
+    target = (h + (m > 30)) % 24
+    prefix = ""
+    if m:
+        prefix = MINUTES[min(m,60-m)] + (" to " if m > 30 else " past ")
+    if target in (0,12):
+        return prefix + ("midnight" if target == 0 else "noon")
+    period = "morning" if h < 12 else "afternoon" if h < 18 else "evening"
+    if h >= 21:
+        return prefix + HOURS[target % 12] + " at night"
+    return prefix + HOURS[target % 12] + " in the " + period
+
+def _sentence(field, value, living=False):
+    if not valid(field, value):
+        return None
+    subject = field.split()[0].lower()
+    if living and subject == "lounge":
+        subject = "living room"
+    if field in (MAIN, BACK):
+        unit = "gigabyte" if value == 1 else "gigabytes"
+        return f"Your {subject} server has {value} {unit} of RAM."
+    if field in SCREENS or field == "Desk monitor size":
+        return f"Your {subject} {field.split()[1]} is {value} inches."
+    if field == "Preferred temperature unit":
+        return f"You prefer {value}."
+    if field in TEMPS:
+        return f"You prefer {value} degrees Celsius in the {subject}."
+    if field in TIMES:
+        return f"On {field.split()[0]}, you {field.split()[-1]} work at {_clock(value)}."
+    if field in LOCATIONS or field == "Spare bulb location":
+        item = field.removesuffix(" location").lower().replace("hdmi", "HDMI")
+        prep = "on" if value.endswith(" shelf") else "in"
+        return f"You keep your {item} {prep} the {value.lower()}."
+    return None
+
+def answer(engine, owner, question, *, enabled=False, bindings=()):
+    result = ask(engine, owner, question, enabled=enabled, bindings=bindings)
+    if result is None:
+        return None
+    field, _, value = result
+    living = "living room" in " ".join(question.lower().split())
+    return _sentence(field, value, living)

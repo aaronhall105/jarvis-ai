@@ -1,0 +1,79 @@
+"""Experimental private-memory ranking. No answer decisions or prompt changes."""
+import asyncio
+import os
+import struct
+
+from .contextual_memory_ranking import _BLOCKED
+from .semantic_cache import _open, _reconcile
+from .semantic_embeddings import (
+    DIMENSIONS, MAX_BATCH, MODEL_FINGERPRINT, cosine_similarity, validate_vector,
+)
+from .semantic_index import SemanticIndex
+from .semantic_indexer import eligible
+
+
+def _scan(index, owner, rows, query_vector=None):
+    # Keep decoded vectors bounded even when the eligible window is large.
+    ids = list(rows)
+    missing = []
+    scores = []
+    for offset in range(0, len(ids), 64):
+        chunk = ids[offset:offset + 64]
+        revisions = {k: rows[k][0] for k in chunk}
+        vectors = index.get_many(owner, revisions, MODEL_FINGERPRINT)
+        missing.extend(k for k in chunk if k not in vectors)
+        if query_vector is not None:
+            scores.extend((k, cosine_similarity(query_vector, v)) for k, v in vectors.items())
+    scores.sort(key=lambda hit: (-hit[1], hit[0]))
+    return missing, scores[:3]
+
+
+async def _rank(engine, owner, query, client):
+    # Caller passes the authenticated key. Hits are local diagnostics only.
+    if (owner not in SemanticIndex.OWNERS or owner not in engine.HOUSEHOLD_USERS
+            or not isinstance(query, str) or not query.strip()
+            or len(query) > 500 or _BLOCKED.search(query)):
+        raise ValueError("Ineligible comparison")
+    if os.getenv("JARVIS_SEMANTIC_FAST_SHADOW") == "1":
+        from .semantic_fast import release, take
+        state = take(engine, owner)
+        result = await _lookup(engine, owner, query, client, state.snapshot, state.scan)
+        if result[0]["status"] in ("ok", "warming"):
+            release(engine, state)
+        return result
+    return await _lookup(engine, owner, query, client, eligible, _scan)
+
+
+async def _lookup(engine, owner, query, client, snapshot, scan):
+    index = await asyncio.to_thread(_open, engine)
+    rows = await asyncio.to_thread(snapshot, engine, owner)
+    await asyncio.to_thread(_reconcile, index, owner, rows)
+    if not rows:
+        return {"status": "empty"}, []
+    missing, _ = await asyncio.to_thread(scan, index, owner, rows)
+    stats = {"sample": len(rows), "cached": len(rows) - len(missing), "written": 0}
+    if missing:
+        batch = missing[:MAX_BATCH]
+        vectors = await client.embed([rows[k][1] for k in batch], query=False)
+        writes = [(k, rows[k][0], struct.pack(f"<{DIMENSIONS}f", *validate_vector(list(v))))
+                  for k, v in zip(batch, vectors, strict=True)]
+        current = await asyncio.to_thread(snapshot, engine, owner)
+        stats["written"] = await asyncio.to_thread(_reconcile, index, owner, current, writes)
+        if current != rows:
+            return dict(stats, status="changed"), []
+        if len(missing) > len(batch):
+            return dict(stats, status="warming", pending=len(missing)-len(batch)), []
+    vector, = await client.embed([query], query=True)
+    missing, hits = await asyncio.to_thread(scan, index, owner, rows, vector)
+    final = await asyncio.to_thread(snapshot, engine, owner)
+    if final != rows:
+        await asyncio.to_thread(_reconcile, index, owner, final)
+        return dict(stats, status="changed"), []
+    if missing:
+        return dict(stats, status="incomplete"), []
+    return dict(stats, status="ok"), hits
+
+
+async def compare_full(engine, owner, query, client):
+    stats, hits = await _rank(engine, owner, query, client)
+    return dict(stats, candidates=len(hits), best=round(hits[0][1], 4) if hits else None)

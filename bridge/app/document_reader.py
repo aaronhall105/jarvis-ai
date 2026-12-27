@@ -21,7 +21,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from pypdf import PdfReader, filters as pypdf_filters
+from pypdf import PdfReader, apply_configuration, get_configuration
 
 from app.connectors.base import (
     CapabilityAccess,
@@ -71,20 +71,31 @@ _EVIDENCE_STOP_WORDS = frozenset(
         "would",
     }
 )
-for _limit_name in (
-    "ZLIB_MAX_OUTPUT_LENGTH",
-    "LZW_MAX_OUTPUT_LENGTH",
-    "RUN_LENGTH_MAX_OUTPUT_LENGTH",
-    "JBIG2_MAX_OUTPUT_LENGTH",
-    "MAX_ARRAY_BASED_STREAM_OUTPUT_LENGTH",
-    "MAX_DECLARED_STREAM_LENGTH",
-):
-    if hasattr(pypdf_filters, _limit_name):
-        setattr(
-            pypdf_filters,
-            _limit_name,
-            min(int(getattr(pypdf_filters, _limit_name)), _MAX_PDF_DECOMPRESSED_BYTES),
-        )
+_PDF_LIMIT_FIELDS = (
+    "zlib_maximum_output_length",
+    "lzw_maximum_output_length",
+    "run_length_maximum_output_length",
+    "jbig2_maximum_output_length",
+    "array_based_stream_maximum_output_length",
+    "maximum_declared_stream_length",
+    "brotli_maximum_output_length",
+    "ascii85_maximum_output_length",
+    "image_maximum_buffer_size",
+)
+
+
+def _bounded_pdf_configuration():
+    """Preserve existing limits and scope them to PDF extraction."""
+    current = get_configuration()
+    return current.with_overwrites(
+        **{
+            name: min(
+                getattr(current, name),
+                _MAX_PDF_DECOMPRESSED_BYTES,
+            )
+            for name in _PDF_LIMIT_FIELDS
+        }
+    )
 
 
 @dataclass(frozen=True, slots=True)
@@ -291,6 +302,13 @@ def _extract_text_document(
 
 
 def _extract_pdf_document(
+    data: bytes, *, filename: str, limits: DocumentLimits
+) -> DocumentExtraction:
+    with apply_configuration(_bounded_pdf_configuration()):
+        return _extract_pdf_document_bounded(data, filename=filename, limits=limits)
+
+
+def _extract_pdf_document_bounded(
     data: bytes, *, filename: str, limits: DocumentLimits
 ) -> DocumentExtraction:
     try:

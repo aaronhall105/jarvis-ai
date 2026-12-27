@@ -1,0 +1,459 @@
+#!/usr/bin/env python3
+import ast,sys,json,os,subprocess as sp, tempfile, pathlib, time, fcntl, shutil, hashlib, getpass
+from pathlib import Path
+os.umask(0o077)
+C,M="jarvis-core","jarvis-mcp"
+home=Path.home()
+root=home/'.local/share/jarvis-owner-inbox'
+state=root/'owner'
+config=root/'deployment.json'
+image='jarvis-personal-memory:0.7.0'
+repo=home/'jarvis-semantic-v080-worktree'
+probe='import os\nfor k in list(os.environ):\n    if k.lower().endswith("_proxy"):os.environ.pop(k)\nimport asyncio\nfrom mcp import ClientSession\nfrom mcp.client.sse import sse_client\nasync def test():\n    async with sse_client("http://127.0.0.1:8002/sse",timeout=8) as streams:\n        async with ClientSession(*streams) as session:\n            await session.initialize()\n            tools={x.name for x in (await session.list_tools()).tools}\n            assert "jarvis_health" in tools\n            if "jarvis_private_inbox" in tools:\n                result=await session.call_tool("jarvis_private_inbox",{"request_text":"status"})\n                assert not result.isError and "Private memory inbox online" in str(result.content)\n                print("linked")\n            else:print("original")\nasyncio.run(asyncio.wait_for(test(),15))\n'
+prior="import sqlite3,time,re,os\nfrom contextlib import closing\nDB='/run/jarvis-inbox/requests.db'\ndef inbox(line=None):\n    now=time.time()\n    with closing(sqlite3.connect(DB,timeout=1)) as db, db:\n        db.execute('PRAGMA secure_delete=ON')\n        db.execute('BEGIN IMMEDIATE')\n        db.execute('CREATE TABLE IF NOT EXISTS requests (ts REAL, body TEXT UNIQUE)')\n        db.execute('DELETE FROM requests WHERE ts<=? OR ts>?',(now-300,now))\n        if line is None:\n            return [r[0] for r in db.execute('SELECT body FROM requests ORDER BY ts')]\n        if type(line)==int:\n            raise ValueError()\n        if isinstance(line,tuple):\n            return db.execute('DELETE FROM requests WHERE body=?',line).rowcount\n        if not 1<=len(line)<=160 or not line.isprintable():return False\n        if db.execute('SELECT COUNT(*) FROM requests').fetchone()[0]>=12:return False\n        db.execute('INSERT OR IGNORE INTO requests VALUES(?,?)',(now,line))\n        return True\n\ndef respond(text):\n    m=re.match(r'^\\s*(?:hey[ ,]+)?(?:jarvis[ ,]+)?private\\s+memory\\b[\\s,:.\\-]*',text,re.I)\n    if not m:return None\n    line=text[m.end():].strip()\n    if line.casefold().rstrip('?.!')=='status':\n        return 'Private memory inbox online. Review through your Ubuntu account.'\n    try:\n        if inbox(line):return 'Request queued for private review for five minutes. Nothing saved to memory yet.'\n    except sqlite3.Error: pass\n    return 'Request unavailable. Try a shorter request or check the private inbox.'\n"
+natural='import sqlite3,time,re,os\nfrom contextlib import closing\nDB=\'/run/jarvis-inbox/requests.db\'\ndef inbox(line=None):\n    now=time.time()\n    with closing(sqlite3.connect(DB,timeout=1)) as db, db:\n        db.execute(\'PRAGMA secure_delete=ON\')\n        db.execute(\'BEGIN IMMEDIATE\')\n        db.execute(\'CREATE TABLE IF NOT EXISTS requests (ts REAL, body TEXT UNIQUE)\')\n        db.execute(\'DELETE FROM requests WHERE ts<=? OR ts>?\',(now-300,now))\n        if line is None:\n            return [r[0] for r in db.execute(\'SELECT body FROM requests ORDER BY ts\')]\n        if type(line)==int:\n            raise ValueError()\n        if isinstance(line,tuple):\n            return db.execute(\'DELETE FROM requests WHERE body=?\',line).rowcount\n        if not 1<=len(line)<=160 or not line.isprintable():return False\n        if db.execute(\'SELECT COUNT(*) FROM requests\').fetchone()[0]>=12:return False\n        db.execute(\'INSERT OR IGNORE INTO requests VALUES(?,?)\',(now,line))\n        return True\n\ndef respond(text):\n    s=re.sub(r\'^(?:hey[ ,]+)?(?:jarvis[ ,]+)?(?:(?:please|can you|could you|would you) +)?\',\'\',text.strip(),flags=re.I)\n    private=re.match(r\'^private\\s+memory\\b[\\s,:.\\-]*\',s,re.I)\n    if private:\n        s=s[private.end():].strip()\n        if s.lower().rstrip(\'?.!\')==\'status\':return \'Private memory inbox online. Open your personal memory page.\'\n    elif not re.match(r"(?i)^(?:remember\\b|remind me what\\b|recall\\b|(?:save|store) (?:that|my|this preference)\\b|(?:what|which|how|when|where|who)\\b.{0,50}\\b(?:my favou?rite|my preferred|do i (?:like|prefer|work)|i told you|you remember|you know about me|my (?:.{0,24} )?(?:tv|television|monitor|birthday|job|shift|car|name)|the size of my|my saved)\\b)",s):\n        return None\n    try:\n        if inbox(s):return \'Request queued for private review. Open your memory page within five minutes.\'\n    except sqlite3.Error:pass\n    return \'Memory request unavailable. Check your private page or shorten the request.\'\n'
+oldtext="Only for an explicit 'private memory' request. Forward the words after that prefix for owner review. Use 'status' to check availability. Never send passwords. Cannot approve, save directly or retrieve answers."
+newtext='For natural explicit remember requests or personal recall questions, send the original words for private review. Prefer account-authorised native memory tools when available. Never send passwords. This cannot approve or answer directly.'
+client="import json,sys,ssl,http.client,re\nfrom pathlib import Path\nfrom app.personal_request_auth import sign_request\ncfg=Path('/personal/config')\naccounts=json.loads((cfg/'accounts.json').read_text())\nsub,=[k for k,v in accounts.items() if v['owner']=='JARVIS_LOCAL_ec38143b53d41d9723' and 'memory.read' in v['permissions']]\nop,body=json.load(sys.stdin)\nassert op in ['search','exact','save','update','list']\nif op in ['save','update'] and 'memory.write' not in accounts[sub]['permissions']:raise ValueError()\nctx=ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)\nctx.load_verify_locations(cafile='/tls/server.crt')\nctx.verify_flags|=ssl.VERIFY_X509_PARTIAL_CHAIN\nconn=http.client.HTTPSConnection('JARVIS_LOCAL_ef2388cfbece4693a8',8443,timeout=6,context=ctx)\nimport socket\nconn._create_connection=lambda *a,**k:socket.create_connection(('127.0.0.1',8443),timeout=5)\nmsg=sign_request(bytes.fromhex((cfg/'signing-secret').read_text().strip()),sub,'memory.'+op,body)\nconn.request('POST','/api/personal/v1/memory/'+op,json.dumps(msg),{'Content-Type':'application/json'})\nr=conn.getresponse()\nif r.status!=200:raise RuntimeError(r.status)\ndata=json.load(r)\nif data.get('success') is not True:raise ValueError()\nif op=='list':data={'write':'memory.write' in accounts[sub]['permissions']}\nprint(json.dumps(data))\n"
+page='<!doctype html><meta charset=utf-8><meta name=viewport content="width=device-width,initial-scale=1">\n<title>Jarvis · My memory</title>\n<style>\nbody{max-width:34rem;margin:7vh auto;padding:0 20px;background:#09141e;color:#e7f6fa;font:17px/1.5 system-ui}small{color:#71e1cb;letter-spacing:3px}h1{margin:.4em 0}textarea,button{font:inherit;padding:.75em;color:inherit;border:1px solid #365568;border-radius:14px;background:#102635;margin:5px 2px}textarea{width:100%;box-sizing:border-box}button{cursor:pointer}button:disabled{opacity:.5}#go,#save{background:#6ee0c9;color:#092928;font-weight:bold}#answer{white-space:pre-wrap;overflow-wrap:anywhere;color:#ffe8af}#requests button{display:block;width:100%;text-align:left}p{color:#acc4d3}\n</style><small>JARVIS / JARVIS_LOCAL_ad4af3a3a5ec2373e3</small><h1>My memory</h1>\n<p>Use your keyboard microphone or select a request below. Only approve your own requests.</p>\n<textarea id="words" maxlength="160" rows="3" placeholder="How big is my living room TV?"></textarea>\n<button id="go">Ask or review</button><button id="refresh">Check inbox</button>\n<div id="answer" role="status"></div><section hidden id="choice"><button id="save">Confirm save</button><button id="cancel">Decline</button></section>\n<div id="requests"></div><button id="exit">Sign out</button>\n<script>\nconst el=id=>document.getElementById(id);\nlet token=location.hash.slice(1)||localStorage.getItem("jarvisOwner");\nhistory.replaceState(null,"",location.pathname);\nlet ticket="",selected="",busy=false;\nasync function run(action){\n if(busy)return;\n busy=true;\n const text=el("words").value.trim();\n el(\'answer\').textContent=\'Checking…\';\n el(\'choice\').hidden=true;\n try{\n const response=await fetch(\'/\',{method:\'POST\',headers:{\'Authorization\':\'Bearer \'+token,\'Content-Type\':\'application/json\'},body:JSON.stringify({action,text,ticket,selected})});\n if(!response.ok)throw Error();\n const r=await response.json();\n localStorage.setItem(\'jarvisOwner\',token);\n ticket=r.ticket||\'\';\n el("answer").textContent=r.answer||"";\n el("choice").hidden=!ticket;\n el("requests").replaceChildren();\n for(const s of r.requests||[]){\n const b=document.createElement("button");b.textContent=s;\n b.onclick=()=>{if(!busy){selected=s;el("words").value=s;el("choice").hidden=true;ticket=""}};\n el("requests").append(b)}\n if(action===\'save\'||action===\'cancel\'){el(\'words\').value=\'\';selected=\'\'}\n }catch(e){el(\'answer\').textContent="Couldn\'t verify the result. Check your connection and read back before retrying."}\n finally{busy=false}\n}\nel("words").oninput=()=>{selected="";ticket="";el("choice").hidden=true};\nfor(const id of ["go","save","cancel","refresh"])el(id).onclick=()=>run(id);\nel(\'exit\').onclick=()=>{localStorage.removeItem(\'jarvisOwner\');location.replace(\'/\')};\nif(token)run(\'refresh\');else el(\'answer\').textContent="Open your personal link from Ubuntu."\n</script>\n'
+ha_code='#!/usr/bin/env python3\n"""Run against the active Home Assistant jarvis_intelligence directory with Python 3."""\nimport ast, os, sys, tempfile, stat\nfrom pathlib import Path\n\ndef change(source):\n    tree=ast.parse(source)\n    cls,=[n for n in tree.body if isinstance(n,ast.ClassDef) and n.name==\'PersonalMemoryRememberTool\']\n    lines=source.splitlines(keepends=True)\n    body=\'\'.join(lines[cls.lineno-1:cls.end_lineno])\n    tag=\'# Jarvis HA equipment alias\'\n    if tag in body:return source\n    markers=[\'name = "jarvis_personal_memory_remember"\', \'account = await authorised_memory_account(\', \'if account is None:\', \'request = get_current_memory_request(\', \'        category = args["category"]\\n\', \'            or category\\n            not in {\',\'                "home",\',\'normalise_memory_metadata(\', \'registry.consume(\', \'pending.create(\']\n    if any(body.count(x)!=1 for x in markers) or [body.index(x) for x in markers]!=sorted(body.index(x) for x in markers):\n        raise SystemExit(\'Different HA tool version. No edit made.\')\n    old=\'        "explicitly asks to remember information. "\\n\'\n    if body.count(old)!=1:raise SystemExit(\'Different tool description. No edit made.\')\n    body=body.replace(old,old+\'\'\'        "Choose personal, preference, home, project or general. "\n        "Use home for TVs and household equipment. Use a short subject like Living room TV. "\n\'\'\').replace(markers[4],markers[4]+\'\'\'        # Jarvis HA equipment alias\n        if isinstance(category, str) and category.strip().casefold() == "equipment":\n            category = "home"\n\'\'\')\n    lines[cls.lineno-1:cls.end_lineno]=[body]\n    out=\'\'.join(lines)\n    compile(out,\'llm_api.py\',\'exec\')\n    return out\n\nif __name__==\'__main__\':\n    folder=Path(sys.argv[1]) if len(sys.argv)==2 else Path(\'/config/custom_components/jarvis_intelligence\')\n    path=folder/\'llm_api.py\'\n    if not path.is_file() or path.is_symlink() or folder.name!=\'jarvis_intelligence\':\n        raise SystemExit(\'Cannot locate active HA component. Supply the jarvis_intelligence directory as the only argument.\')\n    client=(folder/\'memory_client.py\').read_text()\n    if \'https://JARVIS_LOCAL_ef2388cfbece4693a8:8443/api/personal/v1/memory/\' not in client:\n        raise SystemExit(\'HA client destination differs. No edits.\')\n    print(\'HA client source references the central API. Runtime account permissions still require confirmation.\')\n    before=path.read_bytes()\n    after=change(before.decode()).encode()\n    if before==after:raise SystemExit(\'Already patched. No changes.\')\n    backup=folder/\'llm_api.py.before-equipment\'\n    info=path.stat()\n    os.umask(0o077)\n    with backup.open(\'xb\') as f:f.write(before)\n    with tempfile.NamedTemporaryFile(dir=folder,delete=False) as f:\n        tmp=Path(f.name)\n        f.write(after)\n    try:\n        if os.geteuid()==0:os.chown(tmp,info.st_uid,info.st_gid)\n        elif tmp.stat().st_uid!=info.st_uid:raise SystemExit(\'Different file owner. Stopping.\')\n        tmp.chmod(stat.S_IMODE(info.st_mode))\n        if path.read_bytes()!=before:raise SystemExit(\'File changed. Stopping.\')\n        os.replace(tmp,path)\n    finally:tmp.unlink(missing_ok=True)\n    print(\'Updated\',path,\'Backup\',backup)\n    print(\'Restart Home Assistant Core to load the edit. Component updates may replace it.\')\n'
+def check(b,msg):
+    if not b:raise SystemExit(msg)
+def run(*cmd,body=None,timeout=90):
+    return sp.check_output(cmd,input=body,text=True,timeout=timeout).strip()
+def docker(*a,**kw):return run('docker',*a,**kw)
+def inspect(name):
+    return json.loads(docker('inspect',name))[0]
+def exe(name,code,*args,body=None):
+    return docker('exec','-i',name,'python','-B','-c',code,*args,body=body,timeout=22)
+import re
+def compose(info,active=False):
+    a=['docker','compose','--project-directory',info['wd'],'-p',info['project']]
+    for path in info.get('envfiles',[]):a+=['--env-file',path]
+    for p in info['files']:a+=['-f',p]
+    if active:a+=['-f',info['overlay']]
+    return a
+def target_env(i):
+    base=dict(i)
+    base.pop('align',None)
+    settings=model(base)
+    env=dict(settings.get('environment') or {})
+    if i['align'] is None:env.pop('COMPOSE_FILE',None)
+    else:env['COMPOSE_FILE']=i['align']
+    return env
+
+def correction(i):
+    # Compose stdin only. Do not put credentials in a file, a label or argv.
+    env=target_env(i)
+    encoded=json.dumps(env,ensure_ascii=True).replace('$','$$')
+    return 'services:\n  '+json.dumps(i['service'])+':\n    env_file: !override []\n    environment: !override '+encoded+'\n'
+
+def reconcile(i,x):
+    if i['name']!=C or i['service']!=C:return False
+    live=envmap(x['Config'].get('Env'))
+    settings=model(i)
+    expected=envmap(inspect(i['image'])['Config'].get('Env'))
+    for k,v in (settings.get('environment') or {}).items():
+        if v is None:expected.pop(k,None)
+        else:expected[k]=str(v)
+    if {k for k in set(expected)|set(live) if expected.get(k)!=live.get(k)}!={'COMPOSE_FILE'}:return False
+    v=live.get('COMPOSE_FILE')
+    if v and not re.fullmatch(r'[A-Za-z0-9_./:\-]{1,4096}',v):return False
+    print('Testing recorded COMPOSE_FILE for Core only. Original Compose file list retained.')
+    trial=dict(i,align=v)
+    if not matches(trial):return False
+    adjusted=model(trial)
+    settings['environment']=target_env(trial)
+    if settings!=adjusted:return False
+    i.update(trial)
+    return True
+
+def dc(info,*args,on=False,apply=False):
+    env=os.environ.copy()
+    for k in ['COMPOSE_FILE','COMPOSE_PROJECT_NAME','COMPOSE_ENV_FILES','COMPOSE_REMOVE_ORPHANS','COMPOSE_PROFILES','COMPOSE_DISABLE_ENV_FILE','COMPOSE_IGNORE_ORPHANS','COMPOSE_BAKE']:
+        env.pop(k,None)
+    env.update(PWD=info['wd'],**info.get('source',{}))
+    cmd=compose(info,on)+list(args)
+    body=None
+    if 'align' in info:
+        body=correction(info)
+        pos=len(cmd)-len(args)-(2 if on else 0)
+        cmd[pos:pos]=['-f','-']
+    output=sp.run(cmd,input=body,cwd=info['wd'],env=env,stdout=sp.PIPE,stderr=sp.PIPE,text=True,timeout=210 if apply else 45)
+    if output.returncode:
+        raise RuntimeError('Compose '+args[0]+' failed for '+info['name']+' (exit '+str(output.returncode)+'). Output withheld to protect local settings.')
+    return output.stdout
+def digest(s):
+    s=s.removeprefix('sha256:').lower()
+    return s if re.fullmatch('[0-9a-f]{64}',s) else None
+def matches(i):
+    txt=dc(i,'config','--hash',i['service'])
+    rows=[s.split() for s in txt.strip().splitlines() if s.strip()]
+    return len(rows)==1 and len(rows[0]) in (1,2) and (len(rows[0])==1 or rows[0][0].rstrip(':')==i['service']) and digest(rows[0][-1])==i['hash'] and bool(i['hash'])
+def model(i,on=False):
+    return json.loads(dc(i,'config','--format','json',on=on))['services'][i['service']]
+def envmap(e):
+    return {p.partition('=')[0]:p.partition('=')[2] for p in e or []}
+def image_check(i,s):
+    tag=s.get('image') or (i['project']+'-'+i['service'])
+    try:return inspect(tag)['Id']==i['image']
+    except (sp.SubprocessError,KeyError):return False
+def drift(i,x,labels):
+    print('STOP',i['name'],'did not match its recorded configuration.')
+    print('Compose versions at launch and now',labels.get('com.docker.compose.version','unknown'),docker('compose','version','--short'))
+    print('Compose files',', '.join(Path(p).name for p in i['files']))
+    print('Recorded environment files',len(i['envfiles']))
+    s=model(i)
+    print('Resolved image matches running image',image_check(i,s))
+    actual=envmap(x['Config'].get('Env'))
+    expected=envmap(inspect(i['image'])['Config'].get('Env'))
+    for k,v in (s.get('environment') or {}).items():
+        if v is not None:expected[k]=str(v)
+        else:expected.pop(k,None)
+    delta=sorted(k for k in set(actual)|set(expected) if actual.get(k)!=expected.get(k))
+    public={'JARVIS_SOURCE_SHA','COMPOSE_FILE','COMPOSE_PROJECT_NAME','TZ','PWD','HOSTNAME','JARVIS_VERSION','GIT_SHA','COMPOSE_PROFILES','COMPOSE_ENV_FILES','PYTHONPATH'}
+    print('Environment differences',len(delta),'recognised metadata names',sorted(set(delta)&public))
+    mounts={v['target']:v['source'] for v in s.get('volumes',[]) if v.get('type')=='bind'}
+    print('Bind sources and destinations match',mounts=={m['Destination']:m['Source'] for m in x.get('Mounts',[]) if m.get('Type')=='bind'})
+    print('Explicit command differs',s.get('command') is not None and s['command']!=x['Config'].get('Cmd'))
+    print('Explicit user differs',s.get('user') is not None and s['user']!=x['Config'].get('User'))
+    print('No configuration values or credentials printed.')
+def metadata(name):
+    x=inspect(name)
+    labels=x['Config']['Labels']
+    def label(k):return labels['com.docker.compose.'+k]
+    check(x['State']['Running'] and not x['HostConfig']['AutoRemove'],'Expected running Compose services')
+    wd=label('project.working_dir')
+    def paths(raw):return [str(Path(wd)/p) for p in raw.split(',') if p]
+    info=dict(name=name,project=label('project'),service=label('service'),wd=wd,
+        files=paths(label('project.config_files')),overlay=str(root/(name+'.json')),image=x['Image'],
+        envfiles=paths(labels.get('com.docker.compose.project.environment_file','')),source={},hash=digest(label('config-hash')),cid=x['Id'])
+    check(info['hash'] and info['files'] and all(Path(p).is_file() for p in info['files']+info['envfiles']),'Invalid hash or missing Compose or environment file at '+name)
+    check(inspect(x['Config']['Image'])['Id']==x['Image'],'Running image tag changed. Refusing to replace '+name)
+    if not matches(info):
+        sha=envmap(x['Config'].get('Env')).get('JARVIS_SOURCE_SHA','')
+        if re.fullmatch('[0-9a-f]{7,64}',sha):
+            info['source']={'JARVIS_SOURCE_SHA':sha}
+            if not matches(info):info['source']={}
+        if not info['source'] and not reconcile(info,x):
+            drift(info,x,labels)
+            return None
+    check(image_check(info,model(info)),'Resolved image changed for '+name)
+    print('PASS exact Compose hash and image for',name,'using recorded source revision' if info['source'] else '')
+    return info
+def guard(info,on):
+    check(matches(info) and image_check(info,model(info)),'Original configuration or image changed for '+info['name'])
+    if 'align' in info:
+        check(model(info).get('environment')==target_env(info),'Environment mismatch after reconciliation.')
+    if on:
+        check(inspect(info['name'])['Id']==info['cid'],'Container changed during checks')
+        a,b=model(info),model(info,True)
+        for field in ['volumes','tmpfs']:
+            old=a.pop(field,[]) or []
+            new=b.pop(field,[]) or []
+            check(all(v in new for v in old),'Existing mount would change. Stopping.')
+        check(a==b,'Unexpected settings in deployment override')
+def restart(info,on):
+    dc(info,'up','-d','--no-deps','--no-build','--pull','never','--force-recreate',info['service'],on=on,apply=True)
+def health(name,on):
+    for attempt in range(30):
+        try:
+            if name==C:
+                response=exe(C,'''import urllib.request as u,json
+def fetch(path,data=None):
+    with u.urlopen(u.Request('http://127.0.0.1:8000/'+path,data,{'Content-Type':'application/json'}),timeout=4) as r:return json.load(r)
+assert fetch('health')['status']=='healthy'
+import urllib.error
+try: ready=fetch('health/ready')
+except urllib.error.HTTPError as e:
+    if e.code!=503:raise
+    ready=json.load(e)
+assert ready['home_assistant']['connected'] is True
+assert ready['realtime_voice']['enabled'] and ready['realtime_voice']['configured']
+'''+('''assert fetch('api/assistant/ai',b'{"text":"Private memory status"}').get('private_inbox') is True
+from app.jarvis_inbox import inbox
+inbox()
+''' if on else '')+'print("ok")')
+                if response=='ok' and inspect(C)['State'].get('Health',{'Status':'healthy'})['Status']=='healthy':
+                    print('Core reports HA connected and realtime voice configured.')
+                    return
+            elif exe(M,probe).endswith('linked' if on else 'original'):return
+        except (sp.SubprocessError,KeyError):pass
+        time.sleep(2)
+    raise RuntimeError(name+' health or tool check failed')
+from http.server import BaseHTTPRequestHandler,HTTPServer
+import secrets,ssl,threading
+folder=root/'central'
+port=18768
+unit='jarvis-owner-page.service'
+unitfile=home/'.config/systemd/user'/unit
+tickets={}
+def memory(op,**body):
+    raw=sp.run(['docker','exec','-i',MEM,'python','-B','-c',client],input=json.dumps([op,body]),text=True,capture_output=True,timeout=12)
+    if raw.returncode:raise RuntimeError('Personal API refused '+op+'. Check container, signing configuration, permissions and TLS.')
+    return json.loads(raw.stdout)
+def queue(remove=''):
+    return json.loads(exe(C,"from app.jarvis_inbox import inbox;import sys,json;s=sys.stdin.read();print(json.dumps(inbox((s,)) if s else inbox()))",body=remove))
+def parse(text):
+    s=re.sub(r"^(?:(?:please|could you|can you|would you) +)?(?:remember|store|save)(?: that)? +","",text,flags=re.I)
+    write=s!=text and not re.match(r'(?i)(what|when|how|where|who|which)\b',s)
+    s=re.sub(r'(?i)\blivingroom\b','living room',s).strip().rstrip('?.!')
+    s=re.sub(r"(?i)\binch['’]s\b","inches",s)
+    tv=re.search(r'(?i)\b(living room|lounge|bedroom|kitchen|office|dining room|main bedroom) (?:tv|television|telly)\b',s)
+    fav=re.search(r"(?i)\bfavou?rite ([a-z]+)",s)
+    if tv:category,topic='home',tv[1].capitalize()+' TV'
+    elif fav:category,topic='preference','Favourite '+fav[1].lower().replace('color','colour')
+    else:category,topic='general',s[:120]
+    return write,category,topic,s
+def handle(action,text,ticket,selected):
+    if not all(isinstance(x,str) and x.isprintable() and len(x)<=160 for x in (action,text,ticket,selected)):raise ValueError()
+    now=time.monotonic()
+    for k in list(tickets):
+        if tickets[k][0]<now:del tickets[k]
+    if action=='refresh':
+        rows=queue()
+        return dict(requests=rows,answer='Select your request, then tap Ask or review.' if rows else 'No pending requests.')
+    if action in ['save','cancel']:
+        record=tickets.pop(ticket,None)
+        if not record:return dict(answer='Review expired. Ask again.')
+        _,original,queued,op,payload=record
+        if original!=text or selected!=queued:return dict(answer='Text changed. Review again.')
+        if queued and queue(queued)!=1:return dict(answer='Request expired. Ask again.')
+        if action=='cancel':return dict(answer='Declined.')
+        result=memory(op,**payload)
+        if result['memory']['content']!=payload['content']:raise ValueError()
+        return dict(answer='Saved in Jarvis Personal Memory.')
+    if action!='go' or not text:raise ValueError()
+    if selected and (selected!=text or selected not in queue()):return dict(answer='Request expired.')
+    write,cat,topic,s=parse(text)
+    if not s:return dict(answer='Please add a question or fact.')
+    rows=memory('exact',subject=topic)['memories']
+    if not write:
+        if not rows:rows=memory('search',query=topic,limit=4)['memories']
+        if selected:queue(selected)
+        return dict(answer='\n'.join(r['content'] for r in rows) or 'No matching memory found.')
+    if len(rows)>1:return dict(answer='Multiple records match. Resolve them in Home Assistant.')
+    op,payload='save',dict(subject=topic,category=cat,content=s)
+    summary='Save for JARVIS_LOCAL_a933c8db2df94d9a1a?\n'+s
+    if rows:
+        old=rows[0]
+        if old['content']==s:return dict(answer='Already saved.')
+        summary='Replace this memory?\n'+old['content']+'\n\nWith\n'+s
+        op,payload='update',dict(memory_id=old['id'],expected_updated_at=old['updated_at'],content=s)
+    tickets.clear()
+    t=secrets.token_hex(24)
+    tickets[t]=(now+110,text,selected,op,payload)
+    return dict(answer=summary,ticket=t)
+class Page(BaseHTTPRequestHandler):
+    def log_message(self,*a):pass
+    def setup(self):
+        super().setup()
+        self.connection.settimeout(6)
+    def reply(self,code,data=b'',mime='application/json'):
+        self.send_response(code)
+        self.send_header('Content-Type',mime)
+        self.send_header('Content-Length',str(len(data)))
+        self.send_header('Cache-Control','no-store')
+        self.send_header('Referrer-Policy','no-referrer')
+        self.send_header('Content-Security-Policy',"default-src 'none'; connect-src 'self'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'")
+        self.send_header('X-Content-Type-Options','nosniff')
+        self.end_headers()
+        self.wfile.write(data)
+    def do_GET(self):
+        if self.path!='/':return self.reply(404)
+        self.reply(200,page.encode(),'text/html; charset=utf-8')
+    def do_POST(self):
+        try:
+            auth=json.loads((folder/'login').read_text())
+            if self.path!='/' or self.headers.get('Origin')!=auth['origin'] or time.time()>auth['until']:raise ValueError()
+            if not secrets.compare_digest(self.headers.get('Authorization',''),'Bearer '+auth['token']):raise ValueError()
+            if self.headers.get('Content-Type')!='application/json' or 'Transfer-Encoding' in self.headers:raise ValueError()
+            n=int(self.headers['Content-Length'])
+            if not 1<=n<=4096:raise ValueError()
+            body=json.loads(self.rfile.read(n))
+            result=handle(**body)
+        except Exception:return self.reply(403)
+        self.reply(200,json.dumps(result).encode())
+def serve():
+    HTTPServer(('127.0.0.1',port),Page).serve_forever()
+def ctl(*args):
+    return run('systemctl','--user',*args)
+def personal():
+    names=docker('ps','--format','{{.Names}} {{.Image}}').splitlines()
+    hits=[s.split()[0] for s in names if 'jarvis-personal-memory' in s.lower()]
+    check(len(hits)==1,'Expected one running jarvis-personal-memory container. No changes.')
+    return inspect(hits[0])['Id']
+def link(origin):
+    token=secrets.token_urlsafe(32)
+    p=folder/'login'
+    temp=folder/'new-login'
+    temp.write_text(json.dumps(dict(token=token,origin=origin,until=time.time()+30*86400)))
+    temp.replace(p)
+    print('PRIVATE link for JARVIS_LOCAL_a933c8db2df94d9a1a, valid 30 days. Do not paste it in chat or share a screenshot.')
+    print('Open the link privately with --show-link. It is omitted from installation logs.')
+def systemcheck():
+    import urllib.request as u
+    for _ in range(20):
+        try:
+            with u.build_opener(u.ProxyHandler({})).open(f'http://127.0.0.1:{port}/',timeout=2) as r:
+                if r.read()==page.encode():return
+        except OSError:pass
+        time.sleep(.5)
+    raise RuntimeError('Review page failed to start')
+def tails():
+    if not shutil.which('tailscale'):return None
+    try:
+        name=json.loads(run('tailscale','status','--json'))['Self']['DNSName'].rstrip('.')
+        settings=run('tailscale','serve','status','--json')
+        if re.fullmatch(r'[A-Za-z0-9.-]+\.ts\.net',name) and '18769' not in settings:
+            if input('Enable private Tailscale HTTPS on 18769? This can publish your machine DNS name in certificate logs. Type yes or Enter for SSH only > ').lower()=='yes':
+                return 'https://'+name+':18769'
+    except (OSError,ValueError,KeyError,sp.SubprocessError):pass
+    return None
+def ha():
+    location=input('HA config directory mounted on Ubuntu, or SSH destination with key access such as root@JARVIS_LOCAL_caefb91024d6af1bb9, or Enter to skip > ').strip()
+    if not location:
+        print('HA native tool unchanged. Its account, URL and write enablement still need checking.')
+        return
+    if location.startswith('/'):
+        src=Path(location)/'custom_components/jarvis_intelligence'
+        cmd=['python3','-',str(src)]
+    else:
+        check(re.fullmatch(r'[a-zA-Z0-9_-]+@192\.168\.1\.185',location),'Expected your Home Assistant SSH destination')
+        cmd=['ssh','-o','BatchMode=yes','-o','StrictHostKeyChecking=yes','-o','ConnectTimeout=7',location,'python3 -']
+    result=sp.run(cmd,input=ha_code,text=True,timeout=40)
+    check(result.returncode==0,'HA patch did not complete. Check Python 3 and config access.')
+def update(i):
+    guard(i,False)
+    x=inspect(i['name'])
+    check(x['Image']==i['image'],'Unexpected running image')
+    old=json.loads(Path(i['overlay']).read_text())
+    mounts=old['services'][i['service']]['volumes']
+    live={m['Destination']:m['Source'] for m in x['Mounts']}
+    check(all(live.get(m['target'])==m['source'] for m in mounts),'Previous integration mounts are missing. No update.')
+    name=i['name']
+    wanted='jarvis_inbox.py' if name==C else 'server.py'
+    m,=[m for m in mounts if Path(m['target']).name==wanted]
+    before=Path(m['source']).read_text()
+    if name==C:
+        check(before==prior,'Existing inbox code changed')
+        data=natural
+    else:
+        check(before.count(oldtext)==1,'MCP description changed')
+        data=before.replace(oldtext,newtext)
+    compile(data,wanted,'exec')
+    exe(name,'import sys;compile(sys.stdin.read(),"module","exec")',body=data)
+    target=folder/wanted
+    target.write_text(data)
+    target.chmod(0o644)
+    m['source']=str(target)
+    new=dict(i,overlay=str(folder/(name+'.json')),cid=x['Id'])
+    Path(new['overlay']).write_text(json.dumps(old))
+    guard(new,True)
+    return new
+def cleanup():
+    if (folder/'login').exists():(folder/'login').unlink()
+    if (folder/'tails').exists():
+        run('tailscale','serve','--bg','--https=18769','off')
+        (folder/'tails').unlink()
+    if (folder/'unit').exists():
+        ctl('disable','--now',unit)
+        unitfile.unlink(missing_ok=True)
+        ctl('daemon-reload')
+        (folder/'unit').unlink()
+    old=json.loads(config.read_text())
+    for n in [M,C]:
+        marker=folder/('changed-'+n)
+        if marker.exists():
+            i,=[x for x in old if x['name']==n]
+            guard(i,False)
+            restart(i,True)
+            health(n,True)
+            marker.unlink()
+    (folder/'done').unlink(missing_ok=True)
+    print('Restored previous inbox. No memory records removed. HA file changes have their own backup.')
+def main():
+    global MEM
+    os.umask(0o077)
+    check(home==Path('JARVIS_LOCAL_5b29ac8866c45a3a15') and os.getuid()!=0 and config.is_file(),'Use the existing arvis deployment as JARVIS_LOCAL_ec38143b53d41d9723')
+    check(root.stat().st_uid==os.getuid() and root.stat().st_mode & 0o077==0,'Check inbox permissions')
+    mode=sys.argv[1:] or ['--install']
+    if mode==['--serve']:
+        MEM=(folder/'container').read_text()
+        return serve()
+    lock=(root/'lock').open('a')
+    fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
+    folder.mkdir(mode=0o700,exist_ok=True)
+    if mode==['--rollback']:return cleanup()
+    if mode==['--ha']:return ha()
+    if mode==['--show-link']:
+        check(sys.stdin.isatty() and sys.stdout.isatty(),'Use a private terminal.')
+        auth=json.loads((folder/'login').read_text())
+        check(auth['until']>time.time(),'Expired. Use --link to rotate.')
+        try:
+            print('\033[?1049h\033[2J\033[HPrivate access for JARVIS_LOCAL_a933c8db2df94d9a1a only. Keep this off chat and screenshots.')
+            print(auth['origin']+'/#'+auth['token'])
+            input('Open on your phone, then press Enter to hide > ')
+        finally:print('\033[?1049l',end='',flush=True)
+        return
+    if mode==['--link']:
+        check((folder/'done').exists(),'Complete install first')
+        return link((folder/'done').read_text())
+    check(mode in (['--install'],['--status']),'Expected --install, --ha, --status, --link or --rollback')
+    MEM=personal()
+    check(memory('list',limit=1)['write'],'JARVIS_LOCAL_a933c8db2df94d9a1a lacks permission to write. No permission changes made.')
+    memory('exact',subject='Jarvis connectivity check')
+    print('PASS signed read from the central API and configured JARVIS_LOCAL_a933c8db2df94d9a1a write grant')
+    if (folder/'done').exists() or mode==['--status']:
+        check((folder/'done').exists(),'No complete installation')
+        check(MEM==(folder/'container').read_text(),'Personal service container changed. Verify deployment before relinking.')
+        for n in (C,M):health(n,True)
+        systemcheck()
+        print('Core, MCP and local review page responded. Use --link to replace a lost link.')
+        return
+    check(not unitfile.exists() and not list(folder.glob('changed-*')),'Previous attempt found. Check --rollback.')
+    data=json.loads(config.read_text())
+    check([i['name'] for i in data]==[C,M],'Incomplete previous deployment')
+    check(not queue(),'Review pending inbox requests before restarting, or wait five minutes.')
+    ctl('show','--property=Version')
+    new=[update(i) for i in data]
+    origin=tails()
+    local=f'http://127.0.0.1:{port}'
+    import socket
+    with socket.socket() as sock:sock.bind(('127.0.0.1',port))
+    (folder/'container').write_text(MEM)
+    shutil.copyfile(__file__,folder/'service.py')
+    unitfile.parent.mkdir(parents=True,exist_ok=True)
+    try:
+        with unitfile.open('x') as f:
+            f.write('[Unit]\nDescription=Jarvis personal review\n[Service]\nExecStart=/usr/bin/python3 -IB '+str(folder/'service.py')+' --serve\nRestart=on-failure\nNoNewPrivileges=true\nUMask=0077\n[Install]\nWantedBy=default.target\n')
+        (folder/'unit').touch()
+        ctl('daemon-reload')
+        ctl('enable','--now',unit)
+        systemcheck()
+        if origin:
+            run('tailscale','serve','--bg','--https=18769',local,timeout=65)
+            (folder/'tails').touch()
+        for i in new:
+            guard(i,True)
+            (folder/('changed-'+i['name'])).touch()
+            restart(i,True)
+            health(i['name'],True)
+        check('Request queued' in exe(C,"from app.jarvis_inbox import respond,inbox;import secrets;s='Remember my test value is '+secrets.token_hex(12);print(respond(s));inbox((s,))"),'Natural request failed')
+        marker='Test '+secrets.token_hex(12)
+        live=probe.replace('{"request_text":"status"}',json.dumps({"request_text":marker})).replace("Private memory inbox online","Request queued")
+        check(exe(M,live).endswith('linked') and queue(marker)==1,'MCP check failed')
+        (folder/'done').write_text(origin or local)
+    except BaseException:
+        cleanup()
+        raise
+    print('Core and MCP connected. Older inbox records remain separate. Use this page for new reviews.')
+    if not origin:print('For phone access keep this running in Termux: ssh -N -L 18768:127.0.0.1:18768 JARVIS_LOCAL_ec38143b53d41d9723@JARVIS_LOCAL_ef2388cfbece4693a8')
+    link(origin or local)
+    try:ha()
+    except (Exception,SystemExit) as e:print('HA component unchanged or unverified. Core is installed. Check HA access with --ha.')
+    if input('Show private link temporarily? Type yes or Enter to finish > ').lower()=='yes':
+        lock.close()
+        sys.argv[1:]=['--show-link']
+        main()
+if __name__=='__main__':main()

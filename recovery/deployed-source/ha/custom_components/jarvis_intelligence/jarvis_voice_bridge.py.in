@@ -1,0 +1,108 @@
+"""Jarvis Voice ID for HA 2026.12. Per-run scope, no profile switching."""
+import asyncio, contextvars, functools, json, logging
+from pathlib import Path
+import aiohttp
+from homeassistant.helpers.chat_session import current_session
+LOG=logging.getLogger(__name__)
+turn=contextvars.ContextVar("jarvis_voice_turn",default=None)
+active=False
+settings={}
+
+async def identify(data,rate,path='/identify'):
+    try:
+        async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=5),trust_env=False) as client:
+            async with client.post(settings['url']+path,data=data,
+                headers={'Authorization':'Bearer '+settings['key'],'X-Sample-Rate':str(rate)},
+                ssl=aiohttp.Fingerprint(bytes.fromhex(settings['pin'])),allow_redirects=False) as response:
+                if response.status==200:
+                    name=await response.text()
+                    if path=='/loaded' and name=='ready': return name
+                    if name in ('JARVIS_LOCAL_ec38143b53d41d9723','JARVIS_LOCAL_4134b3d815e954bde3','unknown'): return name
+    except Exception:
+        pass
+    LOG.warning("Jarvis Voice ID unavailable, withholding personal memory tools")
+    return 'unavailable'
+
+async def check(context,subject):
+    if not active: return False
+    t=turn.get()
+    if t is None: return True
+    if not t['open'] or t['session'] is not current_session.get() or t['context'] is not context:
+        return False
+    if not t['voice'] or not t['selected']: return True
+    if t['job'] is None: return False
+    match=await asyncio.shield(t['job'])
+    return (t['open'] and match in ('JARVIS_LOCAL_ec38143b53d41d9723','JARVIS_LOCAL_4134b3d815e954bde3') and
+            settings['bindings'].get(subject)==match)
+
+def status(allowed):
+    t=turn.get()
+    if not active: return 'unavailable'
+    if not t or not t['voice'] or not t['selected']: return 'no_audio'
+    if not t['open']: return 'expired'
+    task=t['job']
+    if task and not task.done(): return 'pending'
+    if not task or task.cancelled(): return 'unavailable'
+    who=task.result()
+    if who in ('JARVIS_LOCAL_ec38143b53d41d9723','JARVIS_LOCAL_4134b3d815e954bde3'):
+        return who.title() if allowed else 'recognised_without_matching_account'
+    return who
+
+async def install(hass):
+    global settings,active
+    try:
+        from homeassistant.components.assist_pipeline.default_pipeline import _DefaultPipelineProcessor as Processor
+        from homeassistant.const import __version__
+        if not __version__.startswith('2026.12.'): raise ValueError()
+        path=Path(hass.config.config_dir)/'jarvis_intelligence_tls'/'voice_bridge.json'
+        settings=json.loads(await hass.async_add_executor_job(path.read_text))
+        execute=Processor.async_execute
+        audio=Processor._speech_to_text_stream
+        if getattr(execute,'jarvis_wrapped',False): raise ValueError()
+        @functools.wraps(execute)
+        async def scoped(self,request):
+            host=self.host
+            voice=request.stt_stream is not None or request.stt_metadata is not None
+            selected=host.hass is hass and host.pipeline.name.strip().casefold()=='jarvis'
+            t=dict(session=request.session,context=host.context,voice=voice,open=True,
+                   processor=self,job=None,metadata=request.stt_metadata,selected=selected)
+            token=turn.set(t)
+            try:
+                return await execute(self,request)
+            finally:
+                t['open']=False
+                turn.reset(token)
+                if t['job'] and not t['job'].done(): t['job'].cancel()
+        scoped.jarvis_wrapped=True
+        @functools.wraps(audio)
+        async def copy_stream(self,*a,**kw):
+            t=turn.get()
+            rate=0
+            if t and t['selected'] and t['processor'] is self and t['voice']:
+                m=t['metadata']
+                try:
+                    if (getattr(m.codec,'value',m.codec)=='pcm' and int(m.channel)==1 and int(m.bit_rate)==16
+                        and int(m.sample_rate) in (16000,24000,48000)):
+                        rate=int(m.sample_rate)
+                except (AttributeError,ValueError,TypeError): pass
+            buf=bytearray()
+            async for block in audio(self,*a,**kw):
+                if rate and len(buf)+len(block)<=30*rate: buf.extend(block)
+                else: rate=0
+                yield block
+            if rate and buf and len(buf)%2==0 and t['open'] and t['job'] is None:
+                t['job']=asyncio.create_task(identify(bytes(buf),rate))
+        Processor.async_execute=scoped
+        Processor._speech_to_text_stream=copy_stream
+        active=True
+        if await identify(b"",0,"/loaded") != "ready":
+            LOG.warning("Jarvis Assist relay did not acknowledge startup")
+        LOG.info("Jarvis Voice ID attached to Assist")
+    except Exception:
+        LOG.error("Jarvis Voice ID could not attach. Jarvis personal memory tools disabled")
+
+async def report(allowed):
+    t=turn.get()
+    if t and t['open'] and t['job'] and not t['job'].cancelled():
+        await asyncio.shield(t['job'])
+    return status(allowed)

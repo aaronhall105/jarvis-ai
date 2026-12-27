@@ -1,0 +1,137 @@
+"""Single-process development ASGI adapter. Disposable stores only.
+
+A trusted server calls issue with a fresh opaque login object after authentication.
+The synchronous provider must independently resolve the current subject for that
+login, be thread-safe and never call back into this adapter. Revoke on logout or
+account change. Keep both signers separate. No public login or signing endpoint.
+"""
+import asyncio
+from hashlib import sha256
+import secrets
+from threading import Lock
+
+from fastapi.responses import JSONResponse
+
+from .memory_http import create_memory_app
+from .memory_review import _clock
+from .memory_signed import SignedMemory
+
+
+class MemorySessions:
+    def __init__(self, engine, owners, provider, ledger, message_key, decision_key,
+                 *, enabled=False, clock=_clock, lifetime=120, capacity=64):
+        if enabled is not True:
+            raise RuntimeError("Development sessions disabled")
+        if not callable(provider) or not callable(clock):
+            raise ValueError("Provider and clock required")
+        if type(capacity) is not int or not 1 <= capacity <= 1024:
+            raise ValueError("Invalid capacity")
+        if type(lifetime) is not int or not 1 <= lifetime <= 120:
+            raise ValueError("Invalid lifetime")
+        self._provider, self._clock = provider, clock
+        self._capacity, self._ttl = capacity, lifetime
+        self._records = {}
+        self._bindings = {}
+        self._guard = Lock()
+        self._changes = Lock()
+        self._service = SignedMemory(engine, owners, self._resolve, ledger,
+                                     message_key, decision_key, enabled=True,
+                                     clock=clock, lifetime=lifetime)
+        self._app = create_memory_app(self._service, enabled=True)
+
+    def _resolve(self, conn):
+        with self._guard:
+            pair = self._bindings.get(conn)
+        if pair and self._clock() < pair[2] and self._current(pair[0]) == pair[1]:
+            return pair[1]
+        return None
+
+    def _current(self, login):
+        # Called inside SignedMemory's lock. Never acquire _changes here.
+        try:
+            subject = self._provider(login)
+            return subject if type(subject) is str else None
+        except Exception:
+            return None
+
+    def _remove(self, digest):
+        record = self._records.pop(digest, None)
+        if record:
+            self._service.close(record[3])
+            with self._guard:
+                self._bindings.pop(record[3], None)
+
+    def revoke(self, login):
+        with self._changes:
+            for digest, record in list(self._records.items()):
+                if record[0] is login:
+                    self._remove(digest)
+
+    def set_permissions(self, subject, grants):
+        with self._changes:
+            if type(subject) is not str:
+                raise ValueError("Invalid subject")
+            for digest, record in list(self._records.items()):
+                if record[1] == subject:
+                    self._remove(digest)
+            self._service.set_permissions(subject, grants)
+
+    def issue(self, login):
+        """Return the authorization header bytes and signed session ID, or None."""
+        if type(login) is not object:
+            return None
+        with self._changes:
+            now = self._clock()
+            for digest, (existing, _, deadline, _) in list(self._records.items()):
+                if deadline <= now:
+                    self._remove(digest)
+                elif existing is login:
+                    return None
+            if len(self._records) >= self._capacity:
+                return None
+            subject = self._current(login)
+            if subject is None:
+                return None
+            credential = b"Bearer " + secrets.token_hex(32).encode("ascii")
+            digest = sha256(credential).digest()
+            if digest in self._records:
+                return None
+            conn = object()
+            with self._guard:
+                self._bindings[conn] = (login, subject, now + self._ttl)
+            sid = None
+            try:
+                sid = self._service.open(conn)
+            finally:
+                if not sid:
+                    with self._guard:
+                        self._bindings.pop(conn, None)
+            if not sid:
+                return None
+            self._records[digest] = (login, subject, now + self._ttl, conn)
+            return credential, sid
+
+    def _lookup(self, credential):
+        digest = sha256(credential).digest()
+        with self._changes:
+            record = self._records.get(digest)
+            if record:
+                login, subject, deadline, conn = record
+                if self._clock() < deadline and self._current(login) == subject:
+                    return conn
+                self._remove(digest)
+        return None
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] != "http":
+            return await self._app(scope, receive, send)
+        headers = [(k, v) for k, v in scope["headers"] if k.lower() != b"authorization"]
+        values = [v for k, v in scope["headers"] if k.lower() == b"authorization"]
+        conn = None
+        if scope.get("scheme") == "https" and len(values) == 1 and len(values[0]) == 71:
+            conn = await asyncio.to_thread(self._lookup, values[0])
+        if conn is None:
+            return await JSONResponse({"status": "denied"}, status_code=401,
+                                      headers={"Cache-Control": "no-store"})(scope, receive, send)
+        clean = dict(scope, headers=headers, state={"memory_connection": conn})
+        return await self._app(clean, receive, send)

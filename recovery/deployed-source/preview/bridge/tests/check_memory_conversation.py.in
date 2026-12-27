@@ -1,0 +1,119 @@
+"""Automated synthetic conversations. Never open the service database."""
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from concurrent.futures import ThreadPoolExecutor
+
+from app.memory_engine import MemoryEngine
+from app.memory_conversation import MemoryConversation, Turn
+from app.memory_replies import _sentence
+from app.memory_review import FIELDS
+from check_memory_questions import examples
+
+A, B, S = "JARVIS_LOCAL_ec38143b53d41d9723", "JARVIS_LOCAL_4134b3d815e954bde3", "trial"
+rooms = ((A, "living room", "Lounge"),)
+now = [100]
+
+
+def open_flow(path):
+    return MemoryConversation(MemoryEngine(path), enabled=True,
+                              bindings=lambda: rooms, clock=lambda: now[0])
+
+
+def coverage(path):
+    flow = open_flow(path)
+    questions = dict(line.split("|") for line in examples.splitlines())
+    cases=[
+      ("Main server RAM","my main server has {} GB of RAM",48,64),
+      ("Backup server RAM","my backup server has {} GB of RAM",8,16),
+      ("Preferred temperature unit","I prefer {}","Celsius","Fahrenheit"),
+      ("Desk monitor size","my desk monitor is {} inches",24,32)]
+    for r in ("Bedroom","Lounge","Study","Garage","Kitchen"):
+        room="living room" if r=="Lounge" else r.lower()
+        cases.extend([(r+" TV size","my "+room+" TV is {} inches",55,65),
+                      (r+" monitor size","my "+room+" monitor is {} inches",27,34),
+                      (r+" preferred temperature","I prefer {} degrees Celsius in the "+room,19,21)])
+    for day in "Monday Tuesday Wednesday Thursday Friday Saturday Sunday".split():
+        cases.extend([(day+" shift start","I start work at {} on "+day,"06:30","00:05"),
+                      (day+" shift finish","I finish work at {} on "+day,"16:00","17:20")])
+    for item in ("Torch","Spare batteries","Tape measure","HDMI cable","Spare bulb"):
+        cases.append((item+" location","I keep my "+item+" {}","Kitchen drawer","Garage shelf"))
+    assert len(cases)==38 and {x[0] for x in cases}==set(FIELDS)
+    def recall():
+        return flow.message(A, S, questions[title])
+
+    for title, pattern, old, new in cases:
+        loc = title.endswith(" location")
+        first = "Remember " + pattern.format("in the " + old if loc else old)
+        change = "Remember " + pattern.format("on the " + new if loc else new)
+        living = "living room" in questions[title].lower()
+        original = Turn("answer", _sentence(title, old, living))
+        p = flow.message(A, S, first)
+        assert p.status == "review" and p.ticket and p.text.startswith("Save "), title
+        assert recall() == Turn("unhandled")
+        assert flow.decision(A, S, p.ticket, True).status == "approved"
+        assert recall() == original, title
+        p = flow.message(A, S, change)
+        assert p.status == "review" and p.text.startswith("Update ")
+        assert recall() == original
+        assert flow.decision(A, S, p.ticket, False).status == "declined"
+        assert recall() == original
+        q = flow.message(A, S, change)
+        assert q.ticket != p.ticket
+        assert flow.decision(A, S, q.ticket, True).status == "approved"
+        assert recall() == Turn("answer", _sentence(title, new, living))
+    flow = open_flow(path)
+    for title, _, _, new in cases:
+        assert recall() == Turn("answer", _sentence(title, new, "living room" in questions[title].lower()))
+        assert flow.message(B, S, questions[title]) == Turn("unhandled")
+    print("PASS 38 integrated saves, pending reads, declines, corrections and reopened replies")
+
+
+def guards(path):
+    global rooms
+    for opts in ({}, {"enabled": 1}, {"enabled": "true"}):
+        try:
+            MemoryConversation(MemoryEngine(path), **opts)
+        except RuntimeError:
+            continue
+        raise AssertionError("Opt-in missing")
+    flow = open_flow(path)
+    cmd = "Remember my living room TV is 55 inches."
+    ask = "How big is my living room TV?"
+    def propose():
+        return flow.message(A, S, cmd).ticket
+    t = propose()
+    assert t
+    for text in ("approve", "yes", "decline", cmd + " and turn it on", "Turn on the TV"):
+        assert flow.message(A, S, text) == Turn("unhandled")
+    for args in ((B,S,t,True), (A,"other",t,True), (A,S,t,1), (A,S,t,"yes"), (A,S,"fake",True)):
+        assert flow.decision(*args).status in ("invalid", "absent")
+    assert flow.message(A, S, ask) == Turn("unhandled")
+    now[0] += 60
+    assert flow.decision(A, S, t, True).status == "expired"
+    t = propose()
+    rooms = ()
+    assert flow.decision(A, S, t, True).status == "stale"
+    rooms = ((A, "living room", "Lounge"),)
+    t = propose()
+    other = open_flow(path)
+    assert other.decision(A, S, t, True).status == "absent"
+    newer = other.message(A, "other", cmd)
+    assert other.decision(A, "other", newer.ticket, False).status == "declined"
+    assert flow.decision(A, S, t, True).status == "stale"
+    assert flow.message(A, S, ask) == Turn("unhandled")
+    print("PASS strict opt-in, chat cannot approve, session isolation, expiry, alias loss and stale reviews")
+    t = propose()
+    with ThreadPoolExecutor(2) as pool:
+        results = list(pool.map(lambda _: flow.decision(A, S, t, True).status, range(2)))
+    assert sorted(results) == ["absent", "approved"]
+    assert flow.message(A, S, ask) == Turn("answer", "Your living room TV is 55 inches.")
+    print("PASS duplicate decisions consumed once")
+
+
+if __name__ == "__main__":
+    if not __debug__:
+        raise SystemExit("Assertions required")
+    with TemporaryDirectory() as folder:
+        guards(str(Path(folder) / "guards.db"))
+        coverage(str(Path(folder) / "fields.db"))
+    print("Synthetic conversations only. Temporary databases removed.")

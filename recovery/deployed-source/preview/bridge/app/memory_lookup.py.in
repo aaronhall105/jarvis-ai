@@ -1,0 +1,70 @@
+"""Development-only confirmed field lookup. No request routing or alias inference."""
+import sqlite3
+from contextlib import closing
+from pathlib import Path
+
+from .memory_review import MAIN, BACK, body, FIELDS, valid
+from .semantic_indexer import eligible
+
+
+def confirmed_ram(engine, owner, title, *, enabled=False):
+    if title in (MAIN, BACK):
+        return confirmed_field(engine, owner, title, enabled=enabled)
+
+
+def confirmed_field(engine, owner, title, *, enabled=False):
+    """Return (memory ID, typed value) for an authenticated owner, or abstain.
+
+    The caller must derive owner from a trusted session. Results reflect a
+    single read snapshot and must not be cached across requests.
+    """
+    if enabled is not True or type(owner) is not str or type(title) is not str:
+        return None
+    if owner not in engine.HOUSEHOLD_USERS or title not in FIELDS:
+        return None
+    try:
+        uri = Path(engine.database_path).absolute().as_uri() + "?mode=ro"
+        with closing(sqlite3.connect(uri, uri=True, timeout=0.25)) as db:
+            db.row_factory = sqlite3.Row
+            db.execute("PRAGMA query_only=ON")
+            db.execute("BEGIN")
+            return _read(db, engine, owner, title)
+    except (sqlite3.Error, OSError, ValueError):
+        return None
+
+
+def _read(db, engine, owner, title):
+    rows = db.execute("""SELECT m.*, a.rev AS approved_rev, a.amount AS amount
+        FROM memories m JOIN memory_review_approvals a
+        ON a.owner=m.owner_key AND a.item=m.id
+        WHERE m.owner_key=? AND m.subject_key=? AND m.category='general'
+        AND m.subject=? AND m.visibility='private' AND m.sensitivity='normal'
+        AND m.retired_at IS NULL AND m.expires_at IS NULL""", (owner, owner, title)).fetchmany(2)
+    if len(rows) != 1:
+        return None
+    row = rows[0]
+    if not engine._can_view(row, owner):
+        return None
+    n = row["amount"]
+    if not valid(title, n) or row["content"] != body(n, title):
+        return None
+    if engine._infer_sensitivity("general", title, row["content"]) != "normal":
+        return None
+    # Preserve the existing newest-2000 boundary even for exact matches.
+    excluded = db.execute("""SELECT 1 FROM memories
+        WHERE owner_key=? AND subject_key=? AND visibility='private'
+        AND sensitivity='normal' AND retired_at IS NULL
+        AND (expires_at IS NULL OR expires_at>?)
+        AND (updated_at,id) > (?,?) LIMIT 1 OFFSET 1999""",
+        (owner, owner, engine._utc_now(), row["updated_at"], row["id"])).fetchone()
+    if excluded:
+        return None
+
+    class Single:
+        def _contextual_rows_sync(self, key):
+            return [row] if key == owner else []
+
+    record = eligible(Single(), owner).get(row["id"])
+    if record and record[0] == row["approved_rev"]:
+        return row["id"], n
+    return None

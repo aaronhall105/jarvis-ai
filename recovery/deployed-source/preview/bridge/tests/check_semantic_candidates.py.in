@@ -1,0 +1,140 @@
+"""Synthetic candidate ranking only. Never supplies answers or reads live data."""
+import asyncio
+import os
+import statistics
+import tempfile
+import time
+from pathlib import Path
+from app.memory_engine import MemoryEngine
+
+CASES = [
+    ("Server RAM", "My server has 32 GB of RAM", "How much memory is installed in my server?"),
+    ("Server disk", "My server has a 2 TB SSD for storage", "How much storage does my server have?"),
+    ("Television screen", "My television has a 55 inch screen", "How big is my TV?"),
+    ("Television cost", "My television cost 650 pounds", "What did I pay for my TV?"),
+    ("Dog name", "My dog's name is Max", "What do I call my dog?"),
+    ("Dog age", "My dog is seven years old", "How old is my dog?"),
+    ("Phone model", "My phone is a Samsung Galaxy S21 Plus", "Which handset am I using?"),
+    ("Phone purchase", "I purchased my phone in March 2023", "When did I buy my mobile?"),
+    ("Work start", "My work begins at six in the morning", "When does my shift start?"),
+    ("Work finish", "My work finishes at four in the afternoon", "When do I clock off?"),
+    ("Broadband upload", "My internet upload speed is 80 Mbps", "How fast can I upload files?"),
+    ("Broadband download", "My internet download speed is 900 Mbps", "How fast can I download files?"),
+    ("Car fuel", "My car uses diesel fuel", "What should I put in my car to refuel it?"),
+    ("Car tank", "My car has a 60 litre fuel tank", "How many litres does my car hold?"),
+    ("Train outward", "My outbound train leaves from platform three", "Which platform for my outbound train?"),
+    ("Train return", "My return train departs from platform eight", "Where do I board the train home?"),
+    ("Kitchen bulbs", "Spare kitchen light bulbs are on the top shelf", "Where are my spare kitchen bulbs?"),
+    ("Garage bulbs", "Spare garage light bulbs are in the blue box", "Where are my spare garage bulbs?"),
+    ("Van seats", "My van seats three people", "How many people can sit in my van?"),
+    ("Van payload", "My van can carry 850 kg of cargo", "How much weight can my van carry?"),
+]
+
+# Additional memories make previously unsupported qualifiers answerable.
+PAIRS = [
+    ("Backup server RAM","My backup server has 8 GB of RAM","How much RAM is in my backup server?"),
+    ("Friday return train","On Friday my return train leaves from platform two","Which platform for my return train on Friday?"),
+    ("Rental van seats","My rental van has two seats","How many seats does my rental van have?"),
+    ("Holiday shift","My holiday shift ends at noon","When does my holiday shift end?"),
+    ("Cousin dog age","My cousin's dog is ten years old","How old is my cousin's dog?"),
+    ("Office kitchen bulbs","At my office the spare kitchen bulbs are in a drawer","Where are the kitchen bulbs at my office?"),
+    ("Mobile download","My mobile download speed is 45 Mbps","How fast is my mobile download?"),
+    ("Work phone","My work phone is a Pixel 8","What is my work phone model?"),
+]
+NEW = [
+    ("Workshop drawer","The workshop drawer contains the red tape measure","Where did I put the red measuring tape?"),
+    ("Office drawer","The office drawer holds my blue tape measure","Where is my blue measuring tape kept?"),
+    ("East gate","Deliveries for unit KX47 use the east gate","Which entrance should KX47 deliveries use?"),
+    ("West gate","Deliveries for unit KX74 use the west gate","Which entrance should KX74 deliveries use?"),
+    ("Bin day","Recycling is collected on Wednesdays","When do they empty the recycling?"),
+    ("Waste day","General rubbish is collected on Mondays","Which day is general waste collected?"),
+    ("Boiler service","My boiler service is booked for June","When is my heating boiler being serviced?"),
+    ("Van service","My van service is booked for September","Which month is the van going in for servicing?"),
+]
+from unittest.mock import patch
+from app.semantic_embeddings import DIMENSIONS, LocalEmbeddingClient
+from app.semantic_candidates import _rank
+from app.semantic_indexer import eligible
+from app.semantic_shadow import schedule_shadow, last_result
+
+
+async def run(root):
+    cases = CASES + PAIRS + NEW
+    live = os.getenv("TRIAL_NOMIC") == "1"
+    backend = LocalEmbeddingClient() if live else None
+    e = MemoryEngine(str(root / "synthetic.db"))
+    owner = "JARVIS_LOCAL_ec38143b53d41d9723"
+    calls = []
+
+    class Meter:
+        async def embed(self, texts, *, query):
+            calls.append(("q" if query else "d", len(texts)))
+            if backend:
+                return await backend.embed(texts, query=query)
+            lookup = [q if query else t+" "+v for t,v,q in cases]
+            return [[float(j == lookup.index(text)) for j in range(DIMENSIONS)] for text in texts]
+
+    client = Meter()
+
+    async def save(title, body, who=owner):
+        await e.save("general", title, body, owner_key=who, subject_key=who, visibility="private")
+
+    for t,v,_ in cases:
+        await save(t,v)
+    await save("Excluded", "Synthetic password example")
+    await save("Server RAM", "Other account RAM is 96 GB", "JARVIS_LOCAL_4134b3d815e954bde3")
+    by_text = {v[1]:k for k,v in eligible(e,owner).items()}
+    assert len(by_text) == len(cases) == 36
+    q = cases[0][2]
+    original = await e.context_for(q, owner_key=owner)
+    flags = dict(JARVIS_SEMANTIC_SHADOW="1", JARVIS_SEMANTIC_CACHE="1",
+                 JARVIS_SEMANTIC_FULL_SHADOW="1")
+    with patch.dict(os.environ, flags):
+        assert schedule_shadow(e, "guest", q, client=client) is None
+        assert schedule_shadow(e, owner, "password", client=client) is None
+        for status in ("warming", "warming", "ok"):
+            result = await schedule_shadow(e, owner, q, client=client)
+            print("Shadow", result)
+            assert result["status"] == status
+            assert result["candidates"] == (3 if status == "ok" else 0)
+            assert set(last_result()) <= {"status","sample","cached","written","pending",
+                                          "candidates","best","ms"}
+        assert calls == [("d",16),("d",16),("d",4),("q",1)], calls
+        assert await e.context_for(q, owner_key=owner) == original
+        calls.clear()
+        one = three = 0
+        times = []
+        for title,body,question in cases:
+            start = time.monotonic()
+            stats,hits = await _rank(e, owner, question, client)
+            times.append(1000*(time.monotonic()-start))
+            assert stats["status"] == "ok" and stats["cached"] == 36
+            assert len(hits) == 3 and all(k in by_text.values() for k,_ in hits)
+            key = by_text[title+" "+body]
+            one += key == hits[0][0]
+            three += key in [k for k,_ in hits]
+            if key not in [k for k,_ in hits]:
+                print("Outside top three", title)
+        assert calls == [("q",1)]*36
+        print("Live" if live else "Simulated", f"first={one}/36 top3={three}/36",
+              "warm ms median", round(statistics.median(times)), "max", round(max(times)))
+        if not live:
+            assert one == three == 36
+
+        class Retire:
+            async def embed(self, texts, *, query):
+                assert query
+                assert await e.delete_by_id(by_text[cases[0][0]+" "+cases[0][1]], owner_key=owner)
+                return [([1.0]+[0.0]*(DIMENSIONS-1))]
+
+        result = await schedule_shadow(e,owner,q,client=Retire())
+        assert result["status"] == "changed" and result["candidates"] == 0, result
+        print("PASS: bounded warm-up, query-only reuse, unchanged context and retirement race")
+        assert three == 36, "Regression against Phase 27 top-three coverage"
+
+
+if __name__ == "__main__":
+    if not __debug__ or (os.getenv("TRIAL_NOMIC") == "1" and os.getenv("JARVIS_SEMANTIC_RELAY") != "1"):
+        raise SystemExit("Check assertions and relay mode")
+    with tempfile.TemporaryDirectory() as tmp:
+        asyncio.run(run(Path(tmp)))

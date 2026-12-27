@@ -1,0 +1,91 @@
+"""Optional scripted paraphrases for offline development. Use trusted sessions."""
+import re
+from threading import Lock
+
+from .memory_context import ContextConversation
+from .memory_conversation import Turn
+from .memory_review import DAYS, ITEMS, ROOMS, _clock
+
+ROOM = "|".join((*map(str.lower, ROOMS), "living room"))
+DAY = "|".join(map(str.lower, DAYS))
+ITEM = "|".join(map(str.lower, (*ITEMS, "Spare bulb")))
+HOURS = "twelve one two three four five six seven eight nine ten eleven".split()
+SERVER = {"main": "main", "primary": "main", "backup": "backup", "secondary": "backup"}
+
+
+def expand(line):
+    """Return a complete request or alternatives awaiting clarification."""
+    line = re.sub(r"^(?:hey )?jarvis,? ", "", line)
+    m = re.fullmatch(rf"how big did i say my (?:({ROOM}) )?(?:telly|television|tv) was(?: again)?[?.]?", line)
+    if m:
+        if m[1]:
+            return f"How big is my {m[1]} TV?"
+        return ("Which room is the TV in?", {r: f"How big is my {r} TV?" for r in ROOM.split("|")})
+    m = re.fullmatch(r"(?:i've|i have|i) (?:just )?upgraded my (?:(main|primary|backup|secondary) )?server to ([1-9][0-9]{0,4}) (?:gigs|gigabytes|gb) of ram[.]?", line)
+    if m and int(m[2]) <= 65536:
+        options = {s: f"Remember my {target} server has {m[2]} GB of RAM" for s, target in SERVER.items()}
+        if m[1]:
+            return options[m[1]]
+        options.update({s+" server": cmd for s, cmd in list(options.items())})
+        return ("Which server did you upgrade, main or backup?", options)
+    m = re.fullmatch(rf"(?:i've|i have|i) (?:just )?moved my ({ITEM}) (in|into|on|onto) the ({ROOM}|utility) (drawer|shelf|cupboard)[.]?", line)
+    if m:
+        prep = "on" if m[2].startswith("on") else "in"
+        return f"Remember I keep my {m[1]} {prep} the {m[3]} {m[4]}"
+    m = re.fullmatch(rf"i now (start|finish)(?: work)? at half (?:past )?({'|'.join(HOURS)})(?: (am|pm|in the morning|in the afternoon|in the evening|at night))? on ({DAY})s?[.]?", line)
+    if m:
+        hour = HOURS.index(m[2])
+        options = {period: f"Remember I {m[1]} work at {h:02d}:30 on {m[4]}"
+                   for period, h in (("am", hour), ("pm", hour+12))}
+        if not m[3]:
+            return (f"Do you mean {hour or 12}:30 am or {hour or 12}:30 pm?", options)
+        if m[3] in options:
+            return options[m[3]]
+        if m[3] == "in the morning" and 1 <= hour <= 11:
+            return options["am"]
+        if (m[3] == "in the afternoon" and hour <= 5 or
+                m[3] == "in the evening" and 5 <= hour <= 9 or
+                m[3] == "at night" and 7 <= hour <= 11):
+            return options["pm"]
+    return None
+
+
+class PhraseConversation(ContextConversation):
+    def __init__(self, engine, *, enabled=False, bindings=lambda: (), clock=_clock):
+        super().__init__(engine, enabled=enabled, bindings=bindings, clock=clock)
+        self._choices = {}
+        self._serial = Lock()
+
+    def decision(self, owner, session, ticket, approved):
+        with self._serial:
+            turn = super().decision(owner, session, ticket, approved)
+            if turn.status not in ("absent", "invalid"):
+                self._choices.pop((owner, session), None)
+            return turn
+
+    def message(self, owner, session, text):
+        if not self._valid(owner, session):
+            return Turn("invalid")
+        with self._serial:
+            key = owner, session
+            now = self._clock()
+            self._choices = {k:v for k,v in self._choices.items() if 0 <= now-v[0] < 60}
+            prior = self._choices.pop(key, None)
+            if type(text) is not str or len(text) > 160 or not text.isprintable():
+                return super().message(owner, session, text)
+            raw = text.replace("’", "'")
+            if not raw.isascii():
+                return super().message(owner, session, text)
+            line = " ".join(raw.lower().split())
+            if prior:
+                choice = re.sub(r"^the ", "", line.removesuffix("."))
+                if choice in prior[1]:
+                    return super().message(owner, session, prior[1][choice])
+            request = expand(line)
+            if isinstance(request, tuple):
+                self._topics.pop(key, None)
+                if len(self._choices) >= 128:
+                    self._choices.pop(next(iter(self._choices)))
+                self._choices[key] = now, request[1]
+                return Turn("clarify", request[0])
+            return super().message(owner, session, request or text)

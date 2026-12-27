@@ -1,0 +1,185 @@
+"""Account-scoped, revision-aware semantic vector storage."""
+
+import re
+import sqlite3
+import struct
+from contextlib import closing
+from pathlib import Path
+
+from .semantic_embeddings import (
+    DIMENSIONS,
+    validate_vector,
+)
+
+
+class SemanticIndex:
+    """Store validated embeddings without duplicating memory text."""
+
+    OWNERS = frozenset({"JARVIS_LOCAL_ec38143b53d41d9723", "JARVIS_LOCAL_4134b3d815e954bde3"})
+
+    def __init__(self, path):
+        self.path = Path(path)
+
+        with closing(self._connect()) as connection:
+            with connection:
+                connection.execute("""
+                    CREATE TABLE IF NOT EXISTS embeddings (
+                        owner_key TEXT NOT NULL,
+                        memory_id INTEGER NOT NULL,
+                        revision TEXT NOT NULL,
+                        model TEXT NOT NULL,
+                        vector BLOB NOT NULL,
+                        PRIMARY KEY (owner_key, memory_id)
+                    )
+                """)
+
+    def _connect(self):
+        return sqlite3.connect(self.path, timeout=5)
+
+    def _validate_key(self, owner, memory_id):
+        if owner not in self.OWNERS:
+            raise ValueError("Invalid owner")
+
+        if type(memory_id) is not int:
+            raise ValueError("Invalid memory ID")
+
+        if not 1 <= memory_id <= 2**63 - 1:
+            raise ValueError("Invalid memory ID")
+
+    def _validate_metadata(self, revision, model):
+        if not isinstance(revision, str):
+            raise ValueError("Invalid revision")
+
+        if not 1 <= len(revision) <= 64:
+            raise ValueError("Invalid revision")
+
+        if not isinstance(model, str):
+            raise ValueError("Invalid model fingerprint")
+
+        if not re.fullmatch(
+            r"sha256:[0-9a-f]{64}", model
+        ):
+            raise ValueError("Invalid model fingerprint")
+
+    def put(self, owner, memory_id, revision, model, vector):
+        self._validate_key(owner, memory_id)
+        self._validate_metadata(revision, model)
+
+        vector = validate_vector(list(vector))
+        packed = struct.pack(f"<{DIMENSIONS}f", *vector)
+
+        with closing(self._connect()) as connection:
+            with connection:
+                connection.execute("""
+                    INSERT INTO embeddings (
+                        owner_key, memory_id,
+                        revision, model, vector
+                    )
+                    VALUES (?, ?, ?, ?, ?)
+                    ON CONFLICT(owner_key, memory_id)
+                    DO UPDATE SET
+                        revision = excluded.revision,
+                        model = excluded.model,
+                        vector = excluded.vector
+                """, (
+                    owner, memory_id,
+                    revision, model, packed,
+                ))
+
+    def get(self, owner, memory_id, revision, model):
+        self._validate_key(owner, memory_id)
+        self._validate_metadata(revision, model)
+
+        with closing(self._connect()) as connection:
+            row = connection.execute("""
+                SELECT vector FROM embeddings
+                WHERE owner_key = ?
+                  AND memory_id = ?
+                  AND revision = ?
+                  AND model = ?
+            """, (
+                owner, memory_id, revision, model,
+            )).fetchone()
+
+        if row is None:
+            return None
+
+        if len(row[0]) != DIMENSIONS * 4:
+            return None
+
+        return validate_vector(list(
+            struct.unpack(f"<{DIMENSIONS}f", row[0])
+        ))
+
+    def remove(self, owner, memory_id):
+        self._validate_key(owner, memory_id)
+
+        with closing(self._connect()) as connection:
+            with connection:
+                connection.execute("""
+                    DELETE FROM embeddings
+                    WHERE owner_key = ?
+                      AND memory_id = ?
+                """, (owner, memory_id))
+
+    def get_many(self, owner, revisions, model):
+        """Fetch current vectors for authorised memory IDs."""
+
+        from .semantic_embeddings import SemanticEmbeddingError
+
+        self._validate_key(owner, 1)
+        self._validate_metadata("batch", model)
+
+        if not isinstance(revisions, dict):
+            raise ValueError("Invalid batch")
+
+        if len(revisions) > 2000:
+            raise ValueError("Batch too large")
+
+        wanted = revisions.copy()
+
+        for key, revision in wanted.items():
+            self._validate_key(owner, key)
+            self._validate_metadata(revision, model)
+
+        if not wanted:
+            return {}
+
+        result = {}
+        ids = list(wanted)
+        size = DIMENSIONS * 4
+
+        with closing(self._connect()) as db:
+            db.execute("BEGIN")
+
+            for start in range(0, len(ids), 400):
+                chunk = ids[start:start + 400]
+                marks = ",".join("?" for _ in chunk)
+
+                rows = db.execute(f"""
+                    SELECT memory_id, revision, vector
+                    FROM embeddings
+                    WHERE owner_key = ?
+                      AND model = ?
+                      AND memory_id IN ({marks})
+                      AND typeof(vector) = 'blob'
+                      AND length(vector) = ?
+                """, (owner, model, *chunk, size))
+
+                for key, revision, blob in rows:
+                    if revision != wanted[key]:
+                        continue
+
+                    try:
+                        values = struct.unpack(
+                            f"<{DIMENSIONS}f", blob
+                        )
+
+                        result[key] = validate_vector(
+                            list(values)
+                        )
+
+                    except SemanticEmbeddingError:
+                        continue
+
+        return result

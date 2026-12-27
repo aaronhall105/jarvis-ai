@@ -1,0 +1,188 @@
+"""Offline, single-process signed memory adapter. Disposable stores only.
+
+The trusted server supplies a fresh object per connection and independently
+resolves its authenticated subject. Only a trusted review UI may authorise
+the separate decision signer. Use dedicated keys, never existing API keys.
+Call set_permissions on policy changes and close on disconnect. No HTTP routes.
+"""
+from dataclasses import dataclass
+import secrets
+from threading import Lock
+
+from .identity_policy import Permission
+from .memory_binding import MemoryBinding
+from .memory_conversation import Turn
+from .memory_replies import answer
+from .memory_review import _clock
+from .personal_replay_store import PersonalReplayStore
+from .personal_request_auth import PersonalRequestVerifier
+
+READ = "conversation.memory.read"
+DRAFT = "conversation.memory.draft"
+DECIDE = "conversation.memory.decision"
+_DENY = Turn("blocked")
+_R, _W = Permission.MEMORY_READ, Permission.MEMORY_WRITE
+
+
+class _Messages(PersonalRequestVerifier):
+    OPERATIONS = {READ: _R, DRAFT: _W}
+
+
+class _Decisions(PersonalRequestVerifier):
+    OPERATIONS = {DECIDE: _W}
+
+
+@dataclass(repr=False)
+class _Session:
+    subject: str
+    sid: str
+    expires: int
+    handle: object
+    review: Turn | None = None
+
+
+class SignedMemory:
+    def __init__(self, engine, owners, resolve, ledger, message_key, decision_key, *,
+                 enabled=False, clock=_clock, lifetime=120):
+        if enabled is not True:
+            raise RuntimeError("Signed memory disabled")
+        if (any(type(k) is not bytes or len(k) < 32 for k in (message_key, decision_key))
+                or secrets.compare_digest(message_key, decision_key)):
+            raise ValueError("Two distinct dedicated keys required")
+        if not isinstance(ledger, PersonalReplayStore) or not callable(resolve):
+            raise ValueError("Replay store and identity provider required")
+        self._engine, self._clock, self._ttl = engine, clock, lifetime
+        if type(owners) is not dict:
+            raise ValueError("Owner dictionary required")
+        self._owners, self._resolve = owners.copy(), resolve
+        self._opening = {}
+        self._ledger, self._keys = ledger, (message_key, decision_key)
+        self._grants, self._sessions, self._events = {}, {}, {}
+        self._lock = Lock()
+        self._binding = MemoryBinding(engine, lambda *_: None, self._owners.items(),
+                                      self._bound, self._consume, enabled=True,
+                                      clock=clock, lifetime=lifetime)
+
+    def _bound(self, conn):
+        session = self._sessions.get(conn)
+        expected = session.subject if session else self._opening.get(conn)
+        return expected if self._subject(conn) == expected else None
+
+    def _consume(self, event, conn, subject, ticket):
+        record = self._events.pop(event, None)
+        if record and record[:3] == (conn, subject, ticket):
+            return record[3]
+        return None
+
+    def _subject(self, conn):
+        try:
+            value = self._resolve(conn)
+        except Exception:
+            return None
+        return value if type(value) is str and value in self._owners else None
+
+    def _drop(self, conn):
+        old = self._sessions.pop(conn, None)
+        if old:
+            self._binding.close(old.handle)
+
+    def close(self, conn):
+        if type(conn) is object:
+            with self._lock:
+                self._drop(conn)
+
+    def set_permissions(self, subject, grants):
+        with self._lock:
+            if type(subject) is not str or subject not in self._owners:
+                raise ValueError("Unknown subject")
+            self._grants.pop(subject, None)
+            for conn, session in list(self._sessions.items()):
+                if session.subject == subject:
+                    self._drop(conn)
+            rights = frozenset(grants)
+            if any(type(p) is not Permission or p not in (_R, _W) for p in rights):
+                raise ValueError("Invalid grants")
+            self._grants[subject] = rights
+
+    def open(self, conn):
+        if type(conn) is not object:
+            return None
+        with self._lock:
+            now = self._clock()
+            for old, session in list(self._sessions.items()):
+                if old is conn or now >= session.expires:
+                    self._drop(old)
+            subject = self._subject(conn)
+            if _R not in self._grants.get(subject, ()):
+                return None
+            self._opening[conn] = subject
+            try:
+                handle = self._binding.open(conn)
+            finally:
+                self._opening.pop(conn, None)
+            if not handle or self._subject(conn) != subject:
+                self._binding.close(handle)
+                return None
+            sid = secrets.token_hex(16)
+            self._sessions[conn] = _Session(subject, sid, now + self._ttl, handle)
+            return sid
+
+    def _active(self, conn, session):
+        if self._subject(conn) != session.subject or self._clock() >= session.expires:
+            self._drop(conn)
+            return False
+        return True
+
+    def dispatch(self, conn, operation, envelope):
+        """Server selects operation. Envelope must be a decoded JSON object."""
+        if (type(conn) is not object or type(operation) is not str
+                or operation not in (READ, DRAFT, DECIDE) or type(envelope) is not dict):
+            return _DENY
+        with self._lock:
+            s = self._sessions.get(conn)
+            if not s or not self._active(conn, s):
+                return _DENY
+            request = envelope.copy()
+            if type(request.get("payload")) is not dict:
+                return _DENY
+            body = request["payload"] = request["payload"].copy()
+            required = {"session", "ticket", "preview", "approved"} if operation == DECIDE else {"session", "text"}
+            if (body.keys() != required or body["session"] != s.sid
+                    or request.get("subject") != s.subject):
+                return _DENY
+            if operation == DECIDE:
+                if (not s.review or type(body["approved"]) is not bool
+                        or body["ticket"] != s.review.ticket or body["preview"] != s.review.text):
+                    return _DENY
+                cls, key = _Decisions, self._keys[1]
+            else:
+                text = body["text"]
+                if type(text) is not str or not text.strip() or len(text) > 160 or not text.isprintable():
+                    return _DENY
+                cls, key = _Messages, self._keys[0]
+            try:
+                actor = cls(key, self._owners, self._grants, replay_store=self._ledger).verify(request, operation)
+            except Exception:
+                return _DENY
+            owner = self._owners[s.subject]
+            if not actor.allows_personal(_R, owner) or not self._active(conn, s):
+                return _DENY
+            if operation == READ:
+                reply = answer(self._engine, owner, text, enabled=True)
+                return Turn("answer", reply) if reply else Turn("unsupported")
+            if not actor.allows_personal(_W, owner):
+                return _DENY
+            if operation == DRAFT:
+                turn = self._binding.message(s.handle, {"text": text}, final=True, pending=False)
+                if turn.status != "review" or not turn.ticket:
+                    return _DENY
+                s.review = turn
+                return turn
+            ticket = s.review.ticket
+            s.review = None
+            event = object()
+            self._events[event] = (conn, s.subject, ticket, body["approved"])
+            try:
+                return self._binding.decision(s.handle, ticket, event)
+            finally:
+                self._events.pop(event, None)

@@ -1,0 +1,98 @@
+"""Opt-in follow-ups for disposable databases and trusted session identities."""
+import re
+from threading import Lock
+
+from .memory_conversation import MemoryConversation, Turn
+from .memory_questions import ask
+from .memory_replies import _sentence
+from .memory_review import _clock, SCREENS, TEMPS, TIMES, MAIN, BACK
+
+
+def follow_question(field, target):
+    if field in SCREENS or field == "Desk monitor size":
+        return f"{target} {field.split()[1]} size"
+    if field in TEMPS:
+        return f"Preferred temperature in the {target}"
+    if field in TIMES:
+        return f"When do I {field.split()[-1]} on {target}"
+    if field in (MAIN, BACK) and target in ("main", "backup", "main server", "backup server"):
+        return target.split()[0] + " server RAM"
+
+
+def correction(field, living, value):
+    subject = "living room" if living else field.split()[0]
+    if field in SCREENS or field == "Desk monitor size":
+        return f"Remember my {subject} {field.split()[1]} is {value}"
+    if field in TEMPS:
+        return f"Remember I prefer {value} in the {subject}"
+    if field in TIMES:
+        return f"Remember I {field.split()[-1]} work at {value} on {subject}"
+    if field in (MAIN, BACK):
+        return f"Remember my {subject} server has {value} of RAM"
+
+
+class ContextConversation(MemoryConversation):
+    def __init__(self, engine, *, enabled=False, bindings=lambda: (), clock=_clock):
+        super().__init__(engine, enabled=enabled, bindings=bindings, clock=clock)
+        self._clock = clock
+        self._topics = {}
+        self._turn_lock = Lock()
+
+    def decision(self, owner, session, ticket, approved):
+        with self._turn_lock:
+            result = super().decision(owner, session, ticket, approved)
+            if result.status not in ("invalid", "absent"):
+                self._topics.pop((owner, session), None)
+            return result
+
+    def message(self, owner, session, text):
+        if not self._valid(owner, session):
+            return Turn("invalid")
+        with self._turn_lock:
+            key = owner, session
+            now = self._clock()
+            self._topics = {k: v for k, v in self._topics.items() if 0 <= now - v[0] < 60}
+            prior = self._topics.pop(key, None)
+            if type(text) is not str or len(text) > 160 or not text.isprintable():
+                return Turn("invalid")
+            normal = text.replace("’", "'")
+            if not normal.isascii():
+                return Turn("unhandled")
+            line = " ".join(normal.lower().split())
+            switch = re.fullmatch(r"(?:what about|how about|and) (?:the |my )?([a-z ]+)[?]?", line)
+            edit = re.fullmatch(r"actually,? (?:it's|it is) ([a-z0-9: ]+)[.]?", line)
+            bindings = self._bindings()
+            question = text
+            if switch or edit:
+                if not prior:
+                    return Turn("unhandled")
+                _, previous, title, value = prior
+                current = ask(self._engine, owner, previous, enabled=True, bindings=bindings)
+                if not current or (current[0], current[2]) != (title, value):
+                    return Turn("unhandled")
+                if edit:
+                    cmd = correction(title, "living room" in previous, edit[1])
+                    if not cmd:
+                        return Turn("unhandled")
+                    p = self._updates.propose(owner, session, cmd, enabled=True)
+                    if not p:
+                        return Turn("unhandled")
+                    if not p.edit or (p.title, p.edit.item, p.previous) != current:
+                        self._updates.decide(owner, session, p, False)
+                        return Turn("stale")
+                    self._pending[owner, title] = p
+                    return Turn("review", p.preview(), p.ticket)
+                question = follow_question(title, switch[1])
+                if not question:
+                    return Turn("unhandled")
+            result = ask(self._engine, owner, question, enabled=True, bindings=bindings)
+            if not result:
+                if switch:
+                    return Turn("unhandled")
+                return super().message(owner, session, text)
+            title, _, value = result
+            question = " ".join(question.lower().split())
+            if len(self._topics) >= 128:
+                self._topics.pop(next(iter(self._topics)))
+            self._topics[key] = now, question, title, value
+            return Turn("answer", _sentence(title, value, "living room" in question))

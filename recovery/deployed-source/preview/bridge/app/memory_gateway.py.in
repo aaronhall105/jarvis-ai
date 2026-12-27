@@ -1,0 +1,79 @@
+"""Development gateway for disposable memory and a trusted local classifier.
+
+Keep one instance across turns. The caller authenticates owner and session,
+authorises each general request independently and supplies review events
+through a separate trusted channel. Never copy these flags from a chat body.
+Only a RestrictedRequest may be considered for general model dispatch.
+This module never sends a request or calls the legacy memory dispatcher.
+"""
+from dataclasses import dataclass, field
+import re
+
+from .memory_conversation import Turn
+from .memory_fallback import MemoryFallback, MemoryRouteRequired
+from .memory_isolation import isolated_request
+from .memory_language import LanguageConversation, paraphrase
+from .memory_questions import _resolve
+from .memory_review import _clock
+
+_RESERVED = re.compile(
+    r"\b(?:remember|recall|forget|memori[sz]e|memory|memories|approve|decline|"
+    r"save|store|delete|erase|my|mine|our|ours)\b|"
+    r"\b(?:keep|make) (?:a )?note\b|^(?:actually|what about|how about)\b|"
+    r"^(?:yes|no|confirm|cancel|ok|okay|approved|declined)[.!?]*$", re.I
+)
+
+
+@dataclass(frozen=True)
+class RestrictedRequest:
+    arguments: dict = field(repr=False)
+
+
+class MemoryGateway:
+    def __init__(self, engine, classify, *, enabled=False, bindings=lambda: (), clock=_clock):
+        self._policy = MemoryFallback(enabled=enabled)
+        if not callable(classify):
+            raise TypeError("Local classifier required")
+        self._engine = engine
+        self._classify = classify
+        self._bindings = bindings
+        self._flow = LanguageConversation(engine, enabled=True, bindings=bindings, clock=clock)
+
+    def _allowed(self, owner, session, verified):
+        return (verified is True and type(owner) is str and owner in self._engine.HOUSEHOLD_USERS
+                and type(session) is str and session.isprintable() and bool(session.strip()))
+
+    def message(self, owner, session, text, *, verified=False, final=False,
+                pending=None, allow_general=False):
+        if not self._allowed(owner, session, verified) or final is not True or pending is not False:
+            return Turn("blocked")
+        if type(text) is not str or not text.strip() or len(text) > 160 or not text.isprintable():
+            return Turn("invalid")
+        turn = self._flow.message(owner, session, text)
+        if turn.status != "unhandled":
+            return turn
+        # An unresolved personal question must not become a general request.
+        line = " ".join(text.replace("’", "'").split())
+        if (not line.isascii() or _RESERVED.search(line) or paraphrase(text) is not None
+                or _resolve(owner, text, self._bindings()) is not None):
+            return Turn("unsupported")
+        if allow_general is not True:
+            return Turn("blocked")
+        raw = self._classify(text, [])
+        if (getattr(raw, "allow_save_memory", None) is not False
+                or getattr(raw, "allow_forget_memory", None) is not False):
+            return Turn("unsupported")
+        try:
+            limited = self._policy.restrict(raw)
+            args = isolated_request(text, decision=limited, route="continue_without_memory",
+                                    enabled=True, verified=verified, final=final, pending=pending)
+        except (MemoryRouteRequired, PermissionError):
+            return Turn("unsupported")
+        return RestrictedRequest(args)
+
+    def decision(self, owner, session, ticket, approved, *, verified=False, trusted_event=False):
+        if not self._allowed(owner, session, verified) or trusted_event is not True:
+            return Turn("blocked")
+        if type(ticket) is not str or not ticket or type(approved) is not bool:
+            return Turn("invalid")
+        return self._flow.decision(owner, session, ticket, approved)

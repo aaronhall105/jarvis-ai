@@ -1,0 +1,59 @@
+"""Offline integration for disposable databases. Supply authenticated identities
+and decisions separately from text. Share one instance across turns.
+"""
+from dataclasses import dataclass
+from threading import Lock
+
+from .memory_replies import answer
+from .memory_review import _clock
+from .memory_updates import MemoryUpdates
+
+
+@dataclass(frozen=True)
+class Turn:
+    status: str
+    text: str = ""
+    ticket: str = ""
+
+
+class MemoryConversation:
+    def __init__(self, engine, *, enabled=False, bindings=lambda: (), clock=_clock):
+        self._engine = engine
+        self._bindings = bindings
+        self._updates = MemoryUpdates(engine, enabled=enabled, bindings=bindings, clock=clock)
+        self._pending = {}
+        self._lock = Lock()
+
+    def _valid(self, owner, session):
+        return (type(owner) is str and owner in self._engine.HOUSEHOLD_USERS
+                and type(session) is str and bool(session.strip()))
+
+    def message(self, owner, session, text):
+        if not self._valid(owner, session) or type(text) is not str:
+            return Turn("invalid")
+        if len(text) > 160 or not text.isprintable():
+            return Turn("invalid")
+        with self._lock:
+            proposal = self._updates.propose(owner, session, text, enabled=True)
+            if proposal is not None:
+                self._pending[owner, proposal.title] = proposal
+                return Turn("review", proposal.preview(), proposal.ticket)
+            reply = answer(self._engine, owner, text, enabled=True, bindings=self._bindings())
+            return Turn("answer", reply) if reply else Turn("unhandled")
+
+    def decision(self, owner, session, ticket, approved):
+        """Only for a trusted decision event bound to the displayed review."""
+        if not self._valid(owner, session) or type(ticket) is not str or type(approved) is not bool:
+            return Turn("invalid")
+        with self._lock:
+            proposal = next((p for p in self._pending.values()
+                             if (p.owner, p.session, p.ticket) == (owner, session, ticket)), None)
+            if proposal is None:
+                return Turn("absent")
+            del self._pending[owner, proposal.title]
+            status = self._updates.decide(owner, session, proposal, approved)
+            if status == "approved":
+                return Turn(status, "Saved.")
+            if status == "declined":
+                return Turn(status, "Declined. No change.")
+            return Turn(status, "Review no longer valid.")
