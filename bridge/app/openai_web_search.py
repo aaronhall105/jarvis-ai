@@ -488,17 +488,33 @@ class OpenAIWebSearchClient:
     async def health(self) -> dict[str, Any]:
         """Model access only. Live evidence is checked on actual search requests."""
         if not self.configured or self._client is None or self._closed:
-            return dict(configured=self.configured, authenticated=False, healthy=False,
-                        reason="Search client disabled, closed or missing credentials")
-        if self._last_success_at and time.monotonic() - self._last_success_at <= self.health_cache_seconds:
+            return dict(
+                configured=self.configured,
+                authenticated=False,
+                healthy=False,
+                reason="Search client disabled, closed or missing credentials",
+            )
+        if (
+            self.health_cache_seconds > 0
+            and self._last_success_at
+            and time.monotonic() - self._last_success_at <= self.health_cache_seconds
+        ):
             return dict(configured=True, authenticated=True, healthy=True, reason=None)
         try:
             found = await asyncio.wait_for(self._client.models.retrieve(self.model), timeout=8)
-            if not getattr(found, "id", None):
+            if getattr(found, "id", None) != self.model:
                 raise ValueError("Missing model identity")
         except Exception as exc:
-            return dict(configured=True, authenticated=False, healthy=False,
-                        reason=f"Search model access check failed ({type(exc).__name__})")
+            authentication_failed = (
+                type(exc).__name__ == "AuthenticationError"
+                or getattr(exc, "status_code", None) == 401
+            )
+            return dict(
+                configured=True,
+                authenticated=not authentication_failed,
+                healthy=False,
+                reason=f"Search model access check failed ({type(exc).__name__})",
+            )
         self._last_success_at = time.monotonic()
         return dict(configured=True, authenticated=True, healthy=True, reason=None)
 

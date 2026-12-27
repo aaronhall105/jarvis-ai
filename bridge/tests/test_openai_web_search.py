@@ -56,6 +56,11 @@ class _Responses:
 class _Client:
     def __init__(self, response: object) -> None:
         self.responses = _Responses(response)
+        self.models = SimpleNamespace(
+            retrieve=AsyncMock(side_effect=response)
+            if isinstance(response, Exception)
+            else AsyncMock(return_value=response)
+        )
 
 
 class WebSearchClientTests(unittest.IsolatedAsyncioTestCase):
@@ -178,6 +183,17 @@ class WebSearchClientTests(unittest.IsolatedAsyncioTestCase):
 
         with self.assertRaisesRegex(RuntimeError, "verifiable source evidence"):
             await provider.search("current price")
+
+    async def test_health_checks_model_without_running_search(self) -> None:
+        client = _Client(SimpleNamespace(id="test-model"))
+        provider = OpenAIWebSearchClient(api_key="configured", model="test-model", client=client)
+        for _ in range(2):
+            self.assertTrue((await provider.health())["healthy"])
+        client.models.retrieve.assert_awaited_once_with("test-model")
+        provider.invalidate_health_cache()
+        client.models.retrieve.return_value = SimpleNamespace(id="different")
+        self.assertFalse((await provider.health())["healthy"])
+        self.assertEqual(client.responses.calls, [])
 
     async def test_health_redacts_provider_exception_text(self) -> None:
         provider = OpenAIWebSearchClient(

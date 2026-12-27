@@ -535,12 +535,17 @@ class UnderstandingEngine:
             r"\b(?:(?:maths?|arithmetic|logic|word) (?:puzzle|problem|exercise|question)"
             r"|(?:same|this|that|previous) (?:puzzle|riddle)"
             r"|(?:do not|don't|never) (?:use|call) (?:any )?tools)\b",
-            original, re.I,
+            original,
+            re.I,
         )
-        if (non_home_task and not write_action and not structural_home
-                and not (original_words & _HOME_WORDS)
-                and not (current_words & anchor_tokens)
-                and not any(len(p.split()) > 1 for p in matching_phrases)):
+        if (
+            non_home_task
+            and not write_action
+            and not structural_home
+            and not (original_words & _HOME_WORDS)
+            and not (current_words & anchor_tokens)
+            and not any(len(p.split()) > 1 for p in matching_phrases)
+        ):
             house_relevant = False
         state_predicate = bool(
             re.search(
