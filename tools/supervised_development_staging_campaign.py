@@ -665,6 +665,14 @@ def install(host, directory, digest, *, diagnostic_end=None):
         "local_owner_administrator_authentication_required",
     )
     value = host.validate_bundle(directory, digest)
+    if "historical_media_gap" in value:
+        require(
+            diagnostic_end is None
+            and "diagnostics" not in value
+            and value.get("retained_campaign") == recovery.RETAINED
+            and value["historical_media_gap"] == recovery.missing_media_policy(),
+            "invalid_history_review",
+        )
     diagnostic = diagnostic_end is not None
     diag.verify_mode(value, diagnostic)
     inventory_names = diag.overlays(value) if diagnostic else SCENARIOS
@@ -722,6 +730,8 @@ def install(host, directory, digest, *, diagnostic_end=None):
     )
     results: list[dict] = []
     result = {"status": "BLOCKED", "source": value["harness_source"], "results": results}
+    if "historical_media_gap" in value:
+        result["historical_media_gap"] = value["historical_media_gap"]
     try:
 
         def bundle():
@@ -906,6 +916,11 @@ def install(host, directory, digest, *, diagnostic_end=None):
                     overall_error=result.get("error", result.get("host_observation_error", "")),
                 )
             )
+            if "historical_media_gap" in result:
+                f.write(
+                    "<p>Four historical ISO images remain unverified. "
+                    "Only scenarios from this fresh campaign count.</p>"
+                )
         os.chown(host.EVIDENCE, 0, 1000)
         host.EVIDENCE.chmod(0o750)
         for p in (transaction, attempts, attempt):

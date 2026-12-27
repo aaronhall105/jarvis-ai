@@ -292,6 +292,7 @@ def prepare(
     continue_predecessor=False,
     diagnostic=False,
     mobile_only=False,
+    disclose_missing_media=False,
 ):
     if mobile_only and not (diagnostic and continue_predecessor):
         raise ValueError("mobile_only_requires_diagnostic_continuation")
@@ -539,6 +540,12 @@ def prepare(
     )
     check_iso(destination / "input.iso", evidence)
     value = contract()
+    if disclose_missing_media:
+        if not continue_predecessor or diagnostic:
+            raise ValueError("formal_history_review_required")
+        from tools.supervised_development_staging_recovery import missing_media_policy
+
+        value["historical_media_gap"] = missing_media_policy()
     if continue_predecessor:
         from tools.supervised_development_staging_recovery import (
             OFFLINE_FAILURE,

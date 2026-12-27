@@ -258,6 +258,23 @@ def verify_stopped_history(journal, prior, *, campaign=RETAINED, preservation=No
     )
 
 
+def missing_media_policy():
+    return {
+        "status": "HISTORICAL_ISOS_UNVERIFIED",
+        "prior_scenario_credit": 0,
+        "manifests": [
+            row["manifest"] for row in (RETAINED, OFFLINE_FAILURE, RUNTIME_FAILURE, DRIVER_FAILURE)
+        ],
+    }
+
+
+def _history(host, digest, policy):
+    if policy is None:
+        return host.validate_bundle(host.ROOT_PARENT / digest / "bundle", digest)
+    require(policy == missing_media_policy(), "unknown_history_policy")
+    return host.read_incomplete_history(digest)
+
+
 def original_checkpoint(host, value):
     from tools.supervised_development_staging_campaign import identity
     from tools.supervised_development_staging_journal import Journal
@@ -280,7 +297,7 @@ def original_checkpoint(host, value):
         require(
             sha_file(prior / name) == RETAINED[key], "retained_campaign_evidence_changed:" + key
         )
-    old = host.validate_bundle(installed / "bundle", RETAINED["manifest"])
+    old = _history(host, RETAINED["manifest"], value.get("historical_media_gap"))
     require(old["harness_source"] == RETAINED["source"], "retained_source_changed")
     original = host.ROOT_PARENT / PREDECESSOR["manifest_sha256"]
     host.validate_bundle(original / "bundle", PREDECESSOR["manifest_sha256"])
@@ -381,7 +398,7 @@ def offline_checkpoint(host, value):
     installed = host.ROOT_PARENT / digest
     require(installed != host.ROOT, "failed_base_reuse_forbidden")
     verify_offline_failure(prior)
-    old = host.validate_bundle(installed / "bundle", digest)
+    old = _history(host, digest, value.get("historical_media_gap"))
     require(
         old["harness_source"] == OFFLINE_FAILURE["source"] and old["retained_campaign"] == RETAINED,
         "offline_source_changed",
@@ -582,7 +599,7 @@ def runtime_history(journal, prior, previous, frozen, *, campaign=RUNTIME_FAILUR
     return overlays
 
 
-def execution_checkpoint(host, previous, campaign, prefix):
+def execution_checkpoint(host, previous, campaign, prefix, *, policy=None):
     from tools.supervised_development_staging_campaign import identity
     from tools.supervised_development_staging_journal import Journal
 
@@ -591,7 +608,7 @@ def execution_checkpoint(host, previous, campaign, prefix):
     installed = host.ROOT_PARENT / digest
     require(installed != host.ROOT, "runtime_reuse_forbidden")
     verify_runtime_failure(prior, campaign=campaign)
-    old = host.validate_bundle(installed / "bundle", digest)
+    old = _history(host, digest, policy)
     require(
         old["harness_source"] == campaign["source"]
         and old["offline_failure"] == OFFLINE_FAILURE
@@ -618,6 +635,13 @@ def execution_checkpoint(host, previous, campaign, prefix):
 def retained_checkpoint(host, value):
     require(value.get("runtime_failure") == RUNTIME_FAILURE, "unapproved_runtime_failure")
     require(value.get("driver_failure") == DRIVER_FAILURE, "unapproved_driver_failure")
+    policy = value.get("historical_media_gap")
+    if policy is not None:
+        require("diagnostics" not in value and policy == missing_media_policy(), "invalid_gap")
     previous = offline_checkpoint(host, value)
-    previous = execution_checkpoint(host, previous, RUNTIME_FAILURE, "runtime")
-    return execution_checkpoint(host, previous, DRIVER_FAILURE, "driver")
+    if policy is None:
+        previous = execution_checkpoint(host, previous, RUNTIME_FAILURE, "runtime")
+        return execution_checkpoint(host, previous, DRIVER_FAILURE, "driver")
+    previous = execution_checkpoint(host, previous, RUNTIME_FAILURE, "runtime", policy=policy)
+    result = execution_checkpoint(host, previous, DRIVER_FAILURE, "driver", policy=policy)
+    return {**result, "historical_media_gap": policy}

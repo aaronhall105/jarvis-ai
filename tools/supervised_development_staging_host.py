@@ -168,6 +168,23 @@ def successful_exit(state, invocation):
 
 
 def validate_bundle(directory, expected):
+    return _check_inventory(directory, expected, historical_gap=False)
+
+
+def read_incomplete_history(expected):
+    """Read only a pinned historical inventory. Never admit it for installation."""
+    from tools.supervised_development_staging_recovery import missing_media_policy, trusted
+
+    require(expected in missing_media_policy()["manifests"], "unknown_historical_manifest")
+    installed = ROOT_PARENT / expected
+    require(installed != ROOT, "active_history_forbidden")
+    directory = installed / "bundle"
+    trusted(directory)
+    require(not os.path.lexists(directory / "input.iso"), "expected_absent_historical_iso")
+    return _check_inventory(directory, expected, historical_gap=True)
+
+
+def _check_inventory(directory, expected, *, historical_gap):
     require(re.fullmatch("[a-f0-9]{64}", expected) is not None, "approved_manifest_digest_required")
     manifest = directory / "installation.json"
     require(
@@ -182,7 +199,14 @@ def validate_bundle(directory, expected):
     actual = inventory(directory)
     actual.pop("installation.json")
     require(not any("link" in item for item in actual.values()), "installation_symlink_forbidden")
-    require(actual == value["files"], "installation_inputs_changed")
+    required = dict(value["files"])
+    if historical_gap:
+        iso = required.pop("input.iso")
+        require(
+            iso["sha256"] == value["input_iso_sha256"] and iso["size"] > 0,
+            "inconsistent_historical_iso_record",
+        )
+    require(actual == required, "installation_inputs_changed")
     require(
         sha_file(directory / "media/media.json") == value["media_sha256"], "media_manifest_changed"
     )
@@ -191,7 +215,7 @@ def validate_bundle(directory, expected):
 
     # Only this immutable historical manifest predates the packaged ISO. Its
     # separately retained ISO is checked against the original installation receipt.
-    if expected != PREDECESSOR["manifest_sha256"]:
+    if not historical_gap and expected != PREDECESSOR["manifest_sha256"]:
         require(sha_file(directory / "input.iso") == value["input_iso_sha256"], "input_iso_changed")
     from tools.supervised_development_staging import LIMITS
 
