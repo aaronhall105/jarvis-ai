@@ -1,0 +1,129 @@
+"""Single-use checkout of warm diagnostic state. No global memory or query store."""
+import asyncio
+import math
+import operator
+import struct
+from contextlib import closing
+
+from .semantic_embeddings import (
+    DIMENSIONS, MODEL_FINGERPRINT, SemanticEmbeddingError, validate_vector,
+)
+from .semantic_index import SemanticIndex
+from .semantic_indexer import eligible
+
+_IDLE_SECONDS = 60
+_SLOT = "_semantic_idle_cache"
+
+
+def take(engine, owner):
+    state = getattr(engine, _SLOT, None)
+    if state is not None:
+        delattr(engine, _SLOT)
+        state.timer.cancel()
+        if (state.owner == owner and state.loop is asyncio.get_running_loop()
+                and state.loop.time() < state.deadline):
+            return state
+    return State(owner)
+
+
+def release(engine, state):
+    # Only publish after successful completion. Cancelled workers retain
+    # their own detached state until the in-flight thread returns.
+    if getattr(engine, _SLOT, None) is not None:
+        return
+
+    def expire():
+        if getattr(engine, _SLOT, None) is state:
+            delattr(engine, _SLOT)
+
+    state.deadline = state.loop.time() + _IDLE_SECONDS
+    state.timer = state.loop.call_at(state.deadline, expire)
+    setattr(engine, _SLOT, state)
+
+
+def _dot(left, right):
+    if hasattr(math, "sumprod"):
+        return math.sumprod(left, right)
+    return sum(map(operator.mul, left, right))
+
+
+class State:
+    def __init__(self, owner):
+        self.owner = owner
+        self.loop = asyncio.get_running_loop()
+        self.previous = {}
+        self.vectors = {}
+
+    def snapshot(self, engine, owner):
+        if owner != self.owner or owner not in engine.HOUSEHOLD_USERS:
+            raise ValueError("Invalid account")
+        # Recheck Core visibility, expiry and sensitivity on every read.
+        rows = engine._contextual_rows_sync(owner)
+        if len(rows) > 2000:
+            raise ValueError("Exceeded contextual window")
+        fresh, result, signatures = {}, {}, {}
+        todo = []
+        for row in rows:
+            key = row["id"]
+            signature = tuple(row[field] for field in (
+                "id", "owner_key", "subject_key", "visibility", "sensitivity",
+                "retired_at", "expires_at", "category", "subject", "content", "updated_at",
+            ))
+            if row["expires_at"] is None:
+                signatures[key] = signature
+                if signature in self.previous:
+                    result[key] = fresh[signature] = self.previous[signature]
+                    continue
+            todo.append(row)
+
+        class Pending:
+            def _contextual_rows_sync(self, account):
+                if account != owner:
+                    raise ValueError("Invalid account")
+                return todo
+
+        for key, item in eligible(Pending(), owner).items():
+            result[key] = item
+            if key in signatures:
+                fresh[signatures[key]] = item
+        self.previous = fresh
+        return {r["id"]: result[r["id"]] for r in rows if r["id"] in result}
+
+    def scan(self, index, owner, rows, query_vector=None):
+        if owner != self.owner or owner not in SemanticIndex.OWNERS or len(rows) > 2000:
+            raise ValueError("Invalid scan")
+        model = MODEL_FINGERPRINT
+        scores, current = [], {}
+        if query_vector is not None:
+            query_vector = tuple(validate_vector(list(query_vector)))
+        with closing(index._connect()) as db:
+            db.execute("BEGIN")
+            ids = list(rows)
+            for offset in range(0, len(ids), 400):
+                chunk = ids[offset:offset + 400]
+                for key in chunk:
+                    index._validate_key(owner, key)
+                    index._validate_metadata(rows[key][0], model)
+                marks = ",".join("?" for _ in chunk)
+                sql = f"""SELECT memory_id, revision, vector FROM embeddings
+                          WHERE owner_key=? AND model=? AND memory_id IN ({marks})
+                          AND typeof(vector)='blob' AND length(vector)=?"""
+                for key, rev, blob in db.execute(sql, (owner, model, *chunk, DIMENSIONS * 4)):
+                    if rows[key][0] != rev:
+                        continue
+                    signature = (owner, model, rev, blob)
+                    old = self.vectors.pop(key, None)
+                    if old is not None and old[0] == signature:
+                        unit = old[1]
+                    else:
+                        try:
+                            values = struct.unpack(f"<{DIMENSIONS}f", blob)
+                            unit = tuple(validate_vector(list(values)))
+                        except SemanticEmbeddingError:
+                            continue
+                    current[key] = (signature, unit)
+                    if query_vector is not None:
+                        scores.append((key, _dot(query_vector, unit)))
+        self.vectors = current
+        scores.sort(key=lambda hit: (-hit[1], hit[0]))
+        return [k for k in rows if k not in current], scores[:3]

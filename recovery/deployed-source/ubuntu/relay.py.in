@@ -1,0 +1,77 @@
+import http.server, http.client, socket, ssl, json, secrets, threading, array, sys, time
+from pathlib import Path
+cfg=json.loads(Path("settings").read_text())
+def convert(data,rate):
+    if rate==24000: return data
+    samples=array.array('h',data)
+    if sys.byteorder!='little': samples.byteswap()
+    output=array.array('h')
+    for i in range(len(samples)*24000//rate):
+        j,r=divmod(i*rate,24000)
+        a=samples[j]
+        b=samples[min(j+1,len(samples)-1)]
+        output.append(a+(b-a)*r//24000)
+    if sys.byteorder!='little': output.byteswap()
+    return output.tobytes()
+def verify(data,rate):
+    c=http.client.HTTPConnection('127.0.0.1',8091,timeout=4)
+    try:
+        c.request('POST','/identify',convert(data,rate),{'Content-Type':'application/octet-stream'})
+        r=c.getresponse()
+        if r.status!=200: raise ValueError()
+        d=json.loads(r.read(32769))
+        if d.get('ok') is not True: raise ValueError()
+        if d.get('recognized') is not True: return 'unknown'
+        p=d['speaker']
+        who=p.get('speaker_id')
+        if who in ('JARVIS_LOCAL_ec38143b53d41d9723','JARVIS_LOCAL_4134b3d815e954bde3') and p.get('display_name','').casefold()==who:
+            return who
+        return 'unknown'
+    finally: c.close()
+class Server(http.server.ThreadingHTTPServer):
+    slots=threading.BoundedSemaphore(4)
+    def verify_request(self,request,addr):
+        return addr[0]==cfg['ha'] and self.slots.acquire(False)
+    def process_request_thread(self,request,address):
+        try:
+            request.settimeout(7)
+            with tls.wrap_socket(request,server_side=True) as conn:
+                self.finish_request(conn,address)
+        except Exception: pass
+        finally:
+            self.shutdown_request(request)
+            self.slots.release()
+class Handler(http.server.BaseHTTPRequestHandler):
+    def log_message(self,*a): pass
+    def do_POST(self):
+        if not secrets.compare_digest(self.headers.get('Authorization','').encode(),('Bearer '+cfg['key']).encode()):
+            self.send_error(403)
+            return
+        try:
+            n=int(self.headers['Content-Length'])
+            if self.headers.get('Transfer-Encoding') or n<0: raise ValueError()
+            if self.path=='/loaded' and n==0:
+                Path('loaded').write_text('attached')
+                answer='ready'
+            elif self.path=='/health' and n==0:
+                answer='ready'
+            else:
+                rate=int(self.headers['X-Sample-Rate'])
+                if self.path!='/identify' or rate not in (16000,24000,48000) or n%2 or not 1<=n<=30*rate: raise ValueError()
+                buf=self.rfile.read(n)
+                if len(buf)!=n: raise ValueError()
+                answer=verify(buf,rate)
+        except Exception:
+            self.send_error(503)
+            return
+        body=answer.encode()
+        self.send_response(200)
+        self.send_header('Cache-Control','no-store')
+        self.send_header('Content-Length',str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+        if self.path=='/identify': print('voice match' if answer in ('JARVIS_LOCAL_ec38143b53d41d9723','JARVIS_LOCAL_4134b3d815e954bde3') else 'no match',flush=True)
+if __name__=='__main__':
+    tls=ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    tls.load_cert_chain('cert','priv')
+    Server((cfg['host'],cfg['port']),Handler).serve_forever()

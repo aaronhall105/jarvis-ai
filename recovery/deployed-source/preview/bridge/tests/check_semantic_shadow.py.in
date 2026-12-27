@@ -1,0 +1,118 @@
+"""Run from bridge with PYTHONPATH=. using synthetic SQLite data only."""
+import asyncio
+import os
+import tempfile
+from pathlib import Path
+from unittest.mock import patch
+
+from app.memory_engine import MemoryEngine
+from app.semantic_embeddings import DIMENSIONS
+from app.semantic_shadow import schedule_shadow, last_result
+
+
+class Fake:
+    async def embed(self, texts, *, query=False):
+        assert all("excluded" not in s.lower() for s in texts)
+        return [[1.0] + [0.0] * (DIMENSIONS - 1) for _ in texts]
+
+
+async def test_run(root):
+    os.environ.pop("JARVIS_SEMANTIC_CACHE", None)
+    e = MemoryEngine(str(root / "core.db"))
+    q = "How much RAM is installed?"
+    for owner, subject, content in [
+        ("JARVIS_LOCAL_ec38143b53d41d9723", "Server RAM", "Installed RAM is 24 GB"),
+        ("JARVIS_LOCAL_4134b3d815e954bde3", "Server RAM", "Excluded 96 GB"),
+        ("JARVIS_LOCAL_ec38143b53d41d9723", "Credential", "Excluded password"),
+    ]:
+        await e.save("general", subject, content, owner_key=owner, subject_key=owner, visibility="private")
+    original = await e.context_for(q, owner_key="JARVIS_LOCAL_ec38143b53d41d9723")
+    assert "24 GB" in original and "96 GB" not in original
+    def run(client, owner="JARVIS_LOCAL_ec38143b53d41d9723", query=q):
+        return schedule_shadow(e, owner, query, client=client)
+    fake = Fake()
+    with patch.dict(os.environ, {"JARVIS_SEMANTIC_SHADOW": "0"}):
+        assert run(fake) is None
+    with patch.dict(os.environ, {"JARVIS_SEMANTIC_SHADOW": "1"}):
+        assert run(fake, "guest") is None and run(fake, query="password") is None
+        task = run(fake)
+        assert run(fake) is None
+        result = await task
+        assert result["status"] == "ok" and result["sample"] == result["candidates"] == 1
+        assert last_result() == result and set(result) == {"ms","status","sample","candidates","best"}
+        class Down:
+            async def embed(self, *args, **kwargs):
+                raise RuntimeError("Synthetic service outage")
+        assert (await run(Down()))["status"] == "unavailable"
+        assert await e.context_for(q, owner_key="JARVIS_LOCAL_ec38143b53d41d9723") == original
+        if os.getenv("TRIAL_NOMIC") == "1":
+            result = await run(None)
+            print("Nomic", result)
+            assert result["status"] == "ok" and result["candidates"] == 1
+        class Edited(Fake):
+            async def embed(self, texts, *, query=False):
+                if query:
+                    await e.save("general", "Server RAM", "Installed RAM is 48 GB",
+                                 owner_key="JARVIS_LOCAL_ec38143b53d41d9723", subject_key="JARVIS_LOCAL_ec38143b53d41d9723", visibility="private")
+                return await super().embed(texts, query=query)
+        assert (await run(Edited()))["candidates"] == 0
+    print("PASS: flag, owner, blocked query, single task, fallback, unchanged context and revision")
+
+
+async def check_cache(root):
+    from contextlib import closing
+    from app.semantic_cache import _open
+    from app.semantic_embeddings import LocalEmbeddingClient
+    live = os.getenv("TRIAL_NOMIC") == "1"
+    backend = LocalEmbeddingClient() if live else Fake()
+    calls = []
+
+    class Meter:
+        async def embed(self, texts, *, query=False):
+            calls.append(("query" if query else "document", len(texts)))
+            return await backend.embed(texts, query=query)
+
+    path = root / "cache-test.db"
+    e = MemoryEngine(str(path))
+    a, b = "JARVIS_LOCAL_ec38143b53d41d9723", "JARVIS_LOCAL_4134b3d815e954bde3"
+    async def save(owner, size):
+        await e.save("general", "Server RAM", f"Installed RAM is {size} GB",
+                     owner_key=owner, subject_key=owner, visibility="private")
+
+    async def check(owner, docs, candidates=1):
+        calls.clear()
+        result = await schedule_shadow(e, owner, "How much RAM is installed?", client=Meter())
+        expected = ([("document", docs)] if docs else []) + ([("query", 1)] if candidates else [])
+        assert calls == expected, (calls, expected, result)
+        assert result["candidates"] == candidates and result.get("written", 0) == docs, result
+        print("Cache trial", result, calls)
+
+    await save(a, 24)
+    await save(b, 96)
+    with patch.dict(os.environ, {"JARVIS_SEMANTIC_SHADOW":"1","JARVIS_SEMANTIC_CACHE":"1"}):
+        await check(a, 1)
+        e = MemoryEngine(str(path))
+        await check(a, 0)
+        await check(b, 1)
+        await save(a, 48)
+        await check(a, 1)
+        index = _open(e)
+        with closing(index._connect()) as db, db:
+            db.execute("UPDATE embeddings SET vector=zeroblob(length(vector)) WHERE owner_key=?", (a,))
+        await check(a, 1)
+        key = e._contextual_rows_sync(a)[0]["id"]
+        assert await e.delete_by_id(key, owner_key=a)
+        await check(a, 0, 0)
+        with closing(index._connect()) as db:
+            assert db.execute("SELECT owner_key FROM embeddings").fetchall() == [(b,)]
+        await check(b, 0)
+    print("PASS: reopen, cache hits, edit, corruption repair, retirement and owner isolation")
+
+
+if __name__ == "__main__":
+    if not __debug__:
+        raise SystemExit("Tests require assertions")
+    with tempfile.TemporaryDirectory() as tmp:
+        asyncio.run(test_run(Path(tmp)))
+        assert not (Path(tmp) / "core.db.shadow").exists()
+        asyncio.run(check_cache(Path(tmp)))

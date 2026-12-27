@@ -1,0 +1,164 @@
+"""Synthetic review and semantic cache integration. No network or live database."""
+import asyncio
+import os
+import tempfile
+from pathlib import Path
+from app.memory_engine import MemoryEngine
+from app.memory_review import MemoryReviewStore, MAIN, BACK, body
+from app.semantic_cache import _open, compare_cached
+from app.semantic_candidates import _rank
+from app.semantic_embeddings import DIMENSIONS, MODEL_FINGERPRINT
+from app.semantic_indexer import eligible
+
+A, B = "JARVIS_LOCAL_ec38143b53d41d9723", "JARVIS_LOCAL_4134b3d815e954bde3"
+session = "synthetic-session"
+values = (64, 48, 32, 16, 8, 96)
+texts = {n: (BACK if n == 8 else MAIN) + " " + body(n) for n in values}
+
+
+class Probe:
+    def __init__(self, target, pause=None):
+        self.target = target
+        self.pause = pause
+        self.started = asyncio.Event()
+        self.resume = asyncio.Event()
+        self.docs = []
+
+    async def embed(self, batch, *, query):
+        if not query:
+            self.docs.extend(batch)
+        if self.pause == ("query" if query else "document"):
+            self.started.set()
+            await asyncio.wait_for(self.resume.wait(), 10)
+        out = []
+        for text in batch:
+            v = [0.0] * DIMENSIONS
+            v[values.index(self.target) if query else list(texts.values()).index(text)] = 1.0
+            out.append(v)
+        return out
+
+
+async def run(root, mode):
+    os.environ["JARVIS_SEMANTIC_FAST_SHADOW"] = "1" if mode == "fast" else "0"
+    path = str(root / "synthetic.db")
+    engine = MemoryEngine(path)
+    store = MemoryReviewStore(engine, enabled=True)
+    index = _open(engine)
+
+    async def seed(owner, title, n):
+        await engine.save("general", title, body(n), owner_key=owner,
+                          subject_key=owner, visibility="private")
+        key, = [k for k, row in eligible(engine, owner).items() if row[1] == texts[n]]
+        p = store.draft(owner, key, title, n, session)
+        assert store.decide(owner, p, True, session) == "approved"
+        return key
+
+    main = await seed(A, MAIN, 64)
+    backup = await seed(A, BACK, 8)
+    other = await seed(B, MAIN, 96)
+
+    def cached(owner, key, rev):
+        return index.get_many(owner, {key: rev}, MODEL_FINGERPRINT).get(key)
+
+    def propose(n):
+        p = store.draft(A, main, MAIN, n, session)
+        assert p and p.amount == n
+        return p
+
+    def approve(p):
+        assert store.decide(A, p, True, session) == "approved"
+        assert store.read(A, main) == p.amount
+
+    async def lookup(owner, client):
+        query = "How much RAM is in my main server?"
+        if mode == "window":
+            return await compare_cached(engine, owner, query, client), None
+        return await _rank(engine, owner, query, client)
+
+    async def verify(n, writes, owner=A):
+        client = Probe(n)
+        stats, hits = await lookup(owner, client)
+        assert stats["status"] == "ok" and stats["written"] == len(writes), stats
+        assert sorted(client.docs) == sorted(texts[x] for x in writes), client.docs
+        key = main if owner == A else other
+        expected = {main, backup} if owner == A else {other}
+        if hits is None:
+            assert stats["candidates"] == len(expected) and stats["best"] == 1.0, stats
+        else:
+            assert {k for k, _ in hits} == expected and hits[0] == (key, 1.0), hits
+        rev, text = eligible(engine, owner)[key]
+        assert text == texts[n] and cached(owner, key, rev)[values.index(n)] == 1.0
+        assert store.read(owner, key) == n
+        if mode == "fast":
+            state = engine._semantic_idle_cache
+            assert state.owner == owner and set(state.vectors) == expected
+            assert state.vectors[key][1][values.index(n)] == 1.0
+
+    await verify(96, [96], B)
+    await verify(64, [64, 8])
+    original = eligible(engine, A)
+    p = propose(48)
+    await verify(64, [])
+    assert store.decide(A, p, False, session) == "declined"
+    await verify(64, [])
+    assert eligible(engine, A) == original
+    print("PASS pending and declined edits preserve warm results")
+    approve(propose(48))
+    await verify(48, [48])
+    assert cached(A, main, original[main][0]) is None
+    stale = Probe(64)
+    stats, hits = await lookup(A, stale)
+    assert stats["status"] == "ok" and not stale.docs
+    assert (stats["best"] if hits is None else dict(hits)[main]) == 0.0
+    print("PASS approved edit replaces only the changed vector on lookup")
+
+    for stage, old, new in [("query", 48, 32), ("document", 16, 64)]:
+        if stage == "document":
+            approve(propose(old))
+        rev = eligible(engine, A)[main][0]
+        p = propose(new)
+        client = Probe(old, stage)
+        task = asyncio.create_task(lookup(A, client))
+        try:
+            await asyncio.wait_for(client.started.wait(), 5)
+            assert client.docs == ([] if stage == "query" else [texts[old]])
+            approve(p)
+        finally:
+            client.resume.set()
+        stats, hits = await asyncio.wait_for(task, 10)
+        if mode == "window":
+            assert stats["candidates"] == 1 and stats["best"] == 0.0, stats
+        else:
+            assert stats["status"] == "changed" and hits == [], (stats, hits)
+        assert cached(A, main, rev) is None
+        await verify(new, [new])
+        print("PASS edit during", stage, "embedding excludes stale result and recovers")
+
+    engine = MemoryEngine(path)
+    store = MemoryReviewStore(engine, enabled=True)
+    await verify(64, [])
+    assert eligible(engine, A)[backup] == original[backup]
+    assert store.read(A, backup) == 8 and store.read(B, main) is None
+    await verify(96, [], B)
+    print("PASS cache reuse after reopening, backup and second owner preserved")
+    rev = eligible(engine, A)[main][0]
+    assert await engine.delete_by_id(main, owner_key=A)
+    assert store.read(A, main) is None
+    client = Probe(64)
+    stats, hits = await lookup(A, client)
+    assert stats["status"] == "ok" and not client.docs
+    if hits is None:
+        assert stats["candidates"] == 1 and stats["best"] == 0.0
+    else:
+        assert hits == [(backup, 0.0)], hits
+    assert cached(A, main, rev) is None
+    print("PASS retirement excludes the main record and clears its cached revision")
+
+
+if __name__ == "__main__":
+    if not __debug__:
+        raise SystemExit("Assertions required")
+    for mode in ("window", "full", "fast"):
+        print("=== Synthetic cache mode", mode, "===")
+        with tempfile.TemporaryDirectory() as tmp:
+            asyncio.run(run(Path(tmp), mode))

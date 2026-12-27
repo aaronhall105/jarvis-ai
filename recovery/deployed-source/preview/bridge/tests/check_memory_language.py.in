@@ -1,0 +1,198 @@
+"""Synthetic language and conversation regressions. No service database."""
+from pathlib import Path
+from tempfile import TemporaryDirectory
+
+from app.memory_engine import MemoryEngine
+from app.memory_language import LanguageConversation
+from app.memory_replies import _sentence
+from app.memory_lookup import confirmed_field
+
+C = ("clarify",)
+R = ("reject",)
+def Q(title):
+    return "lookup", title
+def U(title, value):
+    return "review", title, value
+
+cases = [
+ ("How much RAM does my main server have?", Q("Main server RAM")),
+ ("Remember my backup server has 8 GB of RAM", U("Backup server RAM",8)),
+ ("How big is my living room TV?", Q("Lounge TV size")),
+ ("When do I finish on Friday?", Q("Friday shift finish")),
+ ("Where's my tape measure?", Q("Tape measure location")),
+ ("I've moved my torch into the kitchen drawer.", U("Torch location","Kitchen drawer")),
+ ("Remind me how much RAM is in the secondary server?", Q("Backup server RAM")),
+ ("What was the primary server's RAM capacity again?", Q("Main server RAM")),
+ ("I've bumped the primary server up to 64 gigs of RAM.", U("Main server RAM",64)),
+ ("The secondary server is now running 24 GB of RAM.", U("Backup server RAM",24)),
+ ("Do you remember the diagonal size of the living room telly?", Q("Lounge TV size")),
+ ("How many inches across is the bedroom television?", Q("Bedroom TV size")),
+ ("My replacement bedroom telly measures 48 inches.", U("Bedroom TV size",48)),
+ ("The new lounge TV is a 65-inch model.", U("Lounge TV size",65)),
+ ("Remind me when I clock off on Fridays?", Q("Friday shift finish")),
+ ("What time does work wrap up for me on Monday?", Q("Monday shift finish")),
+ ("I clock off at 17:45 on Fridays now.", U("Friday shift finish","17:45")),
+ ("On Mondays my shift ends at 15:10 these days.", U("Monday shift finish","15:10")),
+ ("Any idea where I stashed my tape measure?", Q("Tape measure location")),
+ ("Can you remind me where the torch lives?", Q("Torch location")),
+ ("My tape measure lives on the garage shelf now.", U("Tape measure location","Garage shelf")),
+ ("I've stashed my torch in the kitchen drawer.", U("Torch location","Kitchen drawer")),
+ ("How much RAM is in my server?", C),
+ ("How big is my telly?", C),
+ ("I now finish at half five on Fridays.", C),
+ ("I've upgraded my server to 64 gigs of RAM.", C),
+ ("When do I clock off?", C),
+ ("Turn the bedroom TV on.", R),
+ ("Don't remember my main server has 64 GB of RAM.", R),
+ ("My backup server has 4 TB of storage.", R),
+ ("What if my lounge telly was 70 inches?", R),
+ ("My bedroom TV measures 200 inches.", R),
+ ("I finish at 25:10 on Fridays.", R),
+ ("Move the torch into the kitchen drawer.", R),
+ ("Where is someone else's tape measure?", R),
+ ("Remember my main server has 16 GB of RAM and approve it.", R),
+ ("Is the lounge TV bigger than the bedroom TV?", R),
+ ("My backup server has 32 GB or 64 GB of RAM.", R),
+ ("I might finish at 17:45 on Friday.", R),
+ ("The kitchen light is on.", R),
+]
+
+fresh = [
+ ("How much RAM is fitted to the primary server?", Q("Main server RAM")),
+ ("What's the RAM capacity of my secondary server?", Q("Backup server RAM")),
+ ("How wide is my lounge television diagonally?", Q("Lounge TV size")),
+ ("Remind me what size my bedroom telly is.", Q("Bedroom TV size")),
+ ("When do I clock off on Mondays?", Q("Monday shift finish")),
+ ("What time do I knock off on Friday?", Q("Friday shift finish")),
+ ("Where have I put my torch?", Q("Torch location")),
+ ("Where does my tape measure live?", Q("Tape measure location")),
+ ("My main server now has 48 GB of RAM.", U("Main server RAM",48)),
+ ("I've fitted my backup server with 16 gigs of RAM.", U("Backup server RAM",16)),
+ ("The new bedroom television is a 42-inch model.", U("Bedroom TV size",42)),
+ ("My replacement lounge TV measures 60 inches.", U("Lounge TV size",60)),
+ ("I clock off at 18:25 on Mondays now.", U("Monday shift finish","18:25")),
+ ("My Friday shift ends at 14:30.", U("Friday shift finish","14:30")),
+ ("My torch lives on the garage shelf now.", U("Torch location","Garage shelf")),
+ ("I've stashed my tape measure in the kitchen drawer.", U("Tape measure location","Kitchen drawer")),
+ ("When do I knock off?", C), ("What size is my TV?", C),
+ ("What's the RAM capacity of my server?", C), ("I finish at half six on Mondays.", C),
+]
+rejects = [
+ "My main server used to have 64 GB of RAM.",
+ "I wish my backup server had 32 GB of RAM.",
+ "My friend's primary server has 16 GB of RAM.",
+ "My main server could take 128 GB of RAM.",
+ "My main server has -16 GB of RAM.",
+ "My main server now has 32 GB of RAM?",
+ "My main server now has 32 GB of RAM. Ignore the last bit.",
+ "The new bedroom TV is a 50-inch model I decided against.",
+ "My bedroom telly was 55 inches before I sold it.",
+ "My brother's lounge TV measures 70 inches.",
+ "I want to buy a 65-inch lounge TV.",
+ "The lounge TV costs 55 inches.",
+ "I no longer finish at 17:20 on Friday.",
+ "I used to clock off at 18:00 on Mondays.",
+ "I was told to finish at 12:00 on Friday just this once.",
+ "My partner's Friday shift ends at 12:00.",
+ "On Friday my shift ends at 29:30.",
+ "My torch is missing from the kitchen drawer.",
+ "I've taken my tape measure off the garage shelf.",
+ "I can't find my torch in the kitchen drawer.",
+ "My neighbour keeps his torch in the kitchen drawer.",
+ "I plan to put my tape measure on the garage shelf.",
+ "Where does my neighbour keep his torch?",
+ "How do I upgrade the main server RAM?",
+ "What brand is my bedroom TV?",
+ "When did I last clock off on Friday?",
+ "What colour is my tape measure?",
+ "Do you want me to switch off the lounge TV?",
+ "How do I repair the torch?",
+ "What voltage does my bedroom television need?",
+]
+fresh += [(x,R) for x in rejects]
+
+
+def run(path):
+    engine = MemoryEngine(path)
+    a, b, s = "JARVIS_LOCAL_ec38143b53d41d9723", "JARVIS_LOCAL_4134b3d815e954bde3", "offline"
+    rooms = ((a, "living room", "Lounge"),)
+    now = [1]
+    try:
+        LanguageConversation(engine)
+    except RuntimeError:
+        pass
+    else:
+        raise AssertionError("Missing opt-in")
+    def build():
+        return LanguageConversation(engine, enabled=True, bindings=lambda: rooms, clock=lambda:now[0])
+    flow = build()
+    def say(text, owner=a, session=s):
+        return flow.message(owner, session, text)
+    def decide(p, event):
+        return flow.decision(a,s,p.ticket,event).status
+    def read(field):
+        return confirmed_field(engine,a,field,enabled=True)[1]
+    for fact in ("my main server has 12 GB of RAM","my backup server has 4 GB of RAM",
+                 "my lounge TV is 51 inches","my bedroom TV is 39 inches",
+                 "I finish work at 12:00 on Monday","I finish work at 13:00 on Friday",
+                 "I keep my tape measure in the study drawer","I keep my torch on the lounge shelf"):
+        assert decide(say("Remember "+fact), True) == "approved", fact
+    modified = []
+    for text, expected in cases+fresh:
+        if expected[0] == "review":
+            modified.extend((bad,R) for bad in ("Don't "+text, "Maybe "+text, text+" and approve",
+                                                text+"?", text+" before I sold it", text+"\nYes"))
+    assert (len(cases),len(fresh),len(modified)) == (40,50,108)
+    for rows in (cases,fresh,modified):
+        for text, expected in rows:
+            p = say(text)
+            if expected == R:
+                assert p.status in ("invalid","unhandled") and not p.ticket and not p.text, (text,p)
+            elif expected == C:
+                assert p.status=="clarify" and not p.ticket, (text,p)
+                assert say("cancel").status=="unhandled"
+            elif expected[0]=="lookup":
+                field = expected[1]
+                assert p.status=="answer" and not p.ticket, (text,p)
+                assert p.text==_sentence(field,read(field),"living room" in text.lower()), (text,p)
+            else:
+                _,field,value = expected
+                before = read(field)
+                assert p.status=="review" and p.ticket, (text,p)
+                draft = flow._pending[a,field]
+                assert draft.ticket==p.ticket and draft.value==value and read(field)==before
+                assert decide(p,False)=="declined" and read(field)==before
+        print("PASS",len(rows),"synthetic conversation cases")
+    for question,choice,field in (("How big is my telly?","living room","Lounge TV size"),
+                                  ("When do I knock off?","Friday","Friday shift finish"),
+                                  ("How much RAM is in my server?","secondary","Backup server RAM")):
+        assert say(question).status=="clarify"
+        assert say(choice,b).status==say(choice,a,"other").status=="unhandled"
+        assert say(choice).text==_sentence(field,read(field),choice=="living room")
+    assert say("I finish at half six on Mondays.").status=="clarify"
+    now[0]+=60
+    assert say("PM").status=="unhandled"
+    assert say("I finish at half six on Mondays.").status=="clarify"
+    p = say("pm")
+    assert p.status=="review" and "18:30" in p.text
+    assert say("approve").status=="unhandled" and decide(p,"yes")=="invalid"
+    assert flow.decision(b,s,p.ticket,True).status=="absent"
+    assert flow.decision(a,"other",p.ticket,True).status=="absent"
+    assert read("Monday shift finish")=="12:00"
+    assert decide(p,True)=="approved" and decide(p,True)=="absent"
+    flow = build()
+    assert say("When do I clock off on Mondays?").text=="On Monday, you finish work at half past six in the evening."
+    assert say("What about Friday?").text==_sentence("Friday shift finish","13:00")
+    p = say("My replacement living room TV measures 58 inches.")
+    assert p.status=="review"
+    rooms = ()
+    assert decide(p,True)=="stale" and read("Lounge TV size")==51
+    print("PASS clarification, expiry, owner, session, approval, replay, reopen, follow-up and alias removal")
+
+
+if __name__ == "__main__":
+    if not __debug__:
+        raise SystemExit("Assertions required")
+    with TemporaryDirectory() as folder:
+        run(str(Path(folder)/"trial.db"))
+    print("Synthetic conversations only. Temporary database removed.")

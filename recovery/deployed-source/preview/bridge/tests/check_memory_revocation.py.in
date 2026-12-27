@@ -1,0 +1,231 @@
+"""In-process HTTP trial. Opaque credentials from a simulated login provider."""
+import asyncio
+import json
+import secrets
+import sqlite3
+from contextlib import closing
+from tempfile import TemporaryDirectory
+from app.memory_engine import MemoryEngine
+from app.memory_signed import READ, DRAFT, DECIDE
+from app.personal_request_auth import sign_request
+from app.personal_replay_store import PersonalReplayStore
+from app.identity_policy import Permission
+
+if not __debug__:
+    raise RuntimeError("Assertions required")
+routes = {"read": READ, "draft": DRAFT, "decision": DECIDE}
+from app.memory_http import PREFIX as prefix
+from app.memory_revocation import MemoryPolicy, SharedMemorySessions
+
+async def trial(root):
+    a,b = "a"*32,"b"*32
+
+    accounts, tickets, sid = {}, {}, {}
+    offline = set()
+    def resolve(c):
+        if c in offline:
+            raise RuntimeError("synthetic outage")
+        return accounts.get(c)
+
+    key,ui = secrets.token_bytes(32),secrets.token_bytes(32)
+    clock = [500]
+    db = root+"/synthetic.db"
+    import subprocess, sys
+    from pathlib import Path
+    policy=Path(root)/"policy.db"
+    store=MemoryPolicy(policy)
+    store.provision()
+    try:
+        store.provision()
+    except FileExistsError:
+        pass
+    else:
+        raise AssertionError("Existing policy overwritten")
+    connect=store._connect
+    for bad in ([Permission.MEMORY_WRITE],["memory.read"],[Permission.ADMIN]):
+        try:
+            store.replace(a,bad)
+        except ValueError:
+            continue
+        raise AssertionError("Invalid rights")
+    assert store.current(a) is None
+    def update(subject,access):
+        subprocess.run([sys.executable,"-B","-c","""
+from app.memory_revocation import MemoryPolicy, Permission
+import sys
+rights=[Permission.MEMORY_READ,Permission.MEMORY_WRITE]
+MemoryPolicy(sys.argv[1]).replace(sys.argv[2],rights[:int(sys.argv[3])])
+""",str(policy),subject,str(("off","read","both").index(access))],check=True,timeout=20)
+    def Worker(enabled=True):
+        return SharedMemorySessions(MemoryPolicy(policy),MemoryEngine(db),{a:"JARVIS_LOCAL_ec38143b53d41d9723",b:"JARVIS_LOCAL_4134b3d815e954bde3"},
+                    resolve,PersonalReplayStore(root+"/nonces.db"),key,ui,
+                    enabled=enabled,clock=lambda:clock[0],lifetime=30)
+    for flag in (1,False,"true",None):
+        try:
+            Worker(flag)
+        except RuntimeError:
+            continue
+        raise AssertionError("Enabled without opt-in")
+    print("PASS explicit opt-in, exclusive provisioning, missing subject and invalid grants")
+    update(a,"both")
+    update(b,"read")
+    left,right=Worker(),Worker()
+    app=left
+    def login(subject):
+        c=object()
+        accounts[c]=subject
+        token,sid[c]=app.issue(c)
+        tickets[token]=c
+        return token
+    phone,watch,other=login(a),login(a),login(b)
+    async def post(token,action,data,code=200,mime=b"application/json",query=b"",extra=(),method="POST",scheme="https",state=None,interrupt=None):
+        raw = data if isinstance(data,bytes) else json.dumps(data).encode()
+        scope = dict(type="http",asgi={"version":"3.0"},http_version="1.1",
+                     scheme=scheme,server=("trial.invalid",443),client=("test",1),
+                     method=method,path=prefix+action,root_path="",query_string=query,
+                     headers=[(b"content-type",mime),*extra],state=state or {})
+        if token is not None:
+            scope["headers"].append((b"authorization",token))
+        incoming = iter([dict(type="http.request",body=raw[:7],more_body=True),
+                         dict(type="http.request",body=raw[7:],more_body=False)])
+        sent = []
+        async def receive():
+            nonlocal interrupt
+            if interrupt:
+                interrupt()
+                interrupt = None
+            return next(incoming,{"type":"http.disconnect"})
+        async def send(event):
+            sent.append(event)
+        await app(scope,receive,send)
+        assert sent[0]["status"] in (code if isinstance(code,tuple) else (code,)),(action,code,sent[0]["status"])
+        result=json.loads(b"".join(x.get("body",b"") for x in sent))
+        assert dict(sent[0]["headers"])[b"cache-control"] == b"no-store"
+        if sent[0]["status"] == 503:
+            assert result == {"status":"unavailable"}
+        elif sent[0]["status"] != 200:
+            assert result == {"status":"denied"}
+        return result
+
+    def msg(c,text,action="read",**extra):
+        c = tickets[c]
+        return sign_request(key,accounts[c],routes[action],dict(session=sid[c],text=text,**extra))
+    def button(c,review,choice=True,signer=ui,**extra):
+        c = tickets[c]
+        body=dict(session=sid[c],ticket=review["ticket"],preview=review["text"],approved=choice)
+        body.update(extra)
+        return sign_request(signer,accounts[c],DECIDE,body)
+    def snapshot():
+        with closing(sqlite3.connect(db)) as conn:
+            return list(conn.iterdump())
+
+    save="Remember my bedroom TV is 55 inches"
+    ask="How big is my bedroom TV?"
+    first=snapshot()
+
+    forged={"memory_connection":tickets[phone]}
+    for bad in (None,b"",b"Bearer unknown",phone+b" ",sid[tickets[phone]].encode()):
+        await post(bad,"draft",msg(phone,save,"draft"),401,state=forged)
+    await post(phone,"read",msg(phone,ask),401,scheme="http")
+    await post(phone,"read",msg(phone,ask),401,extra=[(b"authorization",phone)])
+    await post(other,"draft",msg(phone,save,"draft"),403,state=forged,extra=[(b"x-user-id",a.encode())])
+    assert snapshot()==first
+    print("PASS missing, invalid and duplicate credentials, HTTP scheme and conflicting identity state")
+    review=await post(phone,"draft",msg(phone,save,"draft"))
+    assert review["status"]=="review"
+    drafted=snapshot()
+    assert [line for line in drafted if not line.startswith('INSERT INTO "memory_first_save_tickets"')]==first
+    assert await post(watch,"read",msg(watch,ask))=={"status":"unsupported"}
+    await post(watch,"decision",button(phone,review),403)
+    await post(other,"decision",button(phone,review),403)
+    assert snapshot()==drafted
+    event=button(phone,review)
+    assert await post(phone,"decision",event)=={"status":"approved"}
+    await post(phone,"decision",event,403)
+    expected={"status":"answer","text":"Your bedroom TV is 55 inches."}
+    assert await post(watch,"read",msg(watch,ask))==expected
+    assert await post(other,"read",msg(other,ask),state=forged)=={"status":"unsupported"}
+    print("PASS separate requests, phone-only ticket, replay refusal, same-owner recall and other-owner isolation")
+    saved=snapshot()
+    edit=save.replace("55","65")
+    after_draft=None
+    async def pending(token):
+        nonlocal after_draft
+        change=await post(token,"draft",msg(token,edit,"draft"))
+        assert change["status"]=="review"
+        after_draft=snapshot()
+        assert [line for line in after_draft if not line.startswith('INSERT INTO "memory_review_drafts"')]==saved
+        return button(token,change)
+    old=await pending(phone)
+    app=right
+    second=login(a)
+    assert await post(second,"read",msg(second,ask))==expected
+    await post(phone,"decision",old,401)
+    update(a,"off")
+    await post(second,"read",msg(second,ask),401)
+    app=left
+    await post(phone,"decision",old,401)
+    await post(watch,"read",msg(watch,ask),401)
+    assert await post(other,"read",msg(other,ask))=={"status":"unsupported"}
+    for worker in (left,right,Worker()):
+        c=object()
+        accounts[c]=a
+        assert worker.issue(c) is None
+    assert snapshot()==after_draft
+    print("PASS external policy change blocked both instances, pending approval and new login on a fresh instance")
+    update(a,"both")
+    phone,watch=login(a),login(a)
+    event=await pending(phone)
+    await post(phone,"decision",event,403,interrupt=lambda:update(a,"read"))
+    assert snapshot()==after_draft
+    # No watch request between loss and restoration of rights.
+    update(a,"both")
+    await post(watch,"read",msg(watch,ask),401)
+    await post(phone,"decision",event,401)
+    print("PASS downgrade during request and restoration between requests both invalidate old sessions")
+    update(a,"read")
+    for app in (left,right):
+        ro=login(a)
+        assert await post(ro,"read",msg(ro,ask))==expected
+        await post(ro,"draft",msg(ro,edit,"draft"),403)
+    assert snapshot()==after_draft
+    print("PASS fresh read-only sessions on both instances, unchanged approved memory")
+    update(a,"both")
+    phone=login(a)
+    event=await pending(phone)
+    with closing(connect()) as lock:
+        lock.execute("BEGIN IMMEDIATE")
+        try:
+            await post(phone,"decision",event,503)
+        finally:
+            lock.rollback()
+    assert snapshot()==after_draft
+    moved=policy.with_suffix(".offline")
+    policy.rename(moved)
+    try:
+        await post(phone,"decision",event,401)
+        assert not policy.exists()
+    finally:
+        moved.rename(policy)
+    await post(phone,"decision",event,401)
+    assert snapshot()==after_draft
+    print("PASS locked and missing policy store withheld approval, no automatic database recreation")
+    fresh=login(a)
+    assert await post(fresh,"read",msg(fresh,ask))==expected
+    assert snapshot()==after_draft
+    print("PASS recovery with fresh credentials preserved the original approved value")
+    app.revoke(tickets[fresh])
+    await post(fresh,"read",msg(fresh,ask),401)
+    one=login(a)
+    update(a,"both")
+    await post(one,"read",msg(one,ask),401)
+    two=login(a)
+    assert await post(two,"read",msg(two,ask))==expected
+    with closing(connect()) as con, con:
+        con.execute("UPDATE grants SET revision='invalid' WHERE subject=?",(a,))
+    await post(two,"read",msg(two,ask),401)
+    assert snapshot()==after_draft
+    print("PASS local logout, unchanged rights with new revision and malformed policy")
+    print("Two simulated ASGI instances and separate policy writer processes only.")
+with TemporaryDirectory() as root:
+    asyncio.run(trial(root))

@@ -1,0 +1,240 @@
+"""Bounded local semantic embedding client."""
+
+import asyncio
+import math
+
+import httpx
+
+
+MODEL = "nomic-embed-text:latest"
+MODEL_FINGERPRINT = (
+    "sha256:0a109f422b47e3a30ba2b10eca18548e"
+    "944e8a23073ee3f3e947efcf3c45e59f"
+)
+
+DIMENSIONS = 768
+ENDPOINT = "http://127.0.0.1:11434/api/embed"
+MAX_BATCH = 16
+MAX_TEXT_LENGTH = 2500
+MAX_RESPONSE_BYTES = 1048576
+
+
+class SemanticEmbeddingError(RuntimeError):
+    """Local embedding generation failed."""
+
+
+def validate_vector(value):
+    """Validate and normalise a model embedding."""
+
+    if not isinstance(value, list):
+        raise SemanticEmbeddingError("Invalid embedding")
+
+    if len(value) != DIMENSIONS:
+        raise SemanticEmbeddingError("Invalid dimensions")
+
+    if any(
+        type(item) not in (int, float)
+        or not math.isfinite(item)
+        for item in value
+    ):
+        raise SemanticEmbeddingError("Invalid vector value")
+
+    norm = math.sqrt(sum(item * item for item in value))
+
+    if not math.isfinite(norm) or norm <= 0:
+        raise SemanticEmbeddingError("Invalid vector norm")
+
+    return tuple(item / norm for item in value)
+
+
+def cosine_similarity(first, second):
+    """Compare validated unit vectors."""
+
+    if len(first) != DIMENSIONS:
+        raise SemanticEmbeddingError("Invalid first vector")
+
+    if len(second) != DIMENSIONS:
+        raise SemanticEmbeddingError("Invalid second vector")
+
+    score = sum(a * b for a, b in zip(first, second))
+
+    if not math.isfinite(score):
+        raise SemanticEmbeddingError("Invalid similarity")
+
+    return max(-1.0, min(1.0, score))
+
+
+class LocalEmbeddingClient:
+    """Generate embeddings using a fixed local endpoint."""
+
+    def __init__(self):
+        self._lock = asyncio.Lock()
+
+
+    async def verify_model(self, client):
+        """Reject unexpected embedding model revisions."""
+
+        async with client.stream(
+            "GET",
+            "http://127.0.0.1:11434/api/tags",
+        ) as response:
+            response.raise_for_status()
+
+            body = bytearray()
+
+            async for chunk in response.aiter_bytes():
+                body.extend(chunk)
+
+                if len(body) > MAX_RESPONSE_BYTES:
+                    raise SemanticEmbeddingError(
+                        "Model inventory too large"
+                    )
+
+        import json
+
+        data = json.loads(body)
+
+        if not isinstance(data, dict):
+            raise SemanticEmbeddingError(
+                "Invalid model inventory"
+            )
+
+        models = data.get("models")
+
+        if not isinstance(models, list):
+            raise SemanticEmbeddingError(
+                "Invalid model inventory"
+            )
+
+        matches = [
+            model for model in models
+            if isinstance(model, dict)
+            and model.get("name") == MODEL
+        ]
+
+        if len(matches) != 1:
+            raise SemanticEmbeddingError(
+                "Expected model unavailable"
+            )
+
+        digest = matches[0].get("digest")
+
+        if not isinstance(digest, str):
+            raise SemanticEmbeddingError(
+                "Invalid model fingerprint"
+            )
+
+        if not digest.startswith("sha256:"):
+            digest = "sha256:" + digest
+
+        if digest != MODEL_FINGERPRINT:
+            raise SemanticEmbeddingError(
+                "Embedding model fingerprint mismatch"
+            )
+
+        return digest
+
+    async def embed(self, texts, *, query=False):
+        if not isinstance(texts, (list, tuple)):
+            raise SemanticEmbeddingError("Invalid input")
+
+        if not 1 <= len(texts) <= MAX_BATCH:
+            raise SemanticEmbeddingError("Invalid batch size")
+
+        if any(
+            not isinstance(text, str)
+            or not text.strip()
+            or len(text) > MAX_TEXT_LENGTH
+            for text in texts
+        ):
+            raise SemanticEmbeddingError("Invalid text")
+
+        prefix = (
+            "search_query: " if query
+            else "search_document: "
+        )
+
+        payload = {
+            "model": MODEL,
+            "input": [prefix + text for text in texts],
+            "truncate": False,
+            "keep_alive": "5m",
+        }
+
+        async with self._lock:
+            try:
+                async with asyncio.timeout(5):
+                    async with httpx.AsyncClient(
+                        **_relay_options(),
+                        timeout=httpx.Timeout(4, connect=1),
+                        trust_env=False,
+                        follow_redirects=False,
+                    ) as client:
+                        await self.verify_model(client)
+                        async with client.stream(
+                            "POST",
+                            ENDPOINT,
+                            json=payload,
+                        ) as response:
+                            response.raise_for_status()
+
+                            body = bytearray()
+
+                            async for chunk in response.aiter_bytes():
+                                body.extend(chunk)
+
+                                if len(body) > MAX_RESPONSE_BYTES:
+                                    raise SemanticEmbeddingError(
+                                        "Response too large"
+                                    )
+
+                        await self.verify_model(client)
+
+                import json
+
+                data = json.loads(body)
+
+                if not isinstance(data, dict):
+                    raise SemanticEmbeddingError(
+                        "Invalid response"
+                    )
+
+                vectors = data.get("embeddings")
+
+                if not isinstance(vectors, list):
+                    raise SemanticEmbeddingError(
+                        "Missing embeddings"
+                    )
+
+                if len(vectors) != len(texts):
+                    raise SemanticEmbeddingError(
+                        "Invalid embedding count"
+                    )
+
+                return [
+                    validate_vector(vector)
+                    for vector in vectors
+                ]
+
+            except (
+                httpx.HTTPError,
+                TimeoutError,
+                ValueError,
+                OverflowError,
+            ) as exc:
+                raise SemanticEmbeddingError(
+                    "Local embedding unavailable"
+                ) from exc
+
+
+def _relay_options():
+    """Use the fixed container socket only when explicitly selected."""
+    import os
+    import httpx
+
+    mode = os.environ.get("JARVIS_SEMANTIC_RELAY", "0")
+    if mode == "0":
+        return {}
+    if mode != "1":
+        raise SemanticEmbeddingError("Invalid semantic relay setting")
+    return {"transport": httpx.AsyncHTTPTransport(uds="/relay/nomic.sock", trust_env=False)}

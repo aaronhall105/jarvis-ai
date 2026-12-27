@@ -1,0 +1,125 @@
+"""Opt-in, single-process development adapter for disposable memory only.
+
+The server owns opaque connection handles and supplies resolve(connection)
+and consume(event, connection, subject, ticket). The first returns a verified,
+stable subject or None. The second verifies a separate review action, consumes
+it once and returns exactly True, False or None (invalid). Both callbacks must
+be local and non-reentrant. Never derive these results from chat or names.
+"""
+from dataclasses import dataclass
+from threading import Lock
+from uuid import uuid4
+
+from .memory_conversation import Turn
+from .memory_gateway import MemoryGateway
+from .memory_review import _clock
+
+
+@dataclass(repr=False)
+class _Session:
+    connection: object
+    subject: str
+    owner: str
+    key: str
+    expires: int
+    gateway: MemoryGateway
+
+
+class MemoryBinding:
+    def __init__(self, engine, classify, owners, resolve, consume, *, enabled=False,
+                 lifetime=120, clock=_clock, bindings=lambda: ()):
+        if enabled is not True:
+            raise RuntimeError("Memory binding disabled")
+        if type(lifetime) is not int or lifetime <= 0:
+            raise ValueError("Invalid session lifetime")
+        if not all(map(callable, (classify, resolve, consume, clock, bindings))):
+            raise TypeError("Local providers required")
+        self._owners = {}
+        for subject, owner in owners:
+            if (type(subject) is not str or not subject or not subject.isprintable()
+                    or subject != subject.strip() or subject in self._owners
+                    or type(owner) is not str or owner not in engine.HOUSEHOLD_USERS
+                    or owner in self._owners.values()):
+                raise ValueError("Invalid or ambiguous owner mapping")
+            self._owners[subject] = owner
+        self._resolve, self._consume = resolve, consume
+        self._clock, self._lifetime = clock, lifetime
+        self._sessions = {}
+        self._lock = Lock()
+        self._new = lambda: MemoryGateway(engine, classify, enabled=True,
+                                         clock=clock, bindings=bindings)
+
+    def _subject(self, connection):
+        try:
+            value = self._resolve(connection)
+        except Exception:
+            return None
+        return value if type(value) is str and value in self._owners else None
+
+    def open(self, connection):
+        """Use a fresh server object per connection. Reopening rotates its session."""
+        if type(connection) is not object:
+            return None
+        with self._lock:
+            now = self._clock()
+            for handle, session in list(self._sessions.items()):
+                if session.connection is connection or now >= session.expires:
+                    del self._sessions[handle]
+            subject = self._subject(connection)
+            if subject is None:
+                return None
+            handle = object()
+            self._sessions[handle] = _Session(connection, subject, self._owners[subject],
+                                              uuid4().hex, now + self._lifetime, self._new())
+            return handle
+
+    def close(self, handle):
+        if type(handle) is object:
+            with self._lock:
+                self._sessions.pop(handle, None)
+
+    def revoke(self, subject):
+        if type(subject) is str:
+            with self._lock:
+                self._owners.pop(subject, None)
+                for handle, session in list(self._sessions.items()):
+                    if session.subject == subject:
+                        del self._sessions[handle]
+
+    def _active(self, handle):
+        session = self._sessions.get(handle) if type(handle) is object else None
+        if session and (self._subject(session.connection) != session.subject
+                        or self._clock() >= session.expires):
+            del self._sessions[handle]
+            return None
+        return session
+
+    def message(self, handle, body, *, final=False, pending=None, allow_general=False):
+        """Only text comes from the client. Keyword arguments are server policy."""
+        if (type(body) is not dict or list(body) != ["text"] or type(body["text"]) is not str
+                or final is not True or pending is not False or type(allow_general) is not bool):
+            return Turn("blocked")
+        with self._lock:
+            session = self._active(handle)
+            if not session:
+                return Turn("blocked")
+            return session.gateway.message(session.owner, session.key, body["text"],
+                                           verified=True, final=True, pending=False,
+                                           allow_general=allow_general)
+
+    def decision(self, handle, ticket, event):
+        """Only the independent event provider can supply the decision."""
+        if type(ticket) is not str or not ticket or type(event) is not object:
+            return Turn("blocked")
+        with self._lock:
+            session = self._active(handle)
+            if not session:
+                return Turn("blocked")
+            try:
+                result = self._consume(event, session.connection, session.subject, ticket)
+            except Exception:
+                return Turn("blocked")
+            if type(result) is not bool or self._active(handle) is not session:
+                return Turn("blocked")
+            return session.gateway.decision(session.owner, session.key, ticket, result,
+                                            verified=True, trusted_event=True)

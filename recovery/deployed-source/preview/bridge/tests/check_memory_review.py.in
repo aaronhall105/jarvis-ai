@@ -1,0 +1,266 @@
+"""Test-only prototype. No live application integration or user data.
+Run with PYTHONPATH pointing to bridge. Use --demo for a terminal walkthrough.
+The identities and sessions are synthetic. Only two RAM fields are supported.
+"""
+import re
+from dataclasses import replace
+import asyncio, secrets, tempfile, sqlite3, threading
+from contextlib import closing
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+from app.memory_engine import MemoryEngine
+from app.semantic_indexer import eligible
+from app import memory_review
+from app.memory_review import MAIN, BACK, body, MemoryReviewStore
+
+A,B="JARVIS_LOCAL_ec38143b53d41d9723","JARVIS_LOCAL_4134b3d815e954bde3"
+
+
+def check_disabled(root):
+    engine = MemoryEngine(str(root/"disabled.db"))
+    def schema():
+        with closing(engine._connect()) as db:
+            return list(map(tuple, db.execute("SELECT * FROM sqlite_master ORDER BY name")))
+    before = schema()
+    for kwargs in ({}, {"enabled": False}, {"enabled": 1}, {"enabled": "true"}):
+        try:
+            MemoryReviewStore(engine, **kwargs)
+        except RuntimeError as exc:
+            assert str(exc) == "Memory review is disabled"
+        else:
+            raise AssertionError("Unexpected activation")
+    check("disabled by default and schema unchanged", before == schema())
+
+
+class Trial(MemoryReviewStore):
+    """Adapt the original deterministic test times to a per-thread clock."""
+    def __init__(self, root):
+        self.times = threading.local()
+        super().__init__(MemoryEngine(str(root/"synthetic.db")), enabled=True,
+                         clock=lambda: self.times.now)
+
+    def draft(self, owner, item, title, n, now, session):
+        self.times.now = now
+        return super().draft(owner, item, title, n, session)
+
+    def decide(self, owner, review, yes, now, session):
+        self.times.now = now
+        return super().decide(owner, review, yes, session)
+
+
+def check(label,ok):
+    if not ok:
+        raise AssertionError(label)
+    print("PASS",label,flush=True)
+
+async def run(root):
+    t=Trial(root)
+    # These stand in for session IDs supplied by an authenticated caller.
+    phone="synthetic-phone"
+    watch="synthetic-watch"
+    async def seed(owner,title,n):
+        await t.e.save("general",title,body(n),owner_key=owner,subject_key=owner,visibility="private")
+        return next(i for i,v in eligible(t.e,owner).items() if v[1]==title+" "+body(n))
+    i=await seed(A,MAIN,64)
+    j=await seed(B,MAIN,96)
+    k=await seed(A,BACK,8)
+    for owner,item,title,n in [(A,i,MAIN,64),(B,j,MAIN,96),(A,k,BACK,8)]:
+        assert t.decide(owner,t.draft(owner,item,title,n,0,phone),True,1,phone)=="approved"
+    def snapshot():
+        with closing(t.e._connect()) as db:
+            return [tuple(r) for r in db.execute("SELECT * FROM memories ORDER BY id")],eligible(t.e,A)
+    old=snapshot()
+    def unchanged():
+        return old==snapshot() and t.read(A,i)==64
+    def propose(n=48):
+        return t.draft(A,i,MAIN,n,100,phone)
+    p=propose()
+    check("preview identifies owner, field, previous and new value",
+          p.display()=="JARVIS_LOCAL_ec38143b53d41d9723 | Main server RAM | Confirmed capacity 64 GB -> Confirmed capacity 48 GB")
+    check("token alone insufficient",t.decide(A,p.token,True,101,phone)=="invalid")
+    check("other session blocked",t.decide(A,p,True,101,watch)=="absent")
+    for field,value in (("previous",body(96)),("amount",32),("deadline",999),("title",BACK),
+                        ("item",k),("rev","bad"),("token","bad"),("tag",b"bad")):
+        changed=replace(p,**{field:value})
+        check("altered review "+field,t.decide(A,changed,True,101,phone)=="invalid" and unchanged())
+    check("altered session",t.decide(A,replace(p,session=watch),True,101,watch)=="invalid")
+    check("original review still usable",t.decide(A,p,False,102,phone)=="declined")
+    for field,value in (("amount",32),("deadline",999),("title",BACK),("item",k),("rev","bad")):
+        p=propose()
+        with closing(t.e._connect()) as db,db:
+            db.execute(f"UPDATE memory_review_drafts SET {field}=? WHERE token=?",(value,p.token))
+        check("changed stored "+field,t.decide(A,p,True,101,phone)=="changed" and unchanged())
+        check("discard changed "+field,t.decide(A,p,True,102,phone)=="absent")
+    p=propose()
+    memory_review._SIGNING_KEY=secrets.token_bytes(32)
+    check("old review invalid after key replacement",t.decide(A,p,True,101,phone)=="invalid" and unchanged())
+    check("other owner blocked",t.draft(B,i,MAIN,48,100,phone) is None)
+    check("wrong field blocked",t.draft(A,i,BACK,48,100,phone) is None)
+    check("boolean blocked",propose(True) is None)
+    p=propose()
+    check("pending leaves memory rows and eligible records unchanged",unchanged())
+    check("wrong actor",t.decide(B,p,True,101,phone)=="absent")
+    check("text cannot approve",t.decide(A,p,"yes",101,phone)=="invalid")
+    check("decline preserves 64 GB",t.decide(A,p,False,101,phone)=="declined" and unchanged())
+    check("decline final",t.decide(A,p,True,102,phone)=="absent")
+    check("expired edit preserves source",t.decide(A,propose(),True,160,phone)=="expired" and unchanged())
+    p=propose(32)
+    q=propose()
+    check("superseded edit",t.decide(A,p,True,101,phone)=="absent" and unchanged())
+    t=Trial(root)
+    check("reopen preserves original",unchanged())
+    with closing(t.e._connect()) as db,db:
+        db.execute("CREATE TRIGGER fail_test BEFORE INSERT ON memory_review_approvals BEGIN SELECT RAISE(ABORT,'simulated failure'); END")
+    try:
+        t.decide(A,q,True,102,phone)
+    except sqlite3.IntegrityError as exc:
+        assert "simulated failure" in str(exc)
+    else:
+        raise AssertionError("fault did not fire")
+    check("failed confirmation rolls back source and preserves approval",unchanged())
+    with closing(t.e._connect()) as db,db:
+        db.execute("DROP TRIGGER fail_test")
+    gate=threading.Barrier(2)
+    def worker():
+        gate.wait(timeout=5)
+        return t.decide(A,q,True,103,phone)
+    with ThreadPoolExecutor(2) as pool:
+        futures=[pool.submit(worker) for _ in range(2)]
+        check("retry after rollback has one winner",sorted(f.result() for f in futures)==["absent","approved"])
+    t=Trial(root)
+    check("approved 48 GB persisted",t.read(A,i)==48)
+    check("new content and revision",eligible(t.e,A)[i][1]==MAIN+" "+body(48) and eligible(t.e,A)[i][0]!=old[1][i][0])
+    check("consumed token rejected",t.decide(A,q,True,104,phone)=="absent")
+    p=propose(16)
+    await seed(A,MAIN,128)
+    check("external edit wins",t.decide(A,p,True,106,phone)=="stale" and eligible(t.e,A)[i][1]==MAIN+" "+body(128))
+    check("old approval invalidated",t.read(A,i) is None)
+    p=propose()
+    t.revoke(A,i)
+    check("revoke cancels pending",t.decide(A,p,True,107,phone)=="absent")
+    p=propose()
+    assert await t.e.delete_by_id(i,owner_key=A)
+    check("retirement prevents resurrection",t.decide(A,p,True,108,phone)=="stale" and i not in eligible(t.e,A))
+    check("backup unchanged",t.read(A,k)==8)
+    check("second owner unchanged",t.read(B,j)==96)
+
+import time, select, sys, io
+from contextlib import redirect_stdout
+
+def clock():
+    return int(time.monotonic())
+
+def prompt(review):
+    print(f"\n  {review.owner.title()}  /  {review.title}")
+    print(f"  Current     {review.previous.removeprefix('Confirmed capacity ')}")
+    print(f"  Proposed    {review.amount} GB")
+    print("  Synthetic records only. This review expires in 60 seconds.")
+    while True:
+        print("  Type approve, decline or quit > ",end="",flush=True)
+        left=review.deadline-clock()
+        if left<=0 or not select.select([sys.stdin],[],[],max(0,left))[0]:
+            print("\n  Review expired.")
+            return "expired"
+        line=sys.stdin.readline()
+        if not line:
+            return "quit"
+        action=line.strip().lower()
+        if action in ("approve","decline","quit"):
+            return action
+        print("  No action taken. Use one of the three commands.")
+
+async def demo(root):
+    phone=secrets.token_hex(16)
+    t=Trial(root)
+    async def seed(owner,title,n):
+        await t.e.save("general",title,body(n),owner_key=owner,subject_key=owner,visibility="private")
+        item=next(i for i,v in eligible(t.e,owner).items() if v[1]==title+" "+body(n))
+        p=t.draft(owner,item,title,n,clock(),phone)
+        assert t.decide(owner,p,True,clock(),phone)=="approved"
+        return item
+    i=await seed(A,MAIN,64)
+    j=await seed(B,MAIN,96)
+    k=await seed(A,BACK,8)
+    print("\nJARVIS   /   TEMPORARY MEMORY DEMO")
+    print("Two reviews. For the walkthrough, decline the first and approve the second.")
+    print("You can quit at either review. All values disappear when the demo ends.")
+    for step in (1,2):
+        before=t.read(A,i)
+        amount=48 if before==64 else 64
+        p=t.draft(A,i,MAIN,amount,clock(),phone)
+        assert p and t.read(A,i)==before
+        print(f"\nReview {step} of 2")
+        action=prompt(p)
+        if action=="quit":
+            print("Demo closed.")
+            return
+        status=t.decide(A,p,action=="approve",clock(),phone)
+        assert status in ("approved","declined","expired"),status
+        expected=amount if status=="approved" else before
+        t=Trial(root)
+        actual=t.read(A,i)
+        assert actual==expected and eligible(t.e,A)[i][1]==MAIN+" "+body(expected)
+        assert t.decide(A,p,True,clock(),phone)=="absent"
+        assert t.read(A,k)==8 and t.read(B,j)==96
+        print(f"  {status.upper()}   /   Main server RAM after reopening: {actual} GB")
+        print("  PASS  Previous review consumed. Backup and other account unchanged.")
+        if status=="expired":
+            return
+    print("\nWalkthrough complete.")
+
+def walkthrough_tests():
+    """Exercise the terminal parser and check the actual reopened values."""
+    from unittest.mock import patch
+    for name,lines,expected in [
+        ("decline then approve", "decline\napprove\n",[64,48]),
+        ("approve then decline", "approve\ndecline\n",[48,48]),
+        ("reject casual yes", "yes\ndecline\nquit\n",[64]),
+        ("reject extra words", "approve everything\ndecline\nquit\n",[64]),
+        ("quit", "quit\n", []),
+        ("end of input", "", []),
+        ("timeout", "", [64]),
+    ]:
+        output=io.StringIO()
+        times=[100]
+        def ready(*args):
+            if name=="timeout":
+                times[0]=160
+                return [],[],[]
+            return [sys.stdin],[],[]
+        with tempfile.TemporaryDirectory() as tmp, redirect_stdout(output), \
+             patch.object(sys,"stdin",io.StringIO(lines)), \
+             patch.object(select,"select",ready), \
+             patch.object(sys.modules[__name__],"clock",lambda:times[0]):
+            asyncio.run(demo(Path(tmp)))
+            trial=Trial(Path(tmp))
+            item,=[k for k,v in eligible(trial.e,A).items() if v[1].startswith(MAIN+" ")]
+            assert trial.read(A,item)==(expected[-1] if expected else 64),name
+        text=output.getvalue()
+        observed=[int(x) for x in re.findall(r"after reopening: (\d+) GB",text)]
+        assert observed==expected,(name,observed)
+        if name.startswith("reject"):
+            assert "No action taken" in text,name
+        if name=="timeout":
+            assert "EXPIRED" in text
+        print("PASS",name)
+
+if __name__=="__main__":
+    if not __debug__:
+        raise SystemExit("Assertions required")
+    if sys.argv[1:] not in ([],["--demo"]):
+        raise SystemExit("Use no arguments for checks or --demo for interactive review")
+    with tempfile.TemporaryDirectory() as tmp:
+        check_disabled(Path(tmp))
+        report=io.StringIO()
+        with redirect_stdout(report):
+            asyncio.run(run(Path(tmp)))
+        assert report.getvalue().count("PASS ")==46
+        print("PASS 46 approval checks")
+    walkthrough_tests()
+    print("PASS 53 synthetic checks")
+    if sys.argv[1:]:
+        try:
+            with tempfile.TemporaryDirectory() as tmp:
+                asyncio.run(demo(Path(tmp)))
+        except KeyboardInterrupt:
+            print("\nDemo cancelled.")

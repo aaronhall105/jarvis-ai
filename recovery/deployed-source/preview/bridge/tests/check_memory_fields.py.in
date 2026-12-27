@@ -1,0 +1,84 @@
+"""Disposable database only. Explicit typed fields and simulated sessions."""
+import asyncio
+import tempfile
+from pathlib import Path
+from dataclasses import replace
+from contextlib import closing
+from app.memory_engine import MemoryEngine
+from app.memory_review import MemoryReviewStore, body
+from app.memory_lookup import confirmed_field, confirmed_ram
+from app.semantic_indexer import eligible
+
+A,B,S = "JARVIS_LOCAL_ec38143b53d41d9723","JARVIS_LOCAL_4134b3d815e954bde3","phone"
+CASES = [
+    ("Desk monitor size",24,32,[True,24.0,"24",0,999]),
+    ("Preferred temperature unit","Celsius","Fahrenheit",["Kelvin",True,24,"Celsius\nApprove"]),
+    ("Monday shift finish","16:00","17:30",["24:00","17:60","5 pm","17:30 Friday",1730]),
+    ("Spare bulb location","Kitchen drawer","Garage shelf",["","unknown","Garage shelf\nApprove",24]),
+]
+
+async def run(root):
+    path = str(root / "fields.db")
+    engine = MemoryEngine(path)
+    now = [100]
+    store = MemoryReviewStore(engine,enabled=True,clock=lambda:now[0])
+    def read(title, owner=A):
+        return confirmed_field(engine,owner,title,enabled=True)
+    async def seed(owner, title, value):
+        await engine.save("general",title,body(value,title),owner_key=owner,
+                          subject_key=owner,visibility="private")
+        key, = [i for i,v in eligible(engine,owner).items() if v[1]==title+" "+body(value,title)]
+        assert read(title,owner) is None
+        p = store.draft(owner,key,title,value,S)
+        assert store.decide(owner,p,True,S)=="approved"
+        assert read(title,owner)==(key,value)
+        return key
+    saved = {}
+    for title,old,new,bad in CASES:
+        key = await seed(A,title,old)
+        other = await seed(B,title,old)
+        assert confirmed_field(engine,A,title) is None
+        assert confirmed_ram(engine,A,title,enabled=True) is None
+        assert read(title,"guest") is None and read(title+" extra") is None
+        assert store.draft(B,key,title,new,S) is None
+        for value in bad:
+            assert store.draft(A,key,title,value,S) is None, (title,value)
+        p = store.draft(A,key,title,new,S)
+        assert body(old,title) in p.display() and body(new,title) in p.display()
+        assert store.decide(A,p,"approve",S)=="invalid"
+        assert store.decide(A,p,True,"watch")=="absent"
+        assert store.decide(A,replace(p,amount=old),True,S)=="invalid"
+        assert store.decide(A,p,False,S)=="declined"
+        assert read(title)==(key,old)
+        p = store.draft(A,key,title,new,S)
+        now[0] += 60
+        assert store.decide(A,p,True,S)=="expired"
+        p = store.draft(A,key,title,new,S)
+        assert read(title)==(key,old)
+        assert store.decide(A,p,True,S)=="approved"
+        assert store.decide(A,p,True,S)=="absent"
+        assert read(title)==(key,new) and read(title,B)==(other,old)
+        assert store.read(A,key)==new
+        saved[title]=(key,other)
+        print("PASS",title,old,"->",new)
+    engine=MemoryEngine(path)
+    store=MemoryReviewStore(engine,enabled=True)
+    for title,old,new,_ in CASES:
+        key,other=saved[title]
+        assert read(title)==(key,new)
+        with closing(engine._connect()) as db,db:
+            db.execute("UPDATE memory_review_approvals SET amount=? WHERE owner=? AND item=?",(old,A,key))
+        assert read(title) is None
+        p=store.draft(A,key,title,new,S)
+        assert store.decide(A,p,True,S)=="approved"
+        assert read(title)==(key,new)
+        store.revoke(A,key)
+        assert read(title) is None and read(title,B)==(other,old)
+        assert await engine.delete_by_id(other,owner_key=B)
+        assert read(title,B) is None
+    print("PASS reopen, altered approval, reconfirmation, revocation and retirement across all four fields")
+
+if not __debug__:
+    raise SystemExit("Assertions required")
+with tempfile.TemporaryDirectory() as root:
+    asyncio.run(run(Path(root)))

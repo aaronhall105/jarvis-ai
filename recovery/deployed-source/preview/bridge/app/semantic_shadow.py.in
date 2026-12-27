@@ -1,0 +1,72 @@
+"""Opt-in Core retrieval diagnostics. Optional owner-scoped disk cache. No prompt changes."""
+import asyncio
+import os
+from time import monotonic
+
+from .contextual_memory_ranking import _BLOCKED
+from .semantic_embeddings import LocalEmbeddingClient, cosine_similarity
+from .semantic_indexer import eligible
+
+_task = None
+_last = None
+
+
+def last_result():
+    """Local diagnostic values only. No identifiers, query text or memory text."""
+    return None if _last is None else _last.copy()
+
+
+def schedule_shadow(engine, owner, query, *, client=None):
+    global _task
+    if os.getenv("JARVIS_SEMANTIC_SHADOW") != "1":
+        return None
+    if owner not in ("JARVIS_LOCAL_ec38143b53d41d9723", "JARVIS_LOCAL_4134b3d815e954bde3") or not isinstance(query, str):
+        return None
+    if not query.strip() or len(query) > 500 or _BLOCKED.search(query):
+        return None
+    if _task is not None and not _task.done():
+        return None
+    _task = asyncio.create_task(_run(engine, owner, query, client))
+    return _task
+
+
+async def _run(engine, owner, query, client):
+    global _last
+    start = monotonic()
+    result = {"status": "unavailable"}
+    try:
+        async with asyncio.timeout(6):
+            compare = _compare
+            if os.getenv("JARVIS_SEMANTIC_CACHE") == "1":
+                from .semantic_cache import compare_cached
+                compare = compare_cached
+                if os.getenv("JARVIS_SEMANTIC_FULL_SHADOW") == "1":
+                    from .semantic_candidates import compare_full
+                    compare = compare_full
+            result = await compare(engine, owner, query, client or LocalEmbeddingClient())
+    except TimeoutError:
+        result = {"status": "timeout"}
+    except Exception:
+        # Client exceptions may contain sensitive strings.
+        pass
+    result["ms"] = round((monotonic() - start) * 1000)
+    _last = result
+    return result
+
+
+async def _compare(engine, owner, query, client):
+    # Use the same eligibility filter as the indexer. Never query Personal Memory.
+    # Test a bounded recent sample without writing personal vectors to disk.
+    before = await asyncio.to_thread(eligible, engine, owner)
+    sample = list(before.items())[:16]
+    if not sample:
+        return {"status": "empty", "candidates": 0}
+    vectors = await client.embed([pair[1] for _, pair in sample], query=False)
+    if len(vectors) != len(sample):
+        raise ValueError("Incomplete batch")
+    vector, = await client.embed([query], query=True)
+    scores = [(cosine_similarity(vector, v), k) for (k, _), v in zip(sample, vectors)]
+    current = await asyncio.to_thread(eligible, engine, owner)
+    valid = [s for s, k in scores if k in current and current[k][0] == before[k][0]]
+    return {"status": "ok", "sample": len(sample), "candidates": min(3, len(valid)),
+            "best": round(max(valid), 4) if valid else None}

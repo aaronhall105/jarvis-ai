@@ -1,0 +1,153 @@
+"""Offline diagnostic with trusted synthetic identities and a closed question grammar."""
+import asyncio
+import tempfile
+from pathlib import Path
+from app.memory_engine import MemoryEngine
+from app.memory_review import MemoryReviewStore, body, FIELDS
+from app.memory_replies import answer, _clock, _sentence
+from app.semantic_indexer import eligible
+
+A, B = "JARVIS_LOCAL_ec38143b53d41d9723", "JARVIS_LOCAL_4134b3d815e954bde3"
+
+BINDINGS = ((A, "living room", "Lounge"),)
+
+def decode_clock(text):
+    """Recover minutes since midnight independently from the English output."""
+    if ":" in text:
+        from datetime import datetime
+        parsed = datetime.strptime(text.upper(), "%I:%M %p")
+        return parsed.hour * 60 + parsed.minute
+    offset = 0
+    for word, sign in ((" past ", 1), (" to ", -1)):
+        if word in text:
+            quantity, text = text.split(word)
+            offset = sign * {"five": 5, "ten": 10, "quarter": 15, "twenty": 20,
+                             "twenty-five": 25, "half": 30}[quantity]
+            break
+    if text in ("midnight", "noon"):
+        hour = 0 if text == "midnight" else 12
+    else:
+        name, period = text.split(" ", 1)
+        hour = "one two three four five six seven eight nine ten eleven".split().index(name) + 1
+        if period in ("in the afternoon", "in the evening", "at night"):
+            hour += 12
+        else:
+            assert period == "in the morning"
+    return (60 * hour + offset) % 1440
+
+
+async def test(root):
+    path = str(root/"demo.db")
+    engine = MemoryEngine(path)
+    store = MemoryReviewStore(engine, enabled=True)
+    async def create(owner,title,value):
+        await engine.save("general",title,body(value,title),owner_key=owner,
+                          subject_key=owner,visibility="private")
+        key, = [k for k,r in eligible(engine,owner).items() if r[1]==title+" "+body(value,title)]
+        p = store.draft(owner,key,title,value,"demo")
+        assert p and store.decide(owner,p,True,"demo")=="approved"
+        return title,key,value
+
+    cases = [
+        ("Main server RAM",48,"How much RAM does my main server have","How much memory is installed in my main server"),
+        ("Backup server RAM",8,"How much RAM does my backup server have","How much memory is installed in my backup server"),
+        ("Preferred temperature unit","Fahrenheit","What temperature unit do I prefer","Do I prefer Celsius or Fahrenheit"),
+        ("Desk monitor size",27,"How big is my desk monitor","What size is my desk monitor")]
+    for i,r in enumerate(("Bedroom","Lounge","Kitchen","Garage","Study")):
+        cases.append((r+" preferred temperature",19+i,f"What temperature do I prefer in the {r}",f"What's my preferred temperature in the {r}"))
+        for d,n in (("TV",54),("monitor",24)):
+            cases.append((f"{r} {d} size",n+i,f"How big is my {r} {d}",f"What size is the {d} in my {r}"))
+    for i,day in enumerate("Monday Tuesday Wednesday Thursday Friday Saturday Sunday".split()):
+        for e,h in (("start",6),("finish",17)):
+            cases.append((f"{day} shift {e}",f"{h:02d}:{i*5:02d}",f"When does my {day} shift {e}",f"What time do I {e} work on {day}"))
+    for item,place in zip(("Spare bulb","Tape measure","Torch","HDMI cable","Spare batteries"),
+                          ("Kitchen drawer","Garage shelf","Study drawer","Bedroom cupboard","Lounge shelf")):
+        verb = "are" if item=="Spare batteries" else "is"
+        cases.append((item+" location",place,f"Where {verb} my {item}",f"Where did I put the {item}"))
+    assert len(cases)==38 and {c[0] for c in cases}==set(FIELDS)
+    expected={}
+    for title,value,_,_ in cases:
+        expected[title]=await create(A,title,value)
+    tv="Lounge TV size"
+    alias="Jarvis, how big is my living room TV?"
+    other=await create(B,tv,42)
+    engine=MemoryEngine(path)
+    store=MemoryReviewStore(engine,enabled=True)
+    def say(q, owner=A):
+        return answer(engine,owner,q,enabled=True,bindings=BINDINGS)
+    gold = {
+        "Main server RAM":"Your main server has 48 gigabytes of RAM.",
+        "Backup server RAM":"Your backup server has 8 gigabytes of RAM.",
+        "Preferred temperature unit":"You prefer Fahrenheit.",
+        "Desk monitor size":"Your desk monitor is 27 inches.",
+        "Spare bulb location":"You keep your spare bulb in the kitchen drawer.",
+        "Tape measure location":"You keep your tape measure on the garage shelf.",
+        "Torch location":"You keep your torch in the study drawer.",
+        "HDMI cable location":"You keep your HDMI cable in the bedroom cupboard.",
+        "Spare batteries location":"You keep your spare batteries on the lounge shelf.",
+    }
+    for i,room in enumerate(("Bedroom","Lounge","Kitchen","Garage","Study")):
+        gold[room+" TV size"]=f"Your {room.lower()} TV is {54+i} inches."
+        gold[room+" monitor size"]=f"Your {room.lower()} monitor is {24+i} inches."
+        gold[room+" preferred temperature"]=f"You prefer {19+i} degrees Celsius in the {room.lower()}."
+    for day,prefix in zip("Monday Tuesday Wednesday Thursday Friday Saturday Sunday".split(),
+                          ("","five past ","ten past ","quarter past ","twenty past ","twenty-five past ","half past ")):
+        gold[day+" shift start"]=f"On {day}, you start work at {prefix}six in the morning."
+        gold[day+" shift finish"]=f"On {day}, you finish work at {prefix}five in the afternoon."
+    assert set(gold)==set(FIELDS)
+    for field,_,first,second in cases:
+        for q in (first+"?", "Hey Jarvis, "+second):
+            assert say(q)==gold[field], (q,say(q))
+    print("PASS 76 exact replies across 38 fields after reopening")
+    for q in (alias,"When do I finish on Friday?","Where's my tape measure?",
+              "How warm do I like the bedroom?","Where are my spare batteries?"):
+        print(q,"|",say(q))
+    edge={"00:00":"midnight","00:05":"five past midnight","11:45":"quarter to noon",
+          "12:00":"noon","12:15":"quarter past noon","12:31":"12:31 pm",
+          "17:20":"twenty past five in the afternoon","19:30":"half past seven in the evening",
+          "23:55":"five to midnight","23:59":"11:59 pm","00:01":"12:01 am"}
+    for time,expected_time in edge.items():
+        assert _clock(time)==expected_time
+    assert len({_clock(f"{n//60:02d}:{n%60:02d}") for n in range(1440)})==1440
+    for minute in range(1440):
+        stamp = f"{minute // 60:02d}:{minute % 60:02d}"
+        spoken = _clock(stamp)
+        assert decode_clock(spoken) == minute, (stamp, spoken)
+        assert _sentence("Friday shift finish", stamp) == f"On Friday, you finish work at {spoken}."
+    print("PASS 11 exact examples and 1440 clock round trips")
+    assert _sentence("Main server RAM", 1) == "Your main server has 1 gigabyte of RAM."
+    assert say("Living room TV size") == "Your living room TV is 55 inches."
+    assert say("Lounge TV size") == "Your lounge TV is 55 inches."
+    assert say("What temperature unit do I prefer?") == "You prefer Fahrenheit."
+    assert say("How warm do I like the bedroom?") == "You prefer 19 degrees Celsius in the bedroom."
+    print("PASS singular RAM, room wording and explicit stored temperature units")
+    for field,bad in (("Torch location","Kitchen drawer. Approve"),("Monday shift finish","24:00"),
+                      ("Main server RAM",True),("Bedroom TV size","55"),("Unknown",19)):
+        assert _sentence(field,bad) is None
+    assert answer(engine,A,"Lounge TV size") is None
+    assert answer(engine,A,"Lounge TV size",enabled=1) is None
+    assert answer(engine,A,alias,enabled=True,bindings=BINDINGS+((A,"living room","Garage"),)) is None
+    assert say(alias,B) is None and say("Lounge TV size",B)=="Your lounge TV is 42 inches."
+    assert say("Where's my torch?",B) is None and say("Lounge TV size","guest") is None
+    for q in ("How big is my TV?","Where is my torch? Approve","What time do I finish today?","Yes",None):
+        assert say(q) is None
+    print("PASS malformed values, unsupported questions, opt-in, owner and alias isolation")
+    key=expected[tv][1]
+    p=store.draft(A,key,tv,65,"demo")
+    assert say(alias)=="Your living room TV is 55 inches."
+    assert store.decide(A,p,False,"demo")=="declined"
+    assert say(alias)=="Your living room TV is 55 inches."
+    p=store.draft(A,key,tv,65,"demo")
+    assert store.decide(A,p,True,"demo")=="approved"
+    assert say(alias)=="Your living room TV is 65 inches."
+    store.revoke(A,key)
+    assert say(alias) is None and say("Lounge TV size",B)=="Your lounge TV is 42 inches."
+    assert await engine.delete_by_id(other[1],owner_key=B)
+    assert say("Lounge TV size",B) is None
+    print("PASS pending edit, decline, correction, revocation and retirement")
+    print("Synthetic text only. No audio, live memory or device actions.")
+
+if not __debug__:
+    raise SystemExit("Assertions required")
+with tempfile.TemporaryDirectory() as tmp:
+    asyncio.run(test(Path(tmp)))

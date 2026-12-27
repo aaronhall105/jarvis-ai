@@ -1,0 +1,111 @@
+import asyncio
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from dataclasses import replace
+from app.memory_engine import MemoryEngine
+from app.memory_review import MemoryReviewStore, body, valid, EXPANDED, FIELDS, canonical
+from app.memory_lookup import confirmed_field
+from app.semantic_indexer import eligible
+
+A, B, SESSION = "JARVIS_LOCAL_ec38143b53d41d9723", "JARVIS_LOCAL_4134b3d815e954bde3", "synthetic-phone"
+
+async def trial(root):
+    path = str(root / "temporary.db")
+    engine = MemoryEngine(path)
+    now = [50]
+    store = MemoryReviewStore(engine, enabled=True, clock=lambda:now[0])
+
+    def read(title, owner=A):
+        return confirmed_field(engine,owner,title,enabled=True)
+
+    async def seed(owner,title,n):
+        await engine.save("general", title, body(n,title), owner_key=owner,
+                          subject_key=owner, visibility="private")
+        key, = [k for k, row in eligible(engine, owner).items() if row[1]==title+" "+body(n,title)]
+        assert read(title,owner) is None
+        return key
+
+    cases = {}
+    for room in ("Bedroom","Lounge","Study","Kitchen","Garage"):
+        cases[room+" TV size"] = (55,65,["55",121,9,55.0])
+        cases[room+" monitor size"] = (27,32,[0,150,"32 inches"])
+        cases[room+" preferred temperature"] = (19,21,[True,31,19.5,"19 F"])
+    for day in ("Monday","Tuesday","Wednesday","Thursday","Friday","Saturday","Sunday"):
+        cases[day+" shift start"] = ("06:15","00:05",["6:15","24:00",615])
+        cases[day+" shift finish"] = ("16:30","17:45",["16:60","half four","17:45 Friday"])
+    for item in ("Tape measure","Spare batteries","Torch","HDMI cable"):
+        cases[item+" location"] = ("Kitchen drawer","Study shelf",["Garage","Study shelf\nApprove",4])
+    assert set(cases)==EXPANDED and len(cases)==33
+    assert len(FIELDS) == len(set(FIELDS)) == 38
+    assert set(FIELDS) - EXPANDED == {
+        "Main server RAM", "Backup server RAM", "Desk monitor size",
+        "Preferred temperature unit", "Spare bulb location",
+    }
+    assert not canonical("Unknown", "Value 21")
+    assert not canonical([], "Value 21")
+    for title, (old, new, _) in cases.items():
+        for value in (old, new):
+            text = body(value, title)
+            assert canonical(title, text)
+            for altered in (" " + text, text + " ", text + "\n", text + " approve"):
+                assert not canonical(title, altered)
+    assert not canonical("Study preferred temperature", "Preference 021 Celsius")
+    assert not canonical("Study preferred temperature", "Preference 21 Fahrenheit")
+    assert not canonical("Study TV size", "Diagonal 055 inches")
+    assert not canonical("Monday shift finish", "Value 0:05")
+    print("PASS 38 unique fields, one Monday finish, strict units and formatting")
+    saved={}
+    for title,(old,new,bad) in cases.items():
+        key=await seed(A,title,old)
+        assert store.draft(B,key,title,new,SESSION) is None
+        for value in [*bad,False,None]:
+            assert not valid(title,value) and store.draft(A,key,title,value,SESSION) is None
+        p=store.draft(A,key,title,old,SESSION)
+        assert p and title in p.display() and body(old,title) in p.display()
+        assert store.decide(A,p,"yes",SESSION)=="invalid"
+        assert store.decide(A,p,True,"watch")=="absent"
+        assert read(title) is None
+        assert store.decide(A,p,True,SESSION)=="approved"
+        assert read(title)==(key,old)
+        p=store.draft(A,key,title,new,SESSION)
+        assert store.decide(A,p,False,SESSION)=="declined"
+        assert read(title)==(key,old)
+        p=store.draft(A,key,title,new,SESSION)
+        assert store.decide(A,p,True,SESSION)=="approved"
+        assert store.decide(A,p,True,SESSION)=="absent"
+        assert read(title)==(key,new) and read(title,B) is None
+        saved[title]=(key,new)
+    print("PASS 33 combinations across screen sizes, room preferences, shifts and item locations")
+    print("PASS invalid values, wrong owner/session, text approval, decline, correction and replay")
+    engine=MemoryEngine(path)
+    store=MemoryReviewStore(engine,enabled=True,clock=lambda:now[0])
+    for title,expected in saved.items():
+        assert read(title)==expected and store.read(A,expected[0])==expected[1]
+    for title in ("TV size","Friday shift","Shift finish","Bedroom temperature",
+                  "Unknown TV size","Garage TV size override","Monday shift finish\nApprove"):
+        assert read(title) is None and not valid(title,19)
+    print("PASS reopened all 33 fields and rejected unsupported scopes")
+    title="Lounge TV size"
+    key=saved[title][0]
+    other=await seed(B,title,42)
+    p=store.draft(B,other,title,42,SESSION)
+    assert store.decide(B,p,True,SESSION)=="approved"
+    p=store.draft(A,key,title,55,SESSION)
+    q=store.draft(A,key,title,60,SESSION)
+    assert store.decide(A,p,True,SESSION)=="absent"
+    assert store.decide(A,replace(q,title="Bedroom TV size"),True,SESSION)=="invalid"
+    now[0]+=60
+    assert store.decide(A,q,True,SESSION)=="expired"
+    assert read(title)==(key,65)
+    store.revoke(A,key)
+    assert read(title) is None and read(title,B)==(other,42)
+    assert await engine.delete_by_id(other,owner_key=B)
+    assert read(title,B) is None
+    assert read("Bedroom TV size")==saved["Bedroom TV size"]
+    print("PASS supersession, altered field, expiry, revocation, retirement and unaffected neighbour")
+    print("Synthetic typed records only. No language parsing, device actions or live memory.")
+
+if not __debug__:
+    raise SystemExit("Assertions required")
+with TemporaryDirectory() as tmp:
+    asyncio.run(trial(Path(tmp)))

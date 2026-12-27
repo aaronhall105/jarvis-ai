@@ -1,0 +1,33 @@
+import sqlite3,time,re,os
+from contextlib import closing
+DB='/run/jarvis-inbox/requests.db'
+def inbox(line=None):
+    now=time.time()
+    with closing(sqlite3.connect(DB,timeout=1)) as db, db:
+        db.execute('PRAGMA secure_delete=ON')
+        db.execute('BEGIN IMMEDIATE')
+        db.execute('CREATE TABLE IF NOT EXISTS requests (ts REAL, body TEXT UNIQUE)')
+        db.execute('DELETE FROM requests WHERE ts<=? OR ts>?',(now-300,now))
+        if line is None:
+            return [r[0] for r in db.execute('SELECT body FROM requests ORDER BY ts')]
+        if type(line)==int:
+            raise ValueError()
+        if isinstance(line,tuple):
+            return db.execute('DELETE FROM requests WHERE body=?',line).rowcount
+        if not 1<=len(line)<=160 or not line.isprintable():return False
+        if db.execute('SELECT COUNT(*) FROM requests').fetchone()[0]>=12:return False
+        db.execute('INSERT OR IGNORE INTO requests VALUES(?,?)',(now,line))
+        return True
+
+def respond(text):
+    s=re.sub(r'^(?:hey[ ,]+)?(?:jarvis[ ,]+)?(?:(?:please|can you|could you|would you) +)?','',text.strip(),flags=re.I)
+    private=re.match(r'^private\s+memory\b[\s,:.\-]*',s,re.I)
+    if private:
+        s=s[private.end():].strip()
+        if s.lower().rstrip('?.!')=='status':return 'Private memory inbox online. Open your personal memory page.'
+    elif not re.match(r"(?i)^(?:remember\b|remind me what\b|recall\b|(?:save|store) (?:that|my|this preference)\b|(?:what|which|how|when|where|who)\b.{0,50}\b(?:my favou?rite|my preferred|do i (?:like|prefer|work)|i told you|you remember|you know about me|my (?:.{0,24} )?(?:tv|television|monitor|birthday|job|shift|car|name)|the size of my|my saved)\b)",s):
+        return None
+    try:
+        if inbox(s):return 'Request queued for private review. Open your memory page within five minutes.'
+    except sqlite3.Error:pass
+    return 'Memory request unavailable. Check your private page or shorten the request.'

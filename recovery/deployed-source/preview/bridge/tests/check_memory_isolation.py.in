@@ -1,0 +1,53 @@
+"""Pure request construction tests with synthetic data."""
+from types import SimpleNamespace
+from app.memory_isolation import isolated_request
+
+
+def check():
+    if not __debug__:
+        raise RuntimeError("Assertions required")
+    flags = ("use_long_term_memory", "allow_save_memory", "allow_forget_memory",
+             "allow_home_control", "allow_routine_run", "allow_home_read",
+             "allow_admin_read", "allow_admin_propose")
+    state = dict.fromkeys(flags, False)
+    state.update(intent="general", model_instruction="PRIOR_PRIVATE_CONTEXT")
+    options = dict(text="How far is the Moon?", decision=SimpleNamespace(**state),
+                   route="continue_without_memory", enabled=True, verified=True,
+                   final=True, pending=False)
+
+    def reject(**change):
+        try:
+            isolated_request(**{**options, **change})
+        except (PermissionError, ValueError):
+            return
+        raise AssertionError("Expected refusal")
+
+    for name in ("enabled", "verified", "final", "pending"):
+        for value in (None, 1, 0, "true", not options[name]):
+            reject(**{name: value})
+    for status in ("review", "clarify", "answer", "unsupported", "blocked", "unhandled", None):
+        reject(route=status)
+    for flag in flags:
+        for value in (True, None, 0):
+            reject(decision=SimpleNamespace(**{**state, flag: value}))
+    for intent in ("save_memory", "forget_memory", "control_now", "unknown", None):
+        reject(decision=SimpleNamespace(**{**state, "intent": intent}))
+    reject(decision=SimpleNamespace(intent="general"))
+    reject(decision=SimpleNamespace(**state, deterministic_reply="Already answered"))
+    for text in (None, "", "  ", "a\nb", 17):
+        reject(text=text)
+    print("PASS strict activation, route, finality, permissions and message validation")
+    first = isolated_request(**options)
+    first["input_items"][0]["content"] = "PRIOR_REPLY"
+    first["tool_definitions"].append({"name": "save_memory"})
+    first["instructions"] = "OVERRIDE"
+    fresh = isolated_request(**options)
+    assert set(fresh) == {"input_items", "tool_definitions", "instructions"}
+    assert fresh["input_items"] == [{"role": "user", "content": options["text"]}]
+    assert fresh["tool_definitions"] == []
+    assert fresh["instructions"] and "OVERRIDE" not in str(fresh) and "PRIOR" not in str(fresh)
+    print("PASS fresh request after input, tool and instruction mutations")
+
+
+if __name__ == "__main__":
+    check()
