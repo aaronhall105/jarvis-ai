@@ -1,0 +1,190 @@
+"""Development-only incremental indexing. Run as a module for synthetic tests.
+
+Use a dedicated disposable index. Caller supplies a trusted, authorised owner.
+This is a refresh of the current contextual window, not a deletion hook.
+"""
+import asyncio
+from contextlib import closing
+from datetime import datetime, timezone
+import hashlib
+import json
+from pathlib import Path
+import struct
+import tempfile
+
+from .contextual_memory_ranking import _BLOCKED
+from .semantic_embeddings import (DIMENSIONS, MODEL_FINGERPRINT, MAX_BATCH,
+                                  SemanticEmbeddingError, validate_vector)
+from .semantic_index import SemanticIndex
+
+
+def revision(r):
+    fields = [r[k] for k in ("category", "subject", "content", "updated_at")]
+    return hashlib.sha256(json.dumps(fields, ensure_ascii=False).encode()).hexdigest()
+
+
+def eligible(engine, owner):
+    # The engine enforces expiry, visibility and inferred sensitivity first.
+    records = {}
+    for row in engine._contextual_rows_sync(owner):
+        r = dict(row)
+        if (r["owner_key"] != owner or r["subject_key"] != owner
+                or r["visibility"] != "private" or r["sensitivity"] != "normal"
+                or r["retired_at"] is not None):
+            continue
+        if r["expires_at"] is not None:
+            try:
+                expiry = datetime.fromisoformat(r["expires_at"])
+                if expiry.tzinfo is None or expiry <= datetime.now(timezone.utc):
+                    continue
+            except (ValueError, TypeError):
+                continue
+        fields = [r[k] for k in ("category", "subject", "content")]
+        if (not all(isinstance(s, str) for s in fields)
+                or sum(map(len, fields)) > 1500 or _BLOCKED.search(" ".join(fields))):
+            continue
+        text = " ".join(fields[1:]).strip()
+        if text:
+            records[r["id"]] = (revision(r), text)
+    if len(records) > 2000:
+        raise ValueError("Exceeded contextual window")
+    return records
+
+
+def pending(index, owner, records):
+    # Read only metadata. Vector validation still occurs during retrieval.
+    result = {}
+    ids = list(records)
+    with closing(index._connect()) as db:
+        for start in range(0, len(ids), 400):
+            chunk = ids[start:start+400]
+            marks = ",".join("?" for _ in chunk)
+            cached = dict(db.execute(f"""
+                SELECT memory_id, revision FROM embeddings
+                WHERE owner_key=? AND model=? AND memory_id IN ({marks})
+                AND typeof(vector)='blob' AND length(vector)=?
+            """, (owner, MODEL_FINGERPRINT, *chunk, DIMENSIONS * 4)))
+            for key in chunk:
+                rev, text = records[key]
+                index._validate_key(owner, key)
+                index._validate_metadata(rev, MODEL_FINGERPRINT)
+                if cached.get(key) != rev:
+                    result[key] = (rev, text)
+    return result
+
+
+def apply(index, owner, writes, current):
+    valid = [(owner, key, rev, MODEL_FINGERPRINT, blob)
+             for key, rev, blob in writes
+             if key in current and current[key][0] == rev]
+    if valid:
+        with closing(index._connect()) as db, db:
+            db.executemany("""
+                INSERT INTO embeddings(owner_key,memory_id,revision,model,vector)
+                VALUES(?,?,?,?,?)
+                ON CONFLICT(owner_key,memory_id) DO UPDATE SET
+                    revision=excluded.revision,model=excluded.model,vector=excluded.vector
+            """, valid)
+    return len(valid)
+
+
+async def refresh(engine, owner, client, index):
+    if owner not in SemanticIndex.OWNERS or owner not in engine.HOUSEHOLD_USERS:
+        raise ValueError("Invalid owner")
+    async with engine._lock:
+        snapshot = await asyncio.to_thread(eligible, engine, owner)
+    todo = await asyncio.to_thread(pending, index, owner, snapshot)
+    keys = list(todo)
+    writes = []
+    for start in range(0, len(keys), MAX_BATCH):
+        chunk = keys[start:start+MAX_BATCH]
+        vectors = await client.embed([todo[k][1] for k in chunk], query=False)
+        if len(vectors) != len(chunk):
+            raise SemanticEmbeddingError("Incorrect batch size")
+        for key, vector in zip(chunk, vectors):
+            unit = validate_vector(list(vector))
+            writes.append((key, todo[key][0], struct.pack(f"<{DIMENSIONS}f", *unit)))
+    saved = 0
+    if writes:
+        async with engine._lock:
+            current = await asyncio.to_thread(eligible, engine, owner)
+            saved = await asyncio.to_thread(apply, index, owner, writes, current)
+    return dict(eligible=len(snapshot), cached=len(snapshot)-len(todo),
+                written=saved, changed_during_run=len(todo)-saved)
+
+
+async def test():
+    class Engine:
+        HOUSEHOLD_USERS = {"JARVIS_LOCAL_ec38143b53d41d9723", "JARVIS_LOCAL_4134b3d815e954bde3"}
+        _lock = asyncio.Lock()
+        def _contextual_rows_sync(self, owner):
+            return rows
+
+    class Fake:
+        def __init__(self):
+            self.calls = []
+            self.action = None
+
+        async def embed(self, texts, *, query):
+            assert not query and 1 <= len(texts) <= MAX_BATCH
+            assert all("forbidden" not in t for t in texts)
+            self.calls.append(len(texts))
+            if self.action:
+                self.action()
+            return [[1.0] + [0.0]*(DIMENSIONS-1) for _ in texts]
+
+    def sample(key, **changes):
+        return dict(id=key, owner_key="JARVIS_LOCAL_ec38143b53d41d9723", subject_key="JARVIS_LOCAL_ec38143b53d41d9723", visibility="private",
+                    sensitivity="normal", retired_at=None, expires_at=None,
+                    category="test", subject="Jarvis", content=f"Example {key}",
+                    updated_at="2026-01-01") | changes
+
+    engine, client = Engine(), Fake()
+    rows = [sample(i) for i in range(1, 34)]
+    for change in (dict(owner_key="JARVIS_LOCAL_4134b3d815e954bde3"), dict(subject_key="JARVIS_LOCAL_4134b3d815e954bde3"),
+                   dict(sensitivity="high"), dict(visibility="shared"),
+                   dict(retired_at="yesterday"), dict(subject="password"),
+                   dict(expires_at="2000-01-01T00:00:00Z")):
+        rows.append(sample(len(rows)+1, content="forbidden", **change))
+    with tempfile.TemporaryDirectory() as tmp:
+        index = SemanticIndex(Path(tmp)/"test.db")
+        async def run():
+            return await refresh(engine, "JARVIS_LOCAL_ec38143b53d41d9723", client, index)
+        first = await run()
+        assert first["written"] == 33 and client.calls == [16, 16, 1]
+        print("PASS: eligibility and batch sizes", client.calls)
+        client.calls.clear()
+        second = await run()
+        assert second["cached"] == 33 and not client.calls
+        print("PASS: unchanged pass made zero embedding calls")
+        rows[0]["content"] = "Revised"
+        assert (await run())["written"] == 1 and client.calls == [1]
+        wanted = {r["id"]:revision(r) for r in rows[:33]}
+        assert len(index.get_many("JARVIS_LOCAL_ec38143b53d41d9723", wanted, MODEL_FINGERPRINT)) == 33
+        assert not index.get_many("JARVIS_LOCAL_4134b3d815e954bde3", wanted, MODEL_FINGERPRINT)
+        print("PASS: single edit, batch readback and owner isolation")
+        rows.append(sample(100))
+        client.action = lambda: rows[-1].update(retired_at="now")
+        assert (await run())["changed_during_run"] == 1
+        assert index.get("JARVIS_LOCAL_ec38143b53d41d9723", 100, revision(rows[-1]), MODEL_FINGERPRINT) is None
+        print("PASS: retirement during embedding prevented the write")
+        rows.extend(sample(i) for i in range(101,118))
+        client.calls.clear()
+        def fail_second():
+            if len(client.calls) == 2:
+                raise SemanticEmbeddingError("Simulated outage")
+        client.action = fail_second
+        try:
+            await run()
+        except SemanticEmbeddingError:
+            assert client.calls == [16, 1]
+        else:
+            raise AssertionError("Expected simulated failure")
+        assert index.get("JARVIS_LOCAL_ec38143b53d41d9723", 101, revision(rows[-17]), MODEL_FINGERPRINT) is None
+        client.action = None
+        assert (await run())["written"] == 17
+        print("PASS: failed second batch left no partial writes, retry succeeded")
+
+
+if __name__ == "__main__":
+    asyncio.run(test())

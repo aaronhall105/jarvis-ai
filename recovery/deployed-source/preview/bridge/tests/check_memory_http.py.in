@@ -1,0 +1,142 @@
+"""In-process HTTP trial. Server session injection simulates prior authentication."""
+import asyncio
+import json
+import secrets
+import sqlite3
+from contextlib import closing
+from tempfile import TemporaryDirectory
+from app.memory_engine import MemoryEngine
+from app.memory_signed import READ, DRAFT, DECIDE, SignedMemory
+from app.personal_request_auth import sign_request
+from app.personal_replay_store import PersonalReplayStore
+from app.identity_policy import Permission
+
+if not __debug__:
+    raise RuntimeError("Assertions required")
+routes = {"read": READ, "draft": DRAFT, "decision": DECIDE}
+from app.memory_http import create_memory_app, PREFIX as prefix, LIMIT as limit
+from unittest.mock import patch
+
+async def trial(root):
+    a,b = "a"*32,"b"*32
+    phone,watch,other = object(),object(),object()
+    accounts = {phone:a,watch:a,other:b}
+    key,ui = secrets.token_bytes(32),secrets.token_bytes(32)
+    clock = [500]
+    db = root+"/synthetic.db"
+    service = SignedMemory(MemoryEngine(db),{a:"JARVIS_LOCAL_ec38143b53d41d9723",b:"JARVIS_LOCAL_4134b3d815e954bde3"},accounts.get,
+                           PersonalReplayStore(root+"/nonces.db"),key,ui,enabled=True,clock=lambda:clock[0])
+    rights = [Permission.MEMORY_READ, Permission.MEMORY_WRITE]
+    service.set_permissions(a,rights)
+    service.set_permissions(b,rights[:1])
+    sid = {c:service.open(c) for c in accounts}
+    assert all(sid.values()) and len(set(sid.values()))==3
+    for flag in (False, None, 1, "true"):
+        try:
+            create_memory_app(service, enabled=flag)
+        except RuntimeError:
+            continue
+        raise AssertionError("Explicit opt-in required")
+    app = create_memory_app(service, enabled=True)
+    assert len(app.routes) == 1
+    print("PASS disabled by default and only the development POST route registered")
+
+    async def post(conn,action,data,code=200,mime=b"application/json",query=b"",extra=(),method="POST"):
+        raw = data if isinstance(data,bytes) else json.dumps(data).encode()
+        scope = dict(type="http",asgi={"version":"3.0"},http_version="1.1",
+                     scheme="https",server=("trial.invalid",443),client=("test",1),
+                     method=method,path=prefix+action,root_path="",query_string=query,
+                     headers=[(b"content-type",mime),*extra],state={"memory_connection":conn} if conn is not None else {})
+        incoming = iter([dict(type="http.request",body=raw[:7],more_body=True),
+                         dict(type="http.request",body=raw[7:],more_body=False)])
+        sent = []
+        async def receive():
+            return next(incoming,{"type":"http.disconnect"})
+        async def send(event):
+            sent.append(event)
+        await app(scope,receive,send)
+        assert sent[0]["status"] in (code if isinstance(code,tuple) else (code,)),(action,code,sent[0]["status"])
+        result=json.loads(b"".join(x.get("body",b"") for x in sent))
+        assert dict(sent[0]["headers"])[b"cache-control"] == b"no-store"
+        if sent[0]["status"] == 503:
+            assert result == {"status":"unavailable"}
+        elif sent[0]["status"] != 200:
+            assert result == {"status":"denied"}
+        return result
+
+    def msg(c,text,action="read",**extra):
+        return sign_request(key,accounts[c],routes[action],dict(session=sid[c],text=text,**extra))
+    def button(c,review,choice=True,signer=ui,**extra):
+        body=dict(session=sid[c],ticket=review["ticket"],preview=review["text"],approved=choice)
+        body.update(extra)
+        return sign_request(signer,accounts[c],DECIDE,body)
+    def snapshot():
+        with closing(sqlite3.connect(db)) as conn:
+            return list(conn.iterdump())
+
+    save="Remember my bedroom TV is 55 inches"
+    ask="How big is my bedroom TV?"
+    first=snapshot()
+    for malformed in (b'{',b'[]',b'{"a":NaN}',b'{"payload":{"a":1,"a":2}}',b'\xff'):
+        await post(phone,"draft",malformed,400)
+    await post(phone,"draft",b'x'*(limit+1),413)
+    await post(phone,"draft",{},415,mime=b"text/plain")
+    await post(phone,"draft",{},415,extra=[(b"content-type",b"application/json")])
+    await post(phone,"draft",{},400,query=b"user_id=test")
+    await post(phone,"save",{},404)
+    await post(phone,"read",{},405,method="GET")
+    await post(None,"draft",msg(phone,save,"draft"),403,extra=[(b"x-user-id",a.encode())])
+    await post(other,"draft",msg(other,save,"draft"),403)
+    await post(phone,"draft",msg(phone,save,"draft",verified=True),403)
+    await post(phone,"draft",msg(phone,save),403)
+    await post(phone,"draft",msg(phone,"approve","draft"),403)
+    await post(phone,"draft",{},415,extra=[(b"content-encoding",b"gzip")])
+    await post(object(),"draft",msg(phone,save,"draft"),403)
+    await post(sid[phone],"draft",msg(phone,save,"draft"),403)
+    with patch.object(service,"dispatch",side_effect=RuntimeError("private diagnostic")) as failure:
+        await post(phone,"draft",msg(phone,save,"draft"),503)
+        failure.assert_called_once()
+    with patch.object(service, "_resolve", side_effect=RuntimeError("offline")):
+        await post(phone,"draft",msg(phone,save,"draft"),403)
+    await post(phone,"read",msg(phone,ask),403)
+    sid[phone] = service.open(phone)
+    assert first==snapshot()
+    print("PASS missing and invalid server state, resolver failure, session invalidation and generic service error")
+    print("PASS chunked ASGI input, malformed and oversized JSON, route, method, identity and permission checks")
+    review=await post(phone,"draft",msg(phone,save,"draft"))
+    assert set(review)=={"text","ticket","status"} and review["status"]=="review" and "55" in review["text"]
+    assert await post(watch,"read",msg(watch,ask))=={"status":"unsupported"}
+    before=snapshot()
+    for invalid in (button(phone,review,signer=key),button(phone,review,preview="changed"),
+                    button(phone,review,ticket="wrong"),button(phone,review,1),button(watch,review)):
+        await post(phone,"decision",invalid,403)
+    await post(watch,"decision",button(watch,review),403)
+    await post(other,"decision",button(other,review),403)
+    assert before==snapshot()
+    print("PASS unapproved value unavailable, altered and cross-session decisions withheld, no memory changes")
+    event=button(phone,review)
+    replies = await asyncio.gather(*(post(phone,"decision",event,(200,403)) for _ in range(8)))
+    assert replies.count({"status":"approved"}) == 1 and replies.count({"status":"denied"}) == 7
+    print("PASS eight concurrent ASGI requests, one approval and seven refusals")
+    await post(phone,"decision",event,403)
+    await post(phone,"decision",button(phone,review),403)
+    expected={"status":"answer","text":"Your bedroom TV is 55 inches."}
+    assert await post(watch,"read",msg(watch,ask))==expected
+    assert await post(other,"read",msg(other,ask))=={"status":"unsupported"}
+    print("PASS approval, duplicate refusal, owner recall, second account isolation and minimal no-store replies")
+    edit=save.replace("55","65")
+    change=await post(phone,"draft",msg(phone,edit,"draft"))
+    assert await post(phone,"decision",button(phone,change,False))=={"status":"declined"}
+    change=await post(phone,"draft",msg(phone,edit,"draft"))
+    old=button(phone,change)
+    sid[phone]=service.open(phone)
+    await post(phone,"decision",old,403)
+    assert await post(phone,"read",msg(phone,ask))==expected
+    clock[0]+=120
+    await post(phone,"read",msg(phone,ask),403)
+    print("PASS decline, reconnect, stale decision and expiry")
+    print("Synthetic ASGI requests and server identities only. No listener, TLS, real login or device flow.")
+
+if __name__ == "__main__":
+    with TemporaryDirectory() as root:
+        asyncio.run(trial(root))

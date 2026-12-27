@@ -1,0 +1,42 @@
+"""Offline development helper for a separately authorised, general fallback.
+
+The trusted caller must bind the final text, route and decision to the same
+authenticated turn. This builder does no authentication or network I/O.
+The current text is passed verbatim and may itself contain personal data.
+"""
+from .memory_fallback import MemoryRouteRequired
+
+
+_INSTRUCTIONS = (
+    "Answer in British English using only the current message and general knowledge. "
+    "You have no access to personal records, prior messages, tools or devices. "
+    "Do not claim to remember, save, delete or perform actions. "
+    "If information is missing, ask for clarification."
+)
+
+
+def isolated_request(text, *, decision, route, enabled=False, verified=False,
+                     final=False, pending=None):
+    """Build fresh Core response arguments after MemoryFallback.restrict."""
+    if enabled is not True or verified is not True or final is not True or pending is not False:
+        raise PermissionError("Restricted fallback unavailable")
+    if type(route) is not str or route != "continue_without_memory":
+        raise MemoryRouteRequired("No fallback for a terminal turn")
+    intent = getattr(decision, "intent", None)
+    intent = getattr(intent, "value", intent)
+    if type(intent) is not str or intent != "general":
+        raise MemoryRouteRequired("General route required")
+    flags = ("use_long_term_memory", "allow_save_memory", "allow_forget_memory",
+             "allow_home_control", "allow_routine_run", "allow_home_read",
+             "allow_admin_read", "allow_admin_propose")
+    if any(getattr(decision, flag, None) is not False for flag in flags):
+        raise PermissionError("Restricted decision required")
+    if getattr(decision, "deterministic_reply", None) is not None:
+        raise MemoryRouteRequired("Existing reply takes precedence")
+    if type(text) is not str or not text.strip() or not text.isprintable():
+        raise ValueError("Expected a final printable message")
+    return {
+        "input_items": [{"role": "user", "content": text}],
+        "tool_definitions": [],
+        "instructions": _INSTRUCTIONS,
+    }

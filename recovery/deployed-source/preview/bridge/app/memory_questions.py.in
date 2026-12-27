@@ -1,0 +1,102 @@
+"""Opt-in scripted question lookup, for development only.
+
+Owner must come from an authenticated session. The caller supplies trusted
+(owner, alias, room) tuples. Never derive these bindings from question text.
+Results include internal IDs and must not be cached across requests.
+"""
+import re
+
+from .memory_lookup import confirmed_field
+from .memory_review import DAYS, FIELDS, ITEMS, ROOMS
+
+
+def _rooms(owner, bindings):
+    rooms = {room.lower(): room for room in ROOMS}
+    if type(bindings) is not tuple or len(bindings) > 64:
+        return None
+    for row in bindings:
+        if type(row) is not tuple or len(row) != 3 or any(type(x) is not str for x in row):
+            return None
+        account, alias, target = row
+        if account != owner:
+            continue
+        alias = " ".join(alias.lower().split())
+        if alias != "living room" or target not in ROOMS:
+            return None
+        if alias in rooms and rooms[alias] != target:
+            return None
+        rooms[alias] = target
+    return rooms
+
+
+def _resolve(owner, question, bindings):
+    if type(question) is not str or not 1 <= len(question) <= 160:
+        return None
+    text = question.replace("’", "'")
+    if not text.isascii() or not text.isprintable():
+        return None
+    q = " ".join(text.lower().split())
+    q = re.sub(r"^(?:hey )?jarvis,? ", "", q)
+    q = re.sub(r"[?.]$", "", q).strip()
+    q = re.sub(r"^please ", "", q)
+    q = re.sub(r",? please$", "", q)
+    if "?" in q or "." in q or "," in q:
+        return None
+    matches = set()
+    def accept(title, *phrases):
+        if title in FIELDS and q in phrases:
+            matches.add(title)
+    rooms = _rooms(owner, bindings)
+    if rooms is None:
+        return None
+    for room, target in rooms.items():
+        accept(target+" preferred temperature", f"how warm do i like the {room}",
+               f"what temperature do i prefer in the {room}",
+               f"what's my preferred temperature in the {room}",
+               f"preferred temperature in the {room}", f"my {room} temperature preference",
+               f"what's my {room} temperature preference")
+        for device in ("TV","monitor"):
+            for word in (("tv","television","telly") if device=="TV" else ("monitor",)):
+                accept(f"{target} {device} size", f"{room} {word} size",
+                       f"what size is the {word} in my {room}",
+                       f"how big is the {word} in the {room}", f"how big is my {room} {word}",
+                       f"what size is my {room} {word}", f"what size is the {room} {word}",
+                       f"how many inches is my {room} {word}")
+    for day in DAYS:
+        d=day.lower()
+        for event in ("start","finish"):
+            accept(f"{day} shift {event}", f"{d} shift {event} time",
+                   f"what time do i {event} work on {d}", f"when does my {d} shift {event}",
+                   f"when do i {event} work on {d}", f"what time do i {event} on {d}",
+                   f"what time does my shift {event} on {d}", f"when do i {event} on {d}")
+    for item in (*ITEMS, "Spare bulb"):
+        name = item.lower()
+        verb = "are" if item == "Spare batteries" else "is"
+        accept(item+" location", f"where did i put the {name}", f"where {verb} my {name}")
+        accept(item+" location", f"where do i keep my {name}", f"where did i leave my {name}",
+               f"where do i keep the {name}", f"{name} location")
+        if item != "Spare batteries":
+            accept(item+" location", f"where's my {name}", f"where's the {name}")
+    for server in ("Main","Backup"):
+        accept(server+" server RAM",f"{server.lower()} server ram",
+               f"how much ram is in my {server.lower()} server",
+               f"how much ram does my {server.lower()} server have",
+               f"how much memory is installed in my {server.lower()} server")
+    accept("Desk monitor size", "how big is my desk monitor", "what size is my desk monitor")
+    accept("Preferred temperature unit", "what temperature unit do i prefer",
+           "do i prefer celsius or fahrenheit")
+    accept("Desk monitor size","desk monitor size","how many inches is my desk monitor")
+    accept("Preferred temperature unit","my preferred temperature unit","which temperature unit do i use")
+    return next(iter(matches)) if len(matches)==1 else None
+
+def ask(engine, owner, question, *, enabled=False, bindings=()):
+    if enabled is not True or type(owner) is not str or owner not in engine.HOUSEHOLD_USERS:
+        return None
+    field = _resolve(owner, question, bindings)
+    if field is None:
+        return None
+    record = confirmed_field(engine, owner, field, enabled=True)
+    if record is None:
+        return None
+    key, value = record
+    return field, key, value

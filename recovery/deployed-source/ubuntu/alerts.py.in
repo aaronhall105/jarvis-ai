@@ -1,0 +1,385 @@
+#!/usr/bin/env python3
+"""Jarvis Home Alerts. Ubuntu user service for the existing jarvis-core container."""
+import os, sys, json, subprocess as sp, time, shutil, tempfile, fcntl, argparse
+from pathlib import Path
+from datetime import datetime
+from zoneinfo import ZoneInfo
+
+BASE=Path.home()/'.local/share/jarvis-home-alerts'
+UNIT='jarvis-home-alerts.service'
+PATH=Path.home()/'.config/systemd/user'/UNIT
+CFG=BASE/'settings.json'
+DB=BASE/'state.json'
+APP=BASE/'alerts.py'
+UK=ZoneInfo('Europe/London')
+os.umask(0o077)
+# Run only this adapter inside Core. Credentials stay in its environment.
+ADAPTER=r'''
+import os,json,sys,urllib.request as u,urllib.error,re
+def env(*names):
+    return next((os.environ[n].strip() for n in names if os.environ.get(n,'').strip()),'')
+class NoRedirect(u.HTTPRedirectHandler):
+    def redirect_request(self,*a): return None
+opener=u.build_opener(u.ProxyHandler({}),NoRedirect())
+def api(path,data=None,core=False):
+    url='http://127.0.0.1:8000' if core else env('HOME_ASSISTANT_URL','HA_BASE_URL','JARVIS_HOME_ASSISTANT_URL','HOME_ASSISTANT_BASE_URL').rstrip('/')
+    key=env('JARVIS_MOBILE_VOICE_TOKEN','MOBILE_VOICE_TOKEN','JARVIS_MOBILE_TOKEN') if core else env('HOME_ASSISTANT_TOKEN','HA_TOKEN','JARVIS_HOME_ASSISTANT_TOKEN')
+    if not core and not key: raise RuntimeError()
+    req=u.Request(url+'/api/'+path,headers={'Content-Type':'application/json'})
+    if key: req.add_header('Authorization','Bearer '+key)
+    if data is not None:
+        req.data=json.dumps(data).encode()
+        req.method='PUT' if core else 'POST'
+    with opener.open(req,timeout=45 if data else 10) as r:
+        if data is not None: return True
+        return json.load(r)
+def core(p): return api(p,core=True)
+settings='proactive/settings?user_id=JARVIS_LOCAL_ec38143b53d41d9723'
+def run(x):
+    mode=x['mode']
+    if mode=='settings': return core(settings)
+    if mode=='set':
+        if core(settings)!=x['before']: raise ValueError()
+        api('proactive/settings',x['after'],True)
+        return core(settings)
+    if mode=='send':
+        dest=x['dest']
+        if re.fullmatch(r'notify\.[a-z0-9_]+_(speak|announce)',dest) and not dest.startswith('notify.mobile_app_'):
+            return api('services/notify/send_message',dict(entity_id=dest,message=x['msg']))
+        if dest in ('alexa:JARVIS_LOCAL_684dd91bda62aac9ec','alexa:JARVIS_LOCAL_012262732292e59a37'):
+            return api('services/notify/alexa_media',dict(target=[dest[6:]],message=x['msg'],data={'type':'announce'}))
+        if not re.fullmatch(r'(notify\.mobile_app_|assist_satellite\.|media_player\.)[a-z0-9_]+',dest): raise ValueError()
+        data={'message':x['msg']}
+        if dest.startswith('notify.'):
+            action=dest.replace('.','/')
+            data.update(title='Jarvis',data={'tag':'jarvis-'+x['tag']})
+        elif dest.startswith('assist_satellite.'):
+            action='assist_satellite/announce'
+            data.update(entity_id=dest,preannounce=False)
+        else:
+            action='tts/speak'
+            if not re.fullmatch(r'tts\.[a-z0-9_]+',x['tts']): raise ValueError()
+            data.update(entity_id=x['tts'],media_player_entity_id=dest,cache=False)
+        return api('services/'+action,data)
+    status=core('proactive/status')
+    aw=core('awareness/status')
+    occ=core('occupancy/status')
+    if not (status['poller_running'] and aw['connected'] and aw['running']): raise ConnectionError()
+    out={'settings':core(settings),'budget':status['daily_speech_budget'],'cool':status['cooldown_seconds'],
+         'rooms':occ.get('room_count'),'source':occ.get('source_connected'),'transitions':occ.get('transition_count'),
+         'native':env('JARVIS_LOCAL_61987d06b21d2f20af') or 'JARVIS_LOCAL_7506f0025cf565fc5a'}
+    if mode=='discover':
+        out['services']=[g['domain']+'.'+s for g in api('services') for s in g['services'] if g['domain'] in ('notify','tts','assist_satellite')]
+    states={}
+    for row in api('states'):
+        k=row['entity_id']
+        if (k in x.get('ids',[]) or (mode=='discover' and k.split('.')[0] in ('notify','tts','assist_satellite','media_player','person','light','sensor','binary_sensor'))):
+            a=row.get('attributes',{})
+            states[k]=[row['state'],a.get('device_class'),a.get('unit_of_measurement'),row.get('last_changed')]
+    out['states']=states
+    from app.proactive_policy import proactive_speech_allowed
+    events=[]
+    for e in core('proactive/feed?user_id=JARVIS_LOCAL_ec38143b53d41d9723&limit=100')['events']:
+        d=e.get('decision') or {}
+        a=(d.get('recipient_decisions') or {}).get('JARVIS_LOCAL_ec38143b53d41d9723') or {}
+        r=(d.get('delivery_results') or {}).get('JARVIS_LOCAL_ec38143b53d41d9723') or {}
+        events.append(dict(id=e['id'],at=e['created_at'],entity=e['entity_id'],kind=e['kind'],category=e['category'],
+          active=e['status']=='active',notify=a.get('notify') is True,outcome=r.get('outcome'),
+          speech=not d.get('suppress_speech',True) and not e.get('spoken_at') and bool(proactive_speech_allowed(e,quiet=False))))
+    out['events']=events
+    return out
+try: print(json.dumps({'ok':run(json.load(sys.stdin))}))
+except Exception as e: print(json.dumps({'error':type(e).__name__+' '+str(getattr(e,'code',''))}))
+'''
+def rpc(mode,**kw):
+    p=sp.run(['docker','exec','-i','jarvis-core','python3','-c',ADAPTER],
+             input=json.dumps(dict(mode=mode,**kw)),capture_output=True,text=True,timeout=85)
+    if p.returncode: raise RuntimeError('Cannot run adapter in jarvis-core. Check Docker and container status.')
+    result=json.loads(p.stdout.strip().splitlines()[-1])
+    if 'error' in result: raise RuntimeError(mode+' request failed '+result['error'])
+    return result['ok']
+def save(path,data):
+    with tempfile.NamedTemporaryFile('w',dir=path.parent,delete=False) as f:
+        json.dump(data,f)
+        f.flush()
+        os.fsync(f.fileno())
+    os.replace(f.name,path)
+def read(path): return json.loads(path.read_text())
+def ctl(*args):
+    sp.run(['systemctl','--user',*args],check=True,timeout=100)
+def yes(prompt):
+    return input(prompt+' [y/N] ').strip().lower() in ('yes','y')
+def choose(d):
+    s=d['states']
+    actions=d['services']
+    phone='JARVIS_LOCAL_7506f0025cf565fc5a'
+    home='JARVIS_LOCAL_19a3a41d35976ad9b1'
+    sensor='JARVIS_LOCAL_c59d6246957b75fd5b'
+    light='JARVIS_LOCAL_fd93cacf43f487d8dd'
+    tv='JARVIS_LOCAL_a556917bfa544bb060'
+    if tv not in s or s[tv][0] in ('unknown','unavailable'): tv='JARVIS_LOCAL_6a9a8aa0b695bc3843'
+    if phone not in actions or d['native']!=phone: raise RuntimeError('Check the JARVIS_LOCAL_a933c8db2df94d9a1a phone target in Core.')
+    for entity in (home,sensor,light,tv):
+        if entity not in s: raise RuntimeError('Missing '+entity)
+    print('Using',phone,home,sensor,light,tv,sep='\n  ')
+    print('Living room reminder after 20 minutes without person detection. No automatic switching.')
+    doors=[]
+    names={}
+    for short,key in [('oven','oven'),('freezer','freezer'),('fridge','fridge')]:
+        found=[k for k in s if k.startswith('JARVIS_LOCAL_950d55b351cc8ed1fb') and key+'_door' in k]
+        if len(found)==1:
+            doors+=found
+            names[found[0]]=short
+    print('Appliance door reminders after 10 minutes:',', '.join(names.values()) or 'none')
+    ids=[home,sensor,light,tv,*doors]
+    speakers=[]
+    if 'tts.speak' in actions and 'tts.openai_tts' in s and 'JARVIS_LOCAL_445ef137e33db4bf8c' in s:
+        speakers.append(['JARVIS_LOCAL_445ef137e33db4bf8c'])
+    if 'JARVIS_LOCAL_3ced05dece7a266b82' in actions:
+        for k in sorted(s):
+            if k.startswith('assist_satellite.') and s[k][0]=='idle': speakers.append([k])
+    if 'notify.send_message' in actions:
+        for suffix in ('_announce','_speak'):
+            targets=[k for k in s if k.startswith('notify.') and k.endswith(suffix) and s[k][0]!='unavailable'
+                     and ('livingroom' in k.replace('_','') or 'kitchen' in k) and ('echo' in k or 'dot' in k or 'pop' in k)]
+            if targets:
+                speakers.append(sorted(targets))
+                break
+    echoes=[k for k in ('JARVIS_LOCAL_684dd91bda62aac9ec','JARVIS_LOCAL_012262732292e59a37') if k in s and s[k][0]!='unavailable']
+    if echoes and 'notify.alexa_media' in actions: speakers.append(['alexa:'+k for k in echoes])
+    if echoes and 'tts.speak' in actions and 'tts.openai_tts' in s: speakers.append(echoes)
+    if not speakers: raise RuntimeError('No supported speaker routes found.')
+    print('First test route:',*speakers[0])
+    return dict(phone=phone,home=home,doors=doors,names=names,rooms=[[sensor,[light],tv]],labels=['living room'],
+        power='',bedtime='',watts=0,ids=ids,tts='tts.openai_tts',routes=speakers,speakers=speakers[0])
+def send(c,dest,msg,tag):
+    try:
+        rpc('send',dest=dest,msg=msg,tts=c['tts'],tag=tag)
+        print('HA accepted',dest,tag,flush=True)
+        return True
+    except Exception as ex:
+        print('Delivery unconfirmed',dest,tag,str(ex),flush=True)
+        return False
+def test(c):
+    if not send(c,c['phone'],'Jarvis phone alert test.','test') or not yes('Did the notification arrive on your phone?'):
+        raise RuntimeError('Phone test unconfirmed.')
+    for group in c.pop('routes',[c['speakers']]):
+        print('Test route:',*group)
+        if group[0].startswith(('notify.','alexa:')): print('This fallback uses Alexa speech instead of OpenAI for announcements.')
+        elif group[0].startswith('assist_satellite.'): print('Uses the voice configured on this satellite.')
+        else: print('OpenAI TTS. A group can play in every room it includes.')
+        if not yes('Play a spoken test on this route now?'): continue
+        results=[send(c,k,'Jarvis home announcements are ready.','test') for k in group]
+        if all(results) and yes('Did you hear the test on all intended speakers?'):
+            c['speakers']=group
+            c['ids']=sorted(set(c['ids']+[k.removeprefix('alexa:') for k in group]))
+            return
+        print('Route unconfirmed. Checking for another option.')
+    raise RuntimeError('No confirmed speaker route. No installation changes made.')
+MESSAGES={'water_leak':'A water leak sensor has triggered.', 'smoke_detected':'A smoke detector has triggered.',
+ 'carbon_monoxide_detected':'A carbon monoxide detector has triggered.', 'gas_detected':'A gas detector has triggered.',
+ 'cycle_finished':'An appliance cycle has finished.', 'door_open':'A door has been left open.','oven_left_on':'Please check the oven. It may still be on.',
+ 'appliance_door_open':'An appliance door is open.','high_power':'Power use is high.',
+ 'device_unavailable':'A home device is offline.','critical_unavailable':'An important home device is offline.',
+ 'battery_critical':'A device battery is critically low.','person_detected':'A camera detected a person.'}
+
+def tick(c,d,b,now):
+    local=datetime.fromtimestamp(now,UK)
+    day=str(local.date())
+    p=d['settings']
+    start,end=p['quiet_start_hour'],p['quiet_end_hour']
+    quiet=(local.hour-start)%24 < (end-start)%24
+    s=d['states']
+    def state(k): return s.get(k,['unknown'])[0]
+    home=state(c['home'])=='home'
+    if now-b.get('checked',0)>120 or now<b.get('checked',0): b['since']={}
+    b['checked']=now
+    if b.get('day')!=day: b.update(day=day,spoken=0)
+    b['seen']={k:v for k,v in b.get('seen',{}).items() if now-v<86400}
+    enabled=p['enabled'] and p['notify_enabled']
+    def dispatch(key,msg,phone,voice):
+        if not enabled or quiet: return False
+        if now-b.get('last',0)<max(300,d['cool']): return False
+        speakers=[k for k in c['speakers'] if (state(k.removeprefix('alexa:')) in ('idle','paused','on','standby','off') or (k.startswith('notify.') and k in s and state(k)!='unavailable'))
+                  and home and voice and b['spoken']<min(8,d['budget'])]
+        if not speakers and not phone: return False
+        b['last']=now
+        if speakers: b['spoken']+=1
+        save(DB,b) # claim the attempt before sending, including uncertain outcomes
+        for dest in ([c['phone']] if phone else [])+speakers:
+            ok=send(c,dest,msg,key)
+            field='accepted' if ok else 'unconfirmed'
+            b[field]=b.get(field,0)+1
+            save(DB,b)
+        return True
+    for e in d['events']:
+        i=e['id']
+        if i in b['seen'] or e['at']<=c['installed'] or not 0<=now-e['at']<=100: continue
+        if not (e['active'] and e['notify'] and e['outcome'] in ('accepted','failed','unknown')): continue
+        b['seen'][i]=now
+        if not p['categories'].get(e['category'],False): continue
+        msg=MESSAGES.get(e['kind'],'Jarvis has an important home alert. Check the Jarvis feed.')
+        # Core owns successful and uncertain mobile sends. Never retry an uncertain send.
+        dispatch('core-'+i,msg,e['outcome']=='failed',e['speech'] and not p['speak_enabled'])
+    def rule(key,condition,delay,category,msg,entity='',kind=''):
+        since=b.setdefault('since',{})
+        if not condition:
+            since.pop(key,None)
+            return
+        first=since.setdefault(key,now)
+        if first<0 or now-first<delay: return
+        if not p['categories'].get(category,False) or p['notification_mode']=='critical_only': return
+        if entity and any(e['entity']==entity and e['kind'] in (kind,'door_open') and e['at']>=first-90 and e['notify'] for e in d['events']):
+            since[key]=-1
+            return
+        since[key]=-1
+        if not dispatch(key,msg,True,True): since[key]=first
+    for n,k in enumerate(c['doors'],1):
+        name=c['names'][k]
+        rule('door'+str(n),state(k)=='on',600,'appliances','The '+name+' door has been open for ten minutes.',k,'appliance_door_open')
+    any_on=False
+    for n,(sensor,lights,tv) in enumerate(c['rooms'],1):
+        lit=any(state(k)=='on' for k in lights)
+        playing=state(tv) in ('on','playing','paused')
+        any_on |= lit or playing
+        idle=home and state(sensor)=='off'
+        for name,on in [('lights',lit),('TV',playing)]:
+            rule(name+str(n),idle and on,1200,'appliances',
+                 'The '+c['labels'][n-1]+' '+name+' may still be on. No activity has been detected there for twenty minutes.')
+    k=c['power']
+    if k:
+        try:
+            unit=s[k][2]
+            high=unit in ('W','kW') and float(state(k))*(1000 if unit=='kW' else 1)>=c['watts']
+        except (ValueError,KeyError,TypeError): high=False
+        rule('power',high,660,'energy','Electricity use has exceeded '+str(c['watts'])+' watts for over ten minutes.',k,'high_power')
+    if c['bedtime'] and home and any_on and local.hour==21 and 30<=local.minute<40 and b.get('evening')!=day:
+        if p['categories'].get('appliances') and p['notification_mode']!='critical_only':
+            b['evening']=day
+            if not dispatch('evening','It is getting late. You may want to switch off the lights or television before bed.',True,True):
+                b.pop('evening',None)
+    save(DB,b)
+
+SERVICE="""[Unit]
+Description=Jarvis Home Assistant alerts
+[Service]
+Type=simple
+ExecStart=/usr/bin/python3 -I %h/.local/share/jarvis-home-alerts/alerts.py --run
+Restart=on-failure
+RestartSec=30
+UMask=0077
+NoNewPrivileges=yes
+[Install]
+WantedBy=default.target
+"""
+def run():
+    lock=(BASE/'lock').open('w')
+    fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
+    c=read(CFG)
+    while True:
+        try:
+            d=rpc('poll',ids=c['ids'])
+            tick(c,d,read(DB),int(time.time()))
+        except Exception as err:
+            print('Monitoring check failed',type(err).__name__,str(err) if isinstance(err,RuntimeError) else '',flush=True)
+        time.sleep(30)
+def rollback():
+    c=read(CFG)
+    if PATH.exists():
+        if PATH.read_text()!=SERVICE: raise RuntimeError('Unit changed externally. Stopping rollback.')
+        ctl('disable','--now',UNIT)
+        PATH.unlink()
+        ctl('daemon-reload')
+    if c['before']!=c['after']:
+        current=rpc('settings')
+        if current==c['after']:
+            if rpc('set',before=current,after=c['before'])!=c['before']: raise RuntimeError('Check JARVIS_LOCAL_a933c8db2df94d9a1a settings')
+        elif current!=c['before']:
+            print('JARVIS_LOCAL_a933c8db2df94d9a1a settings changed separately. Kept those changes.')
+    CFG.rename(BASE/'previous.json')
+    print('Service removed. Private backup retained in',BASE)
+def report(d):
+    p=d['settings']
+    print('Core awareness and proactive poller connected. Occupancy rooms, source connected, transitions:',d['rooms'],d['source'],d['transitions'])
+    print('JARVIS_LOCAL_a933c8db2df94d9a1a settings:',{k:p[k] for k in ('enabled','notify_enabled','speak_enabled','notification_mode','quiet_start_hour','quiet_end_hour')})
+    print('Recent Core feed outcomes for JARVIS_LOCAL_a933c8db2df94d9a1a:',{k:sum(e['outcome']==k for e in d['events']) for k in ('accepted','failed','unknown')})
+def main():
+    a=argparse.ArgumentParser()
+    g=a.add_mutually_exclusive_group(required=True)
+    for k in ['install','test','status','rollback','run']: g.add_argument('--'+k,action='store_true')
+    a.add_argument('--watts',type=int,help='Optional Octopus import threshold in watts at installation')
+    a.add_argument('--evening',action='store_true',help='Enable the 21:30 reminder at installation')
+    args=a.parse_args()
+    if args.run: return run()
+    if not args.status:
+        BASE.mkdir(mode=0o700,parents=True,exist_ok=True)
+        guard=(BASE/'install.lock').open('w')
+        fcntl.flock(guard,fcntl.LOCK_EX|fcntl.LOCK_NB)
+    if args.rollback: return rollback()
+    if args.test: return test(read(CFG))
+    if args.status:
+        if PATH.exists(): sp.run(['systemctl','--user','is-active',UNIT])
+        if CFG.exists():
+            b=read(DB)
+            print('Helper last successful poll:',datetime.fromtimestamp(b['checked'],UK) if b.get('checked') else 'none')
+            print('Helper requests accepted / unconfirmed:',b.get('accepted',0),b.get('unconfirmed',0))
+            print('Announcement batches attempted on',b.get('day'),b.get('spoken',0))
+        report(rpc('discover'))
+        return
+    if PATH.exists() or CFG.exists(): raise RuntimeError('Existing install. Use --status or --rollback first.')
+    ctl('daemon-reload')
+    d=rpc('discover')
+    report(d)
+    c=choose(d)
+    if args.watts:
+        candidates=[k for k,v in d['states'].items() if k.startswith('JARVIS_LOCAL_225b80a1494c043f39') and k.endswith('_current_demand') and v[2] in ('W','kW')]
+        if len(candidates)!=1 or not 250<=args.watts<=100000: raise RuntimeError('Check Octopus demand sensor and wattage')
+        c.update(power=candidates[0],watts=args.watts)
+        c['ids'].extend(candidates)
+        print('High usage reminder above',args.watts,'watts for over ten minutes.')
+    if args.evening: c['bedtime']='21:30'
+    p=d['settings']
+    q=dict(p,enabled=True,notify_enabled=True)
+    if p.get('user_id')!='JARVIS_LOCAL_ec38143b53d41d9723': raise RuntimeError('Unexpected account')
+    if p['notification_mode']=='critical_only':
+        print('Critical-only mode disables optional reminders.')
+        if input('Change JARVIS_LOCAL_a933c8db2df94d9a1a to important-only for reminders? [y/N] ').lower() in ('y','yes'): q['notification_mode']='important_only'
+    print('Will enable JARVIS_LOCAL_a933c8db2df94d9a1a notifications.')
+    print('Selected speakers receive optional reminders and eligible Core speech when native speech is off.')
+    print('Quiet hours use JARVIS_LOCAL_a933c8db2df94d9a1a settings, UK time. Tests play now even during quiet hours.')
+    if p['speak_enabled']:
+        print('Core speech is already enabled. Moving JARVIS_LOCAL_a933c8db2df94d9a1a speech to this helper uses your chosen speakers and avoids two speech routes for JARVIS_LOCAL_a933c8db2df94d9a1a. Native voice follow-up will not run for these announcements.')
+        if input('Move JARVIS_LOCAL_a933c8db2df94d9a1a speech to the helper? [y/N] ').lower() in ('yes','y'):
+            q['speak_enabled']=False
+        else:
+            print('Keeping native Core speaker routes. Only additional reminders use selected speakers.')
+    if not yes('Send a phone test now?'): return
+    test(c)
+    if not yes('Install the tested route and start monitoring now?'): return
+    BASE.mkdir(mode=0o700,parents=True,exist_ok=True)
+    PATH.parent.mkdir(parents=True,exist_ok=True)
+    if Path(__file__).resolve()!=APP.resolve(): shutil.copyfile(__file__,APP)
+    c.update(before=p,after=q,installed=int(time.time()))
+    save(DB,{'seen':{e['id']:c['installed'] for e in d['events']}})
+    save(CFG,c)
+    try:
+        if rpc('settings')!=p: raise RuntimeError('Settings changed during setup')
+        if p!=q and rpc('set',before=p,after=q)!=q: raise RuntimeError('Unexpected settings response')
+        with PATH.open('x') as f: f.write(SERVICE)
+        ctl('daemon-reload')
+        ctl('enable','--now',UNIT)
+        for _ in range(90):
+            time.sleep(1)
+            if read(DB).get('checked',0)>=c['installed']: break
+        else: raise RuntimeError('First poll failed. Check journalctl --user -u '+UNIT)
+        ctl('is-active',UNIT)
+    except BaseException:
+        rollback()
+        raise
+    print('Installed. First live poll passed. No automatic device control.')
+    if sp.run(['loginctl','show-user',str(os.getuid()),'-p','Linger','--value'],capture_output=True,text=True).stdout.strip()!='yes':
+        print('User service may stop after logout. For automatic startup at boot run: loginctl enable-linger "$USER"')
+if __name__=='__main__':
+    try: main()
+    except (Exception,KeyboardInterrupt) as e:
+        sys.exit('Stopped. '+type(e).__name__+' '+str(e))

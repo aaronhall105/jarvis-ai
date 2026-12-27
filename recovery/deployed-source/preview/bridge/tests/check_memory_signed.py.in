@@ -1,0 +1,151 @@
+"""Disposable signed review tests with simulated identity and review UI."""
+from concurrent.futures import ThreadPoolExecutor
+from tempfile import TemporaryDirectory
+from unittest.mock import patch
+from contextlib import closing
+import secrets
+import sqlite3
+
+from app.identity_policy import Permission as P
+from app.memory_engine import MemoryEngine
+from app.memory_replies import answer
+from app.memory_conversation import Turn
+from app.personal_request_auth import sign_request, RequestAuthenticationError
+from app.personal_replay_store import PersonalReplayStore
+from app.memory_signed import SignedMemory, READ, DRAFT, DECIDE, _Decisions
+
+
+def check(tmp):
+    path = tmp + "/memory.db"
+    engine = MemoryEngine(path)
+    ledger = PersonalReplayStore(tmp + "/events.db")
+    a, b = "a"*32, "b"*32
+    owners = {a: "JARVIS_LOCAL_ec38143b53d41d9723", b: "JARVIS_LOCAL_4134b3d815e954bde3"}
+    read, write = {P.MEMORY_READ}, {P.MEMORY_WRITE}
+    full = read | write
+    chat, ui = secrets.token_bytes(32), secrets.token_bytes(32)
+    clock, accounts, sessions = [100], {}, {}
+    deny = Turn("blocked")
+    query = "How big is my bedroom TV?"
+    save = "Remember my bedroom TV is 55 inches"
+    edit = save.replace("55", "65")
+    expected = Turn("answer", "Your bedroom TV is 55 inches.")
+
+    def make(enabled=False, key=ui, store=ledger):
+        return SignedMemory(engine, owners, accounts.get, store, chat, key,
+                            enabled=enabled, clock=lambda: clock[0])
+
+    for args in [(), (1,), (True, chat), (True, b"short"), (True, ui, None)]:
+        try:
+            make(*args)
+        except (RuntimeError, ValueError):
+            continue
+        raise AssertionError("Invalid configuration accepted")
+    service = make(True)
+    dispatch = service.dispatch
+
+    def connect(subject):
+        conn = object()
+        accounts[conn] = subject
+        sessions[conn] = service.open(conn)
+        return conn
+
+    def message(conn, op, text, **extra):
+        payload = dict(session=sessions[conn], text=text, **extra)
+        return dispatch(conn, op, sign_request(chat, accounts[conn], op, payload))
+
+    def button(conn, turn, choice=True, key=ui, subject=None, **extra):
+        assert turn.status == "review" and turn.ticket
+        payload = dict(session=sessions[conn], ticket=turn.ticket, preview=turn.text, approved=choice)
+        payload.update(extra)
+        return sign_request(key, subject or accounts[conn], DECIDE, payload)
+
+    def snapshot():
+        with closing(sqlite3.connect(path)) as db:
+            return list(db.iterdump())
+
+    assert sessions[connect(a)] is None
+    service.set_permissions(a, full)
+    service.set_permissions(b, write)
+    assert sessions[connect(b)] is None
+    service.set_permissions(b, read)
+    phone, watch, other = connect(a), connect(a), connect(b)
+    initial = snapshot()
+    assert message(other, DRAFT, save) == deny
+    assert message(other, READ, save).status == "unsupported"
+    for extra in (dict(owner="JARVIS_LOCAL_ec38143b53d41d9723"), dict(approved=True)):
+        assert message(phone, DRAFT, save, **extra) == deny
+    assert message(phone, DRAFT, "approve") == deny
+    assert initial == snapshot()
+    print("PASS strict opt-in, distinct keys, ledger required, permission checks and unchanged database")
+    service.set_permissions(b, full)
+    other = connect(b)
+    turn = message(phone, DRAFT, save)
+    assert message(watch, READ, query).status == "unsupported"
+    before = snapshot()
+    for bad in (button(phone, turn, key=chat), button(phone, turn, subject=b),
+                button(watch, turn), button(phone, turn, ticket="wrong"),
+                button(phone, turn, preview="changed"), button(phone, turn, 1),
+                button(phone, turn, owner="JARVIS_LOCAL_ec38143b53d41d9723"), sign_request(chat, a, "memory.save", {}),
+                None, {}, {"payload": []}):
+        assert dispatch(phone, DECIDE, bad) == deny
+    for conn in (watch, other):
+        assert dispatch(conn, DECIDE, button(conn, turn)) == deny
+    with patch.object(ledger, "claim", side_effect=RuntimeError("unavailable")):
+        assert dispatch(phone, DECIDE, button(phone, turn)) == deny
+    assert before == snapshot()
+    print("PASS wrong signer, subject, session, ticket, preview, malformed input and ledger outage")
+    event = button(phone, turn)
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        results = list(pool.map(lambda _: dispatch(phone, DECIDE, event).status, range(8)))
+    assert sorted(results) == ["approved"] + ["blocked"]*7
+    assert dispatch(phone, DECIDE, button(phone, turn)) == deny
+    reopened = PersonalReplayStore(tmp + "/events.db")
+    try:
+        _Decisions(ui, owners, {a: full}, replay_store=reopened).verify(event, DECIDE)
+    except RequestAuthenticationError:
+        pass
+    else:
+        raise AssertionError("Replayed after reopening")
+    assert message(watch, READ, query) == expected
+    assert message(other, READ, query).status == "unsupported"
+    print("PASS one approval in eight attempts, durable replay rejection and owner-only recall")
+    old = message(phone, DRAFT, edit)
+    latest = message(phone, DRAFT, edit.replace("65", "50"))
+    assert dispatch(phone, DECIDE, button(phone, old)) == deny
+    assert dispatch(phone, DECIDE, button(phone, latest, False)).status == "declined"
+    stale = button(phone, message(phone, DRAFT, edit))
+    sessions[phone] = service.open(phone)
+    assert dispatch(phone, DECIDE, stale) == deny
+    stale = button(phone, message(phone, DRAFT, edit))
+    service.set_permissions(a, read)
+    assert dispatch(phone, DECIDE, stale) == deny
+    reader = connect(a)
+    assert message(reader, READ, query) == expected
+    assert message(reader, DRAFT, edit) == deny
+    service.set_permissions(a, full)
+    sessions[phone] = service.open(phone)
+    assert dispatch(phone, DECIDE, stale) == deny
+    stale = button(phone, message(phone, DRAFT, edit))
+    accounts[phone] = b
+    assert dispatch(phone, DECIDE, stale) == deny
+    accounts[phone] = a
+    assert message(phone, READ, query) == deny
+    phone = connect(a)
+    stale = button(phone, message(phone, DRAFT, edit))
+    clock[0] += 120
+    assert dispatch(phone, DECIDE, stale) == deny
+    assert message(phone, READ, query) == deny
+    phone = connect(a)
+    assert message(phone, READ, query) == expected
+    service.close(phone)
+    assert message(phone, READ, query) == deny
+    assert answer(MemoryEngine(path), "JARVIS_LOCAL_ec38143b53d41d9723", query, enabled=True) == expected.text
+    print("PASS supersession, decline, reconnect, permission changes, account switch, expiry and close")
+
+
+if __name__ == "__main__":
+    if not __debug__:
+        raise RuntimeError("Assertions required")
+    with TemporaryDirectory() as tmp:
+        check(tmp)

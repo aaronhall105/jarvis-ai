@@ -1,0 +1,96 @@
+"""Opt-in in-process development app for signed conversational memory.
+
+Trusted middleware supplies the existing server-side connection object through
+ASGI state. It owns authentication, session opening and closing. No listener,
+credential setup, session creation or signing is provided by this module.
+"""
+import asyncio
+import json
+
+from fastapi import FastAPI, Request
+from fastapi.responses import JSONResponse
+from starlette.exceptions import HTTPException
+from starlette.requests import ClientDisconnect
+
+from .memory_signed import READ, DRAFT, DECIDE, SignedMemory
+
+PREFIX = "/dev/memory/"
+LIMIT = 16384
+_ROUTES = {"read": READ, "draft": DRAFT, "decision": DECIDE}
+
+
+def _unique(pairs):
+    result = {}
+    for key, value in pairs:
+        if key in result:
+            raise ValueError("Duplicate key")
+        result[key] = value
+    return result
+
+
+def _reject(value):
+    raise ValueError("Unsupported JSON number")
+
+
+def _reply(code, payload=None):
+    headers = {"Cache-Control": "no-store"}
+    if code == 405:
+        headers["Allow"] = "POST"
+    return JSONResponse(payload or {"status": "denied"}, status_code=code, headers=headers)
+
+
+def create_memory_app(service, *, enabled=False):
+    if enabled is not True:
+        raise RuntimeError("Development memory HTTP disabled")
+    if not isinstance(service, SignedMemory):
+        raise TypeError("Signed memory service required")
+    app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
+    app.router.redirect_slashes = False
+
+    @app.exception_handler(HTTPException)
+    async def error(request, exc):
+        return _reply(exc.status_code)
+
+    @app.post(PREFIX + "{action}")
+    async def endpoint(action: str, request: Request):
+        if action not in _ROUTES:
+            return _reply(404)
+        state = request.scope.get("state")
+        conn = state.get("memory_connection") if type(state) is dict else None
+        if type(conn) is not object:
+            return _reply(403)
+        if request.scope["query_string"]:
+            return _reply(400)
+        if (request.headers.getlist("content-type") != ["application/json"]
+                or "content-encoding" in request.headers):
+            return _reply(415)
+        raw = bytearray()
+        try:
+            async for chunk in request.stream():
+                if len(raw) + len(chunk) > LIMIT:
+                    return _reply(413)
+                raw.extend(chunk)
+            envelope = json.loads(raw.decode("utf-8"), object_pairs_hook=_unique,
+                                  parse_constant=_reject, parse_float=_reject)
+            if type(envelope) is not dict:
+                return _reply(400)
+        except (ClientDisconnect, ValueError, RecursionError):
+            return _reply(400)
+        try:
+            turn = await asyncio.to_thread(service.dispatch, conn, _ROUTES[action], envelope)
+        except Exception:
+            # Outcome may be uncertain after a storage error. Never retry here.
+            return _reply(503, {"status": "unavailable"})
+        if turn.status == "blocked":
+            return _reply(403)
+        if turn.status not in ("answer", "review", "approved", "declined", "unsupported",
+                               "expired", "absent", "invalid", "stale"):
+            return _reply(409)
+        payload = {"status": turn.status}
+        if turn.status in ("answer", "review"):
+            payload["text"] = turn.text
+        if turn.status == "review":
+            payload["ticket"] = turn.ticket
+        return _reply(200, payload)
+
+    return app

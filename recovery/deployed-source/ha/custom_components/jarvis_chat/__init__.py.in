@@ -1,0 +1,25 @@
+"""Jarvis dashboard. Uses the signed-in frontend's existing Assist connection."""
+from pathlib import Path
+import logging
+from homeassistant.components import panel_custom
+from homeassistant.components.http import StaticPathConfig
+from homeassistant.helpers import config_validation as cv
+
+DOMAIN = 'jarvis_chat'
+CONFIG_SCHEMA = cv.empty_config_schema(DOMAIN)
+_LOGGER = logging.getLogger(__name__)
+
+async def async_setup(hass, config):
+    path = Path(__file__).parent
+    url = '/jarvis-chat-assets/panel-5736279bd5836aec.js'
+    await hass.http.async_register_static_paths([StaticPathConfig(url, str(path / 'panel.js'), False)])
+    await panel_custom.async_register_panel(
+        hass, frontend_url_path='jarvis-chat', webcomponent_name='jarvis-assist-chat',
+        sidebar_title='Jarvis', sidebar_icon='mdi:waveform', module_url=url,
+        require_admin=False, embed_iframe=False,
+    )
+    try:
+        await hass.async_add_executor_job((path / '.registered').write_text, '5736279bd5836aec')
+    except OSError:
+        _LOGGER.warning('Panel registered, unable to write installer status')
+    return True

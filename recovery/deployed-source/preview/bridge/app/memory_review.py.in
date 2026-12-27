@@ -1,0 +1,207 @@
+"""Disabled development prototype for disposable databases only.
+
+The caller must supply authenticated owner and session identifiers.
+This module provides neither authentication nor an HTTP or chat interface.
+Pending reviews are local to the issuing process. Only the predefined
+fields and validated values below are supported.
+"""
+import hmac
+import json
+import re
+import secrets
+import time
+from contextlib import closing
+from dataclasses import dataclass, replace
+
+from .semantic_indexer import eligible, revision
+
+
+def _clock():
+    return int(time.monotonic())
+
+
+MAIN,BACK="Main server RAM","Backup server RAM"
+CHOICES = {
+    "Desk monitor size": {24, 27, 32, 34},
+    "Preferred temperature unit": {"Celsius", "Fahrenheit"},
+    "Spare bulb location": {"Kitchen drawer", "Utility cupboard", "Garage shelf"},
+}
+SHIFT = "Monday shift finish"
+ROOMS = ("Bedroom", "Lounge", "Study", "Kitchen", "Garage")
+DAYS = ("Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday")
+ITEMS = ("Tape measure", "Spare batteries", "Torch", "HDMI cable")
+PLACES = frozenset(f"{room} {place}" for room in ROOMS for place in ("drawer", "shelf", "cupboard"))
+SCREENS = frozenset(f"{room} {device} size" for room in ROOMS for device in ("TV", "monitor"))
+TEMPS = frozenset(f"{room} preferred temperature" for room in ROOMS)
+TIMES = frozenset(f"{day} shift {event}" for day in DAYS for event in ("start", "finish"))
+LOCATIONS = frozenset(f"{item} location" for item in ITEMS)
+EXPANDED = SCREENS | TEMPS | TIMES | LOCATIONS
+FIELDS = (MAIN, BACK, SHIFT, *CHOICES, *sorted(EXPANDED - {SHIFT}))
+
+
+def valid(title, n):
+    if type(title) is not str or title not in FIELDS:
+        return False
+    if title in (MAIN, BACK):
+        return type(n) is int and 0 < n <= 65536
+    if title in SCREENS:
+        return type(n) is int and 10 <= n <= 120
+    if title in TEMPS:
+        return type(n) is int and 10 <= n <= 30
+    if title in TIMES:
+        return type(n) is str and bool(re.fullmatch(r"(?:[01][0-9]|2[0-3]):[0-5][0-9]", n))
+    if title in LOCATIONS:
+        return type(n) is str and n in PLACES
+    return type(n) is (int if title == "Desk monitor size" else str) and n in CHOICES[title]
+
+
+def body(n, title=MAIN):
+    if title in (MAIN, BACK):
+        return f"Confirmed capacity {n} GB"
+    if title == "Desk monitor size" or title in SCREENS:
+        return f"Diagonal {n} inches"
+    if title in TEMPS:
+        return f"Preference {n} Celsius"
+    return f"Value {n}"
+
+
+def canonical(title, text):
+    if type(title) is not str or title not in FIELDS or type(text) is not str:
+        return False
+    if title in (MAIN, BACK) or title in SCREENS or title in TEMPS or title == "Desk monitor size":
+        match = re.search(r"[0-9]{1,5}", text)
+        if not match:
+            return False
+        value = int(match[0])
+    else:
+        value = text.removeprefix("Value ")
+    return valid(title, value) and text == body(value, title)
+
+
+# Process-local test key. Reopening SQLite preserves a review within this
+# process. A process restart deliberately requires a fresh review.
+_SIGNING_KEY=secrets.token_bytes(32)
+
+@dataclass(frozen=True)
+class Review:
+    token: str
+    owner: str
+    item: int
+    title: str
+    rev: str
+    amount: int | str
+    deadline: int
+    previous: str
+    session: str
+    tag: bytes=b""
+
+    def fields(self):
+        return (self.token,self.owner,self.item,self.title,self.rev,self.amount,self.deadline)
+
+    def _signature(self):
+        data=json.dumps((*self.fields(),self.previous,self.session),separators=(",",":"))
+        return hmac.digest(_SIGNING_KEY,data.encode(),"sha256")
+
+    def display(self):
+        return f"{self.owner} | {self.title} | {self.previous} -> {body(self.amount, self.title)}"
+
+class MemoryReviewStore:
+    def __init__(self, engine, *, enabled=False, clock=_clock):
+        if enabled is not True:
+            raise RuntimeError("Memory review is disabled")
+        self.e = engine
+        self._clock = clock
+        with closing(self.e._connect()) as db,db:
+            db.executescript("""
+            CREATE TABLE IF NOT EXISTS memory_review_drafts(
+            token TEXT PRIMARY KEY, owner TEXT, item INTEGER, title TEXT,
+            rev TEXT, amount BLOB, deadline INTEGER, UNIQUE(owner,item));
+            CREATE TABLE IF NOT EXISTS memory_review_approvals(
+            owner TEXT, item INTEGER, rev TEXT, amount BLOB, PRIMARY KEY(owner,item));
+            """)
+
+    def current(self,db,owner,item,title):
+        if type(item) is not int or type(owner) is not str:
+            return None
+        if owner not in self.e.HOUSEHOLD_USERS or title not in FIELDS:
+            return None
+        row=db.execute("""SELECT * FROM memories WHERE id=? AND owner_key=? AND subject_key=?
+            AND visibility='private' AND sensitivity='normal' AND category='general'
+            AND subject=? AND retired_at IS NULL AND expires_at IS NULL""",
+            (item,owner,owner,title)).fetchone()
+        if row and item in eligible(self.e,owner):
+            return row
+
+    def draft(self,owner,item,title,n,session):
+        if type(session)!=str or not session or not valid(title, n):
+            return None
+        with closing(self.e._connect()) as db,db:
+            db.execute("BEGIN IMMEDIATE")
+            now = self._clock()
+            row=self.current(db,owner,item,title)
+            if row is None:
+                return None
+            if not canonical(title, row["content"]):
+                return None
+            token=secrets.token_hex(16)
+            db.execute("INSERT OR REPLACE INTO memory_review_drafts VALUES(?,?,?,?,?,?,?)",
+                       (token,owner,item,title,revision(row),n,now+60))
+            review=Review(token,owner,item,title,revision(row),n,now+60,row["content"],session)
+            return replace(review,tag=review._signature())
+
+    def decide(self,owner,review,yes,session):
+        if type(review)!=Review or type(review.tag)!=bytes:
+            return "invalid"
+        if owner!=review.owner or session!=review.session:
+            return "absent"
+        if not hmac.compare_digest(review._signature(),review.tag):
+            return "invalid"
+        token=review.token
+        if type(yes)!=bool or owner not in self.e.HOUSEHOLD_USERS:
+            return "invalid"
+        with closing(self.e._connect()) as db,db:
+            db.execute("BEGIN IMMEDIATE")
+            draft=db.execute("SELECT * FROM memory_review_drafts WHERE owner=? AND token=?",(owner,token)).fetchone()
+            if not draft:
+                return "absent"
+            db.execute("DELETE FROM memory_review_drafts WHERE token=?",(token,))
+            if tuple(draft)!=review.fields():
+                return "changed"
+            _,_,item,title,rev,n,deadline=draft
+            now = self._clock()
+            if not deadline-60<=now<deadline:
+                return "expired"
+            if not yes:
+                return "declined"
+            row=self.current(db,owner,item,title)
+            if not row or row["content"]!=review.previous or revision(row)!=rev or not valid(title, n):
+                return "stale"
+            # Direct SQL is restricted to this synthetic prototype.
+            if row["content"]!=body(n, title):
+                stamp=self.e._utc_now()
+                self.e._record_history(db,row,"updated",owner,stamp)
+                search=self.e._build_search_text("general",title,body(n, title),owner,owner,"private")
+                db.execute("""UPDATE memories SET content=?,search_text=?,updated_at=?,
+                    updated_by=?,last_confirmed_at=? WHERE id=?""",
+                    (body(n, title),search,stamp,owner,stamp,item))
+                row=db.execute("SELECT * FROM memories WHERE id=?",(item,)).fetchone()
+            db.execute("INSERT OR REPLACE INTO memory_review_approvals VALUES(?,?,?,?)",(owner,item,revision(row),n))
+            return "approved"
+
+    def read(self,owner,item):
+        if type(item) is not int or type(owner) is not str or owner not in self.e.HOUSEHOLD_USERS:
+            return None
+        with closing(self.e._connect()) as db,db:
+            db.execute("BEGIN IMMEDIATE")
+            r=db.execute("SELECT rev,amount FROM memory_review_approvals WHERE owner=? AND item=?",(owner,item)).fetchone()
+            record=eligible(self.e,owner).get(item)
+            if record and r and record[0]==r[0] and any(valid(t, r[1]) and record[1] == t+" "+body(r[1], t) for t in FIELDS):
+                return r[1]
+
+    def revoke(self,owner,item):
+        if type(item) is not int or type(owner) is not str or owner not in self.e.HOUSEHOLD_USERS:
+            return None
+        with closing(self.e._connect()) as db,db:
+            db.execute("BEGIN IMMEDIATE")
+            for table in ("memory_review_approvals","memory_review_drafts"):
+                db.execute(f"DELETE FROM {table} WHERE owner=? AND item=?",(owner,item))

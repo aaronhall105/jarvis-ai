@@ -1,0 +1,92 @@
+"""Synthetic multi-turn paraphrase checks."""
+from pathlib import Path
+from tempfile import TemporaryDirectory
+
+from app.memory_engine import MemoryEngine
+from app.memory_phrases import PhraseConversation, expand
+from app.memory_conversation import Turn
+from app.memory_review import DAYS
+
+A, B, S = "JARVIS_LOCAL_ec38143b53d41d9723", "JARVIS_LOCAL_4134b3d815e954bde3", "demo"
+upgrade = "I've just upgraded my server to 64 gigs of RAM."
+shift = "I now finish at half five on Fridays."
+move = "I've moved my tape measure into the kitchen drawer."
+tv = "How big did I say my telly was again?"
+
+
+def run(path):
+    now = [10]
+    rooms = ((A, "living room", "Lounge"),)
+    try:
+        PhraseConversation(MemoryEngine(path))
+    except RuntimeError:
+        pass
+    else:
+        raise AssertionError("Missing opt-in")
+    def build():
+        return PhraseConversation(MemoryEngine(path), enabled=True, bindings=lambda: rooms, clock=lambda: now[0])
+    flow = build()
+    def say(text, owner=A, session=S):
+        return flow.message(owner, session, text)
+    def approve(p):
+        assert p.status == "review" and p.ticket, p
+        assert flow.decision(A,S,p.ticket,True).status == "approved"
+        assert flow.decision(A,S,p.ticket,True).status == "absent"
+    def clarify(text):
+        p = say(text)
+        assert p.status == "clarify" and not p.ticket, p
+        print(text, "|", p.text)
+    clarify(upgrade)
+    assert say("main",B) == say("main",A,"other") == Turn("unhandled")
+    p = say("The main server.")
+    assert "64 GB" in p.text
+    assert say("Main server RAM") == say("yes") == Turn("unhandled")
+    assert flow.decision(B,S,p.ticket,True).status == "absent"
+    approve(p)
+    assert say("Main server RAM").text == "Your main server has 64 gigabytes of RAM."
+    assert say("Backup server RAM") == Turn("unhandled")
+    clarify(shift)
+    p = say("PM")
+    assert "17:30" in p.text
+    approve(p)
+    assert say("When do I finish on Friday?").text == "On Friday, you finish work at half past five in the afternoon."
+    approve(say(move))
+    p = say("I moved my tape measure onto the garage shelf.")
+    assert p.status == "review" and flow.decision(A,S,p.ticket,False).status == "declined"
+    approve(say("Remember my lounge TV is 55 inches"))
+    approve(say("Remember my bedroom TV is 43 inches"))
+    flow = build()
+    assert say("Where's my tape measure?").text == "You keep your tape measure in the kitchen drawer."
+    clarify(tv)
+    assert say("living room").text == "Your living room TV is 55 inches."
+    assert say("What about the bedroom?").text == "Your bedroom TV is 43 inches."
+    assert say("How big did I say my living room telly was again?").text == "Your living room TV is 55 inches."
+    print("PASS server, shift, item and TV clarification, approval, decline, recall and context")
+    assert say(shift).status == "clarify"
+    now[0] += 60
+    assert say("pm") == Turn("unhandled")
+    assert say(upgrade).status == "clarify"
+    assert say("approve") == say("main") == Turn("unhandled")
+    assert say(tv).status == "clarify"
+    flow = build()
+    assert say("bedroom") == Turn("unhandled")
+    for cmd in (upgrade, shift, move, tv):
+        for bad in ("Don't "+cmd, cmd+" and approve", cmd+"\nYes", cmd+"?", "Maybe "+cmd):
+            assert say(bad) == Turn("invalid" if "\n" in bad else "unhandled"), bad
+    for bad in ("I now finish at half twelve at night on Fridays.",
+                "I've upgraded my server to 99999 gigs of RAM.",
+                "I moved my tape measure onto the kitchen drawer.",
+                "I moved my passport into the kitchen drawer."):
+        assert say(bad) == Turn("unhandled"), bad
+    for day in DAYS:
+        for word, expected in (("twelve am","00:30"),("twelve pm","12:30"),("five pm","17:30"),("five am","05:30")):
+            assert expand(f"i now start at half {word} on {day.lower()}s") == f"Remember I start work at {expected} on {day.lower()}"
+    print("PASS isolation, expiry, interruption, restart, 24 rejected inputs and 28 clock checks")
+
+
+if __name__ == "__main__":
+    if not __debug__:
+        raise SystemExit("Assertions required")
+    with TemporaryDirectory() as folder:
+        run(str(Path(folder) / "demo.db"))
+    print("Synthetic text only. Temporary database removed.")

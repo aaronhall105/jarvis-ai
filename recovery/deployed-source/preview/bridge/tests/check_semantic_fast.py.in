@@ -1,0 +1,89 @@
+"""Offline checks for the opt-in diagnostic cache."""
+import asyncio
+import os
+import tempfile
+from contextlib import closing, suppress
+from pathlib import Path
+from unittest.mock import patch
+
+from app import semantic_fast as fast
+from app.memory_engine import MemoryEngine
+from app.semantic_cache import _open
+from app.semantic_candidates import _rank
+
+
+class Fake:
+    async def embed(self, texts, *, query):
+        return [[1.] + [0.] * (fast.DIMENSIONS - 1) for _ in texts]
+
+
+async def check(root):
+    engine = MemoryEngine(str(root / "checks.db"))
+    index = _open(engine)
+
+    async def save(value, owner="JARVIS_LOCAL_ec38143b53d41d9723"):
+        await engine.save("general", "Test shelf", value, owner_key=owner,
+                          subject_key=owner, visibility="private")
+
+    def rank(owner="JARVIS_LOCAL_ec38143b53d41d9723", client=None):
+        return _rank(engine, owner, "Which shelf?", client or Fake())
+
+    def idle():
+        return getattr(engine, fast._SLOT, None)
+
+    await save("Shelf one")
+    await save("Shelf two", "JARVIS_LOCAL_4134b3d815e954bde3")
+    with patch.dict(os.environ, JARVIS_SEMANTIC_FAST_SHADOW="0"):
+        baseline = await rank()
+        assert idle() is None
+    assert baseline[0]["status"] == "ok"
+    k = baseline[1][0][0]
+    assert (await rank())[1] == baseline[1]
+    vector = idle().vectors[k][1]
+    assert (await rank())[0]["written"] == 0
+    assert idle().vectors[k][1] is vector
+    assert (await rank("JARVIS_LOCAL_4134b3d815e954bde3"))[1][0][0] != k
+    assert idle().owner == "JARVIS_LOCAL_4134b3d815e954bde3" and k not in idle().vectors
+    await rank()
+    with closing(index._connect()) as db, db:
+        db.execute("UPDATE embeddings SET vector=zeroblob(length(vector)) WHERE owner_key='JARVIS_LOCAL_ec38143b53d41d9723'")
+    assert (await rank())[0]["written"] == 1
+    await save("Shelf three")
+    assert (await rank())[0]["written"] == 1
+    print("PASS: default path, warm reuse, owner switch, corruption repair and edit")
+
+    started = asyncio.Event()
+
+    class Pause(Fake):
+        async def embed(self, texts, *, query):
+            assert query
+            started.set()
+            await asyncio.Event().wait()
+
+    task = asyncio.create_task(rank(client=Pause()))
+    await asyncio.wait_for(started.wait(), 5)
+    task.cancel()
+    with suppress(asyncio.CancelledError):
+        await task
+    assert task.cancelled() and idle() is None
+    with patch.object(fast, "_IDLE_SECONDS", 0.01):
+        await rank()
+        assert idle() is not None
+        await asyncio.sleep(0.05)
+        assert idle() is None
+    print("PASS: cancellation and idle eviction")
+
+    for policy in ("sensitivity='sensitive'", "sensitivity='normal', expires_at='2000-01-01T00:00:00+00:00'"):
+        with closing(engine._connect()) as db, db:
+            db.execute("UPDATE memories SET sensitivity='normal', expires_at=NULL WHERE id=?", (k,))
+        assert (await rank())[1]
+        with closing(engine._connect()) as db, db:
+            db.execute("UPDATE memories SET " + policy + " WHERE id=?", (k,))
+        assert await rank() == ({"status": "empty"}, [])
+        assert idle() is None
+    print("PASS: sensitivity and expiry")
+
+
+if __name__ == "__main__":
+    with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, JARVIS_SEMANTIC_FAST_SHADOW="1"):
+        asyncio.run(check(Path(tmp)))

@@ -1,0 +1,92 @@
+"""Offline development only. Use trusted session identities and separate decisions."""
+import re
+
+from .memory_conversation import Turn
+from .memory_phrases import DAY, DAYS, ITEM, ROOM, SERVER, PhraseConversation, expand
+
+
+def paraphrase(text):
+    """Map a complete utterance to an existing request or a clarification."""
+    if type(text) is not str or len(text) > 160 or not text.isprintable():
+        return None
+    text = text.replace("’", "'")
+    if not text.isascii():
+        return None
+    s = " ".join(text.lower().split())
+    question = s[:-1] if s.endswith(("?", ".")) else s
+    if re.fullmatch(r"i finish at half (?:one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve) on (?:"+DAY+")s?[.]?", s):
+        return expand("i now " + s[2:])
+    server = r"(main|backup|primary|secondary)"
+    room = f"({ROOM})"
+    tv = r"(?:tv|telly|television)"
+    day = f"({DAY})"
+    item = f"({ITEM})"
+    def match(pattern):
+        return re.fullmatch(pattern, question)
+    def server_name(name):
+        return "main" if name in ("main","primary") else "backup"
+    if match(r"how much ram is in my server|what's the ram capacity of my server"):
+        choices = {key: value+" server RAM" for key, value in SERVER.items()}
+        choices.update({key+" server": cmd for key, cmd in list(choices.items())})
+        return "Which server, main or backup?", choices
+    if match(r"how big is my telly|what size is my tv"):
+        return expand("how big did i say my telly was?")
+    if match(r"when do i clock off|when do i knock off"):
+        return "Which day of the week?", {d.lower(): f"When do I finish on {d}?" for d in DAYS}
+    m = match(rf"(?:remind me )?how much ram is (?:in|fitted to) (?:the|my) {server} server")
+    m = m or match(rf"what was the {server} server's ram capacity again") or match(rf"what's the ram capacity of my {server} server")
+    if m:
+        return f"{server_name(m[1])} server ram"
+    m = match(rf"(?:do you remember the diagonal size of the|how many inches across is the) {room} {tv}")
+    m = m or match(rf"how wide is my {room} {tv} diagonally")
+    m = m or match(rf"remind me what size my {room} {tv} is")
+    if m:
+        return f"{m[1]} TV size"
+    m = match(rf"(?:remind me when i clock off on|what time does work wrap up for me on|when do i clock off on|what time do i knock off on) {day}s?")
+    if m:
+        return f"When do I finish on {m[1]}"
+    m = match(rf"(?:any idea where i stashed my|where have i put my) {item}")
+    m = m or match(rf"can you remind me where the {item} lives") or match(rf"where does my {item} live")
+    if m:
+        return f"{m[1]} location"
+    if s.endswith("?"):
+        return None
+    ram = r"([1-9][0-9]{0,4}) (?:gb|gigs) of ram"
+    m = match(rf"i've bumped the {server} server up to {ram}") or match(rf"the {server} server is now running {ram}")
+    m = m or match(rf"my {server} server now has {ram}") or match(rf"i've fitted my {server} server with {ram}")
+    if m:
+        return f"Remember my {server_name(m[1])} server has {m[2]} GB of RAM"
+    m = match(rf"my replacement {room} {tv} measures ([1-9][0-9]{{1,2}}) inches")
+    m = m or match(rf"the new {room} {tv} is a ([1-9][0-9]{{1,2}})-inch model")
+    if m:
+        return f"Remember my {m[1]} TV is {m[2]} inches"
+    stamp = r"([0-9]{2}:[0-9]{2})"
+    m = match(rf"i clock off at {stamp} on {day}s? now")
+    if m:
+        return f"Remember I finish work at {m[1]} on {m[2]}"
+    m = match(rf"on {day}s? my shift ends at {stamp} these days") or match(rf"my {day} shift ends at {stamp}")
+    if m:
+        return f"Remember I finish work at {m[2]} on {m[1]}"
+    place = rf"(on the (?:{ROOM}) shelf|in the (?:{ROOM}) (?:drawer|cupboard))"
+    m = match(rf"my {item} lives {place} now") or match(rf"i've stashed my {item} {place}")
+    if m:
+        return f"Remember I keep my {m[1]} {m[2]}"
+    return None
+
+
+class LanguageConversation(PhraseConversation):
+    def message(self, owner, session, text):
+        if not self._valid(owner, session):
+            return Turn("invalid")
+        request = paraphrase(text)
+        if not isinstance(request, tuple):
+            return super().message(owner, session, request or text)
+        prompt, choices = request
+        with self._serial:
+            key = owner, session
+            self._topics.pop(key, None)
+            self._choices.pop(key, None)
+            if len(self._choices) >= 128:
+                self._choices.pop(next(iter(self._choices)))
+            self._choices[key] = self._clock(), choices
+            return Turn("clarify", prompt)

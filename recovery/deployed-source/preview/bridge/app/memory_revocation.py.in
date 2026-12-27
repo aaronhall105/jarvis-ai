@@ -1,0 +1,156 @@
+"""Opt-in development sessions with host-local SQLite permission revisions.
+
+All participants must use one dedicated file on a trusted local filesystem,
+the same owner mapping and an independent authenticated login provider.
+Only the administrator provisions the file and changes permissions. Never
+replace or restore the file while workers are active. Session handles and
+individual logout remain local. Rotate the subject revision for global logout.
+"""
+from contextlib import closing
+from pathlib import Path
+import re
+import secrets
+import sqlite3
+from threading import Lock
+
+from .identity_policy import Permission
+from .memory_session import MemorySessions
+
+_READ = Permission.MEMORY_READ
+_WRITE = Permission.MEMORY_WRITE
+
+
+class MemoryPolicy:
+    def __init__(self, path):
+        self.path = Path(path).absolute()
+
+    def _connect(self):
+        if self.path.is_symlink():
+            raise ValueError("Unexpected policy link")
+        return sqlite3.connect(self.path.as_uri() + "?mode=rw", uri=True, timeout=0.25)
+
+    def provision(self):
+        self.path.touch(mode=0o600, exist_ok=False)
+        with closing(self._connect()) as db, db:
+            db.execute("CREATE TABLE grants(subject TEXT PRIMARY KEY NOT NULL, "
+                       "revision TEXT NOT NULL, access INTEGER NOT NULL "
+                       "CHECK(access IN (0,1,2)))")
+
+    def replace(self, subject, grants):
+        """Commit a fresh revision even if the permissions are identical."""
+        if type(subject) is not str or not 1 <= len(subject) <= 128 or not subject.strip():
+            raise ValueError("Invalid subject")
+        rights = tuple(grants)
+        if any(type(p) is not Permission or p not in (_READ, _WRITE) for p in rights):
+            raise ValueError("Invalid permission")
+        if _WRITE in rights and _READ not in rights:
+            raise ValueError("Write needs read")
+        with closing(self._connect()) as db, db:
+            db.execute("INSERT OR REPLACE INTO grants VALUES(?,?,?)",
+                       (subject, secrets.token_hex(24), len(set(rights))))
+
+    def current(self, subject):
+        with closing(self._connect()) as db:
+            rows = db.execute("SELECT revision,access FROM grants WHERE subject=?",
+                              (subject,)).fetchmany(2)
+        if len(rows) != 1:
+            return None
+        revision, level = rows[0]
+        if (type(revision) is str and re.fullmatch("[0-9a-f]{48}", revision)
+                and type(level) is int and level in (1, 2)):
+            return revision, level
+        return None
+
+
+class _Sessions(MemorySessions):
+    def _remove(self, digest):
+        record = self._records.get(digest)
+        super()._remove(digest)
+        if record:
+            self.on_remove(record[0])
+
+
+class SharedMemorySessions:
+    """Development wrapper for the pinned MemorySessions implementation."""
+
+    def __init__(self, policy, engine, owners, provider, ledger, message_key,
+                 decision_key, *, enabled=False, **options):
+        if enabled is not True:
+            raise RuntimeError("Shared sessions disabled")
+        if type(policy) is not MemoryPolicy or not callable(provider):
+            raise ValueError("Policy and login provider required")
+        self._policy = policy
+        self._provider = provider
+        self._binding = {}
+        self._guard = Lock()
+        self._changes = Lock()
+        self._loaded = {}
+        self._owners = frozenset(owners)
+        sessions = _Sessions(engine, owners, self._subject, ledger, message_key,
+                             decision_key, enabled=True, **options)
+        sessions.on_remove = self._forget
+        self._sessions = sessions
+        # The pinned HTTP app runs this method in a thread after reading the
+        # body. Order each dispatch against policy writers without holding a
+        # database lock while awaiting network input or sending a response.
+        dispatch = sessions._service.dispatch
+
+        def guarded(*args, **kwargs):
+            with closing(policy._connect()) as db:
+                db.execute("BEGIN IMMEDIATE")
+                try:
+                    return dispatch(*args, **kwargs)
+                finally:
+                    db.rollback()
+
+        sessions._service.dispatch = guarded
+
+    def _forget(self, login):
+        with self._guard:
+            self._binding.pop(login, None)
+
+    def _subject(self, login):
+        with self._guard:
+            binding = self._binding.get(login)
+        if binding:
+            subject, row = binding
+            actual = self._provider(login)
+            if type(actual) is str and actual == subject and self._policy.current(subject) == row:
+                return subject
+        return None
+
+    def issue(self, login):
+        if type(login) is not object:
+            return None
+        with self._changes:
+            with self._guard:
+                if login in self._binding:
+                    return None
+            try:
+                subject = self._provider(login)
+                if type(subject) is not str or subject not in self._owners:
+                    return None
+                row = self._policy.current(subject)
+            except Exception:
+                return None
+            if not row:
+                return None
+            if self._loaded.get(subject) != row:
+                self._sessions.set_permissions(subject, (_READ, _WRITE)[:row[1]])
+                self._loaded[subject] = row
+            with self._guard:
+                self._binding[login] = (subject, row)
+            result = None
+            try:
+                result = self._sessions.issue(login)
+                return result
+            finally:
+                if not result:
+                    self._forget(login)
+
+    def revoke(self, login):
+        with self._changes:
+            self._sessions.revoke(login)
+
+    async def __call__(self, scope, receive, send):
+        await self._sessions(scope, receive, send)

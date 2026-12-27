@@ -1,0 +1,58 @@
+"""Synthetic fallback decisions and tool definitions only."""
+from dataclasses import dataclass, replace
+from itertools import product
+
+from app.memory_fallback import MemoryFallback, MemoryRouteRequired
+
+
+@dataclass(frozen=True)
+class Decision:
+    intent: str = "general"
+    allow_save_memory: bool = False
+    allow_forget_memory: bool = False
+    use_long_term_memory: bool = True
+    allow_home_read: bool = True
+
+
+def rejected(error, func, *args):
+    try:
+        func(*args)
+    except error:
+        return
+    raise AssertionError("Expected rejection")
+
+
+def check():
+    if not __debug__:
+        raise RuntimeError("Assertions required")
+    for flag in (False, None, 1, "true"):
+        rejected(RuntimeError, MemoryFallback, flag)
+    for name in ("save_memory", "forget_memory", "read_memory", "Mock", "a b"):
+        rejected(ValueError, MemoryFallback, True, frozenset({name}))
+    policy = MemoryFallback(True, frozenset({"mock_read"}))
+    for intent in ("save_memory", "forget_memory", "", None):
+        rejected(MemoryRouteRequired, policy.restrict, Decision(intent))
+    for save, forget, read in product((True, False), repeat=3):
+        raw = Decision("general", save, forget, read)
+        clean = policy.restrict(raw)
+        assert clean == Decision(use_long_term_memory=False)
+        assert (raw.allow_save_memory, raw.allow_forget_memory, raw.use_long_term_memory) == (save, forget, read)
+        assert policy.restrict(replace(clean, allow_save_memory=True)) == clean
+    print("PASS strict opt-in, terminal memory intents and eight permission combinations")
+    safe = {"type": "function", "name": "mock_read", "parameters": {"type": "object"}}
+    risky = [dict(safe, name=n) for n in ("save_memory", "forget_memory", "external", None)]
+    assert MemoryFallback(True).tools([safe]) == ([], frozenset())
+    assert policy.tools([safe, safe]) == ([], frozenset())
+    assert policy.tools([dict(safe, type="other"), None, {}, dict(safe, function={})]) == ([], frozenset())
+    for batch in ([safe, *risky], risky, [*risky, safe], []):
+        definitions, names = policy.tools(batch)
+        assert definitions == ([safe] if safe in batch else [])
+        assert names == frozenset(d["name"] for d in definitions)
+    snapshot, _ = policy.tools([safe])
+    safe["parameters"]["type"] = "string"
+    assert snapshot[0]["parameters"]["type"] == "object"
+    print("PASS empty default, duplicate and unknown tools, isolated snapshots and retries")
+
+
+if __name__ == "__main__":
+    check()

@@ -1,0 +1,187 @@
+"""Opt-in prototype for disposable development databases only.
+
+Caller supplies trusted owner, session, current alias bindings and a separate
+boolean decision event. Keep proposals in the issuing instance. Never accept
+a proposal or an approval flag deserialised directly from chat input.
+"""
+import re
+import secrets
+from contextlib import closing
+from dataclasses import dataclass
+from threading import Lock
+
+from .memory_lookup import confirmed_field
+from .memory_questions import _rooms
+from .memory_review import (
+    BACK, DAYS, ITEMS, MAIN, SCREENS, TEMPS, MemoryReviewStore, Review,
+    _clock, body, valid,
+)
+from .semantic_indexer import revision
+
+
+def _parse(owner, text, bindings):
+    match = re.fullmatch(r"(?:jarvis,? )?remember (?:that )?(.+?)[.]?", " ".join(text.lower().split()))
+    if not match:
+        return None
+    cmd=match[1]
+    rooms=_rooms(owner,bindings)
+    if not rooms:
+        return None
+    m=re.fullmatch(r"my ([a-z ]+) (tv|television|monitor) is ([1-9][0-9]{1,2}) inches",cmd)
+    if m:
+        room,device,v=m.groups()
+        target=rooms.get(room)
+        if room=="desk" and device=="monitor":
+            return "Desk monitor size",int(v)
+        if target:
+            return target+(" monitor size" if device=="monitor" else " TV size"),int(v)
+    m=re.fullmatch(r"my (main|backup) server has ([1-9][0-9]{0,4}) gb of ram",cmd)
+    if m:
+        return (MAIN if m[1]=="main" else BACK),int(m[2])
+    m=re.fullmatch(r"i prefer (celsius|fahrenheit)",cmd)
+    if m:
+        return "Preferred temperature unit",m[1].capitalize()
+    m=re.fullmatch(r"i prefer ([1-9][0-9]) degrees celsius in the ([a-z ]+)",cmd)
+    if m and m[2] in rooms:
+        return rooms[m[2]]+" preferred temperature",int(m[1])
+    m=re.fullmatch(r"i (start|finish) work at ([0-9]{2}:[0-9]{2}) on ([a-z]+)",cmd)
+    if m and m[3].capitalize() in DAYS:
+        return m[3].capitalize()+" shift "+m[1],m[2]
+    m=re.fullmatch(r"i keep my ([a-z ]+) (in|on) the ([a-z ]+) (drawer|shelf|cupboard)",cmd)
+    if m and m[2]==("on" if m[4]=="shelf" else "in"):
+        for item in (*ITEMS,"Spare bulb"):
+            if m[1]==item.lower():
+                target=rooms.get(m[3],m[3].capitalize())
+                return item+" location",target+" "+m[4]
+
+def label(title,value):
+    if title in SCREENS or title=="Desk monitor size":
+        return f"{value} inches"
+    if title in TEMPS:
+        return f"{value} degrees Celsius"
+    if title in (MAIN,BACK):
+        return f"{value} GB"
+    return str(value)
+
+@dataclass(frozen=True, repr=False)
+class Proposal:
+    owner: str
+    session: str
+    command: str
+    previous: int | str | None
+    title: str
+    value: int | str
+    deadline: int
+    edit: Review | None
+    ticket: str
+
+    def preview(self):
+        name=self.title
+        if name=="Lounge TV size" and "living room" in self.command.lower():
+            name="your living room TV"
+        if self.edit is None:
+            return f"Save {name} as {label(self.title,self.value)}?"
+        return f"Update {name} from {label(self.title,self.previous)} to {label(self.title,self.value)}?"
+
+class MemoryUpdates:
+    def __init__(self, engine, *, enabled=False, bindings=lambda: (), clock=_clock):
+        if enabled is not True:
+            raise RuntimeError("Memory updates are disabled")
+        self._bindings = bindings
+        self._clock = clock
+        self.engine = engine
+        self._store = MemoryReviewStore(engine, enabled=True, clock=clock)
+        self._pending = {}
+        self._lock = Lock()
+        with closing(engine._connect()) as db, db:
+            db.execute("""CREATE TABLE IF NOT EXISTS memory_first_save_tickets(
+                owner TEXT NOT NULL, title TEXT NOT NULL, ticket TEXT NOT NULL,
+                PRIMARY KEY(owner,title))""")
+
+    def exists(self, db, owner, title):
+        return db.execute("SELECT 1 FROM memories WHERE owner_key=? AND category='general' AND subject=?",
+                          (owner,title)).fetchone() is not None
+
+    def propose(self, owner, session, text, *, enabled=False):
+        with self._lock:
+            return self._propose(owner,session,text,enabled=enabled)
+
+    def _propose(self, owner, session, text, *, enabled=False):
+        if enabled is not True or type(owner) is not str or owner not in self.engine.HOUSEHOLD_USERS:
+            return None
+        if type(session) is not str or not session.strip() or type(text) is not str:
+            return None
+        if len(text)>160 or not text.isascii() or not text.isprintable():
+            return None
+        parsed=_parse(owner, text, self._bindings())
+        if not parsed:
+            return None
+        title,value=parsed
+        if not valid(title,value):
+            return None
+        old = None
+        edit = None
+        ticket = secrets.token_hex(16)
+        with closing(self.engine._connect()) as db, db:
+            db.execute("BEGIN IMMEDIATE")
+            exists = self.exists(db,owner,title)
+            if not exists:
+                db.execute("INSERT OR REPLACE INTO memory_first_save_tickets VALUES(?,?,?)",
+                           (owner,title,ticket))
+        if exists:
+            old = confirmed_field(self.engine,owner,title,enabled=True)
+            if old is None or value == old[1]:
+                return None
+            edit = self._store.draft(owner,old[0],title,value,session)
+            if not edit:
+                return None
+            if (edit.previous != body(old[1],title)
+                    or confirmed_field(self.engine,owner,title,enabled=True) != old):
+                self._store.decide(owner,edit,False,session)
+                return None
+        p = Proposal(owner,session,text,old[1] if old else None,title,value,edit.deadline if edit else self._clock()+60,edit,ticket)
+        self._pending[owner,title] = p
+        return p
+
+    def decide(self, owner, session, p, event):
+        # Only the original object held by this process can be used.
+        if type(p) is not Proposal or type(event) is not bool:
+            return "invalid"
+        if type(owner) is not str or type(session) is not str or (owner,session)!=(p.owner,p.session):
+            return "absent"
+        with self._lock:
+            if self._pending.get((owner,p.title)) is not p:
+                return "absent"
+            del self._pending[owner,p.title]
+        if p.edit is not None:
+            if _parse(owner, p.command, self._bindings())!=(p.title,p.value):
+                self._store.decide(owner,p.edit,False,session)
+                return "stale"
+            return self._store.decide(owner,p.edit,event,session)
+        e = self.engine
+        with closing(e._connect()) as db, db:
+            db.execute("BEGIN IMMEDIATE")
+            claimed = db.execute("""DELETE FROM memory_first_save_tickets
+                WHERE owner=? AND title=? AND ticket=?""",(owner,p.title,p.ticket))
+            if claimed.rowcount != 1:
+                return "stale"
+            if not p.deadline-60 <= self._clock() < p.deadline:
+                return "expired"
+            if _parse(owner, p.command, self._bindings())!=(p.title,p.value):
+                return "stale"
+            if not event:
+                return "declined"
+            if self.exists(db,owner,p.title):
+                return "stale"
+            stamp = e._utc_now()
+            content = body(p.value,p.title)
+            search = e._build_search_text("general",p.title,content,owner,owner,"private")
+            key = db.execute("""INSERT INTO memories
+                (owner_key,subject_key,visibility,sensitivity,category,subject,content,search_text,
+                 created_at,updated_at,updated_by,source,confidence,last_confirmed_at)
+                VALUES (?,?,'private','normal','general',?,?,?,?,?,?,'synthetic',1,?)""",
+                (owner,owner,p.title,content,search,stamp,stamp,owner,stamp)).lastrowid
+            row = db.execute("SELECT * FROM memories WHERE id=?",(key,)).fetchone()
+            db.execute("INSERT INTO memory_review_approvals VALUES(?,?,?,?)",
+                       (owner,key,revision(row),p.value))
+        return "approved"

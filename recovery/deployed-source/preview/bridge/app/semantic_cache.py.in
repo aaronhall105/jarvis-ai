@@ -1,0 +1,83 @@
+"""Bounded cache for diagnostic comparisons. Never supplies model context."""
+import asyncio
+from contextlib import closing
+import os
+from pathlib import Path
+import stat
+import struct
+
+from .semantic_embeddings import (
+    DIMENSIONS, MODEL_FINGERPRINT, cosine_similarity, validate_vector,
+)
+from .semantic_index import SemanticIndex
+from .semantic_indexer import apply, eligible
+
+
+def _open(engine):
+    source = Path(engine.database_path)
+    root = source.parent / (source.name + ".shadow")
+    root.mkdir(mode=0o700, exist_ok=True)
+    info = root.lstat()
+    if (not stat.S_ISDIR(info.st_mode) or info.st_uid != os.geteuid()
+            or info.st_mode & 0o077):
+        raise PermissionError("Private cache directory required")
+    path = root / "vectors.db"
+    fd = os.open(path, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600)
+    try:
+        info = os.fstat(fd)
+        if (not stat.S_ISREG(info.st_mode) or info.st_nlink != 1
+                or info.st_uid != os.geteuid() or info.st_mode & 0o077):
+            raise PermissionError("Private cache file required")
+    finally:
+        os.close(fd)
+    return SemanticIndex(path)
+
+
+def _snapshot(engine, owner):
+    # Same most-recent-16 window as uncached shadow. No shared records.
+    return dict(list(eligible(engine, owner).items())[:16])
+
+
+def _reconcile(index, owner, rows, writes=()):
+    with closing(index._connect()) as db, db:
+        db.execute("BEGIN IMMEDIATE")
+        stale = [(owner, key) for key, rev, model in db.execute(
+            "SELECT memory_id,revision,model FROM embeddings WHERE owner_key=?", (owner,)
+        ) if key not in rows or rows[key][0] != rev or model != MODEL_FINGERPRINT]
+        db.executemany("DELETE FROM embeddings WHERE owner_key=? AND memory_id=?", stale)
+    if writes:
+        return apply(index, owner, writes, rows)
+    return 0
+
+
+async def compare_cached(engine, owner, query, client):
+    # Internal only. schedule_shadow checks the authenticated key and query first.
+    from .contextual_memory_ranking import _BLOCKED
+    if (owner not in SemanticIndex.OWNERS or not isinstance(query, str)
+            or not query.strip() or len(query) > 500 or _BLOCKED.search(query)):
+        raise ValueError("Ineligible comparison")
+    index = await asyncio.to_thread(_open, engine)
+    before = await asyncio.to_thread(_snapshot, engine, owner)
+    await asyncio.to_thread(_reconcile, index, owner, before)
+    if not before:
+        return {"status": "empty", "candidates": 0}
+    revisions = {key: item[0] for key, item in before.items()}
+    vectors = await asyncio.to_thread(index.get_many, owner, revisions, MODEL_FINGERPRINT)
+    missing = [key for key in before if key not in vectors]
+    writes = []
+    if missing:
+        batch = await client.embed([before[key][1] for key in missing], query=False)
+        for key, raw in zip(missing, batch, strict=True):
+            unit = validate_vector(list(raw))
+            vectors[key] = unit
+            writes.append((key, revisions[key], struct.pack(f"<{DIMENSIONS}f", *unit)))
+    vector, = await client.embed([query], query=True)
+    scores = {key: cosine_similarity(vector, v) for key, v in vectors.items()}
+    current = await asyncio.to_thread(_snapshot, engine, owner)
+    written = await asyncio.to_thread(_reconcile, index, owner, current, writes)
+    final = await asyncio.to_thread(_snapshot, engine, owner)
+    valid = [s for key, s in scores.items()
+             if before[key] == current.get(key) == final.get(key)]
+    return {"status": "ok", "sample": len(before), "candidates": min(3, len(valid)),
+            "best": round(max(valid), 4) if valid else None,
+            "cached": len(before)-len(missing), "written": written}
