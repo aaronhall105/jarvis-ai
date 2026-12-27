@@ -486,44 +486,21 @@ class OpenAIWebSearchClient:
         self._last_success_at = 0.0
 
     async def health(self) -> dict[str, Any]:
-        if not self.configured:
-            return {
-                "configured": False,
-                "authenticated": False,
-                "healthy": False,
-                "reason": "OpenAI web search is disabled or missing model credentials.",
-            }
-        if (
-            self.health_cache_seconds > 0
-            and self._last_success_at
-            and time.monotonic() - self._last_success_at <= self.health_cache_seconds
-        ):
-            return {
-                "configured": True,
-                "authenticated": True,
-                "healthy": True,
-                "reason": None,
-            }
+        """Model access only. Live evidence is checked on actual search requests."""
+        if not self.configured or self._client is None or self._closed:
+            return dict(configured=self.configured, authenticated=False, healthy=False,
+                        reason="Search client disabled, closed or missing credentials")
+        if self._last_success_at and time.monotonic() - self._last_success_at <= self.health_cache_seconds:
+            return dict(configured=True, authenticated=True, healthy=True, reason=None)
         try:
-            evidence = await self.search(
-                "OpenAI official website",
-                limit=1,
-                max_tool_calls=1,
-            )
+            found = await asyncio.wait_for(self._client.models.retrieve(self.model), timeout=8)
+            if not getattr(found, "id", None):
+                raise ValueError("Missing model identity")
         except Exception as exc:
-            authentication_failed = type(exc).__name__ == "AuthenticationError"
-            return {
-                "configured": True,
-                "authenticated": not authentication_failed,
-                "healthy": False,
-                "reason": f"Web search probe failed ({type(exc).__name__}).",
-            }
-        return {
-            "configured": True,
-            "authenticated": True,
-            "healthy": bool(evidence.sources),
-            "reason": None if evidence.sources else "The provider returned no web evidence.",
-        }
+            return dict(configured=True, authenticated=False, healthy=False,
+                        reason=f"Search model access check failed ({type(exc).__name__})")
+        self._last_success_at = time.monotonic()
+        return dict(configured=True, authenticated=True, healthy=True, reason=None)
 
     async def search(
         self,

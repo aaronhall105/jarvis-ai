@@ -527,6 +527,21 @@ class UnderstandingEngine:
         )
         reference_home = current_reference and recent_home
         house_relevant = structural_home or grounded_registry_subject or reference_home
+
+        # Do not promote an ordinary reasoning task to Home solely because
+        # of a weak registry token or a pronoun. Keep explicit Home and
+        # control requests on their existing paths, including mixed turns.
+        non_home_task = re.search(
+            r"\b(?:(?:maths?|arithmetic|logic|word) (?:puzzle|problem|exercise|question)"
+            r"|(?:same|this|that|previous) (?:puzzle|riddle)"
+            r"|(?:do not|don't|never) (?:use|call) (?:any )?tools)\b",
+            original, re.I,
+        )
+        if (non_home_task and not write_action and not structural_home
+                and not (original_words & _HOME_WORDS)
+                and not (current_words & anchor_tokens)
+                and not any(len(p.split()) > 1 for p in matching_phrases)):
+            house_relevant = False
         state_predicate = bool(
             re.search(
                 r"\b(?:is|are|was|were)\b.{0,80}"
