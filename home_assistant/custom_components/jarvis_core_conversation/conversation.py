@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import json
 import time
+import uuid
 import logging
 import re
 from collections.abc import AsyncIterator
@@ -27,13 +28,17 @@ from .audio_gate import SmartAudioGate
 from .closure import closure_response, match_conversation_closure
 from .streaming import AssistantStreamState
 
+from .assist_transport import assist_connection, assist_tls
 from .const import (
+    CONF_ASSIST_TOKEN,
+    CONF_ASSIST_URL,
     CONF_AUDIO_GATE_ENABLED,
     CONF_FOLLOW_UP_MODE,
     CONF_FOLLOW_UP_WINDOW,
     CONF_SHOW_PROGRESS_TEXT,
     CONF_SPOKEN_PROGRESS,
     CONF_TIMEOUT,
+    CONF_TOKEN,
     CONF_URL,
     DEFAULT_AUDIO_GATE_ENABLED,
     DEFAULT_FOLLOW_UP_MODE,
@@ -163,6 +168,8 @@ class JarvisCoreConversationEntity(ConversationEntity):
         self.entry = entry
         self._attr_unique_id = f"{entry.entry_id}_conversation"
         self._audio_gate = SmartAudioGate()
+        if entry.options.get(CONF_ASSIST_TOKEN):
+            self._attr_supported_features = ConversationEntityFeature(0)
 
     @property
     def supported_languages(self) -> list[str]:
@@ -183,22 +190,25 @@ class JarvisCoreConversationEntity(ConversationEntity):
             if user_id
             else None
         )
+        if user is None or not user.is_active or user.system_generated:
+            user_id = None
+            user = None
         user_name = (
             str(getattr(user, "name", "") or "").strip()
-            or "Aaron"
+            or "Guest"
         )
         device_id = (
             getattr(user_input, "device_id", None)
             or getattr(context, "device_id", None)
         )
         satellite_id = getattr(user_input, "satellite_id", None)
+        if self.entry.options.get(CONF_ASSIST_TOKEN):
+            user_name = "Guest"
 
         return {
-            "user_id": user_id,
-            "user_name": user_name,
-            "user_is_admin": bool(
-                getattr(user, "is_admin", False)
-            ),
+            "user_id": None if satellite_id else user_id,
+            "user_name": "Guest" if satellite_id else user_name,
+            "user_is_admin": False,
             "device_id": device_id,
             "satellite_id": satellite_id,
             # A real satellite ID distinguishes a voice pipeline from typed Assist.
@@ -318,6 +328,8 @@ class JarvisCoreConversationEntity(ConversationEntity):
     ) -> None:
         """Warm the local Jarvis HTTP connection before a voice request."""
 
+        if self.entry.options.get(CONF_ASSIST_TOKEN):
+            return
         base_url = str(self.entry.data[CONF_URL]).rstrip("/")
         session = aiohttp_client.async_get_clientsession(self.hass)
         try:
@@ -366,10 +378,8 @@ class JarvisCoreConversationEntity(ConversationEntity):
                 )
             )
             _LOGGER.debug(
-                "Jarvis conversation closed locally kind=%s phrase=%s user=%s",
+                "Jarvis conversation closed locally kind=%s",
                 closure.kind,
-                closure.normalised_text,
-                request_user.get("user_name"),
             )
             return ConversationResult(
                 conversation_id=(
@@ -402,12 +412,10 @@ class JarvisCoreConversationEntity(ConversationEntity):
             if not gate.accepted:
                 _LOGGER.info(
                     "Jarvis audio gate rejected follow-up reason=%s confidence=%.2f "
-                    "kind=%s conversation_id=%s satellite=%s words=%s",
+                    "kind=%s words=%s",
                     gate.reason,
                     gate.confidence,
                     gate.expectation_kind,
-                    request_conversation_id,
-                    request_user.get("satellite_id"),
                     len(str(user_input.text or "").split()),
                 )
                 chat_log.async_add_assistant_content_without_tools(
@@ -448,6 +456,7 @@ class JarvisCoreConversationEntity(ConversationEntity):
         # step with Home Assistant's conversation.
         session = aiohttp_client.async_get_clientsession(self.hass)
 
+        turn_id = uuid.uuid4().hex
         request_started = time.monotonic()
         final_payload: dict[str, Any] = {}
         stream_state = AssistantStreamState()
@@ -471,9 +480,16 @@ class JarvisCoreConversationEntity(ConversationEntity):
                     continue
 
                 event = json.loads(line)
+                if not isinstance(event, dict) or final_received:
+                    raise ValueError("Invalid event sequence")
                 event_type = str(event.get("type") or "")
 
                 if event_type in {"start", "ping"}:
+                    continue
+
+                if bridge_token and event_type in {"progress", "delta"}:
+                    # R1 returns a short, deterministic reply. Do not present
+                    # uncorrelated text before the matching final receipt.
                     continue
 
                 if event_type == "progress":
@@ -512,14 +528,19 @@ class JarvisCoreConversationEntity(ConversationEntity):
                     result = event.get("result")
                     if isinstance(result, dict):
                         final_payload = result
+                    if bridge_token and final_payload.get("turn_id") != turn_id:
+                        raise ValueError("Mismatched turn")
                     speech = str(final_payload.get("response") or "").strip()
+                    if bridge_token and not speech:
+                        raise ValueError("Missing Assist response")
                     if not speech and not stream_state.answer_text:
                         speech = (
                             "The request completed, but Jarvis did not return "
                             "a spoken response."
                         )
-                    for final_event in stream_state.final_events(speech):
-                        yield final_event
+                    if not bridge_token:
+                        for final_event in stream_state.final_events(speech):
+                            yield final_event
                     continue
 
                 if event_type == "error":
@@ -531,24 +552,39 @@ class JarvisCoreConversationEntity(ConversationEntity):
                 raise ValueError(
                     "Jarvis streaming ended before the final event."
                 )
+            if bridge_token:
+                for final_event in stream_state.final_events(speech):
+                    yield final_event
             if stream_state.current_message is None:
                 raise ValueError("Jarvis streaming ended without a response.")
 
         try:
             async with asyncio.timeout(timeout_seconds):
+                bridge_token = self.entry.options.get(CONF_ASSIST_TOKEN, "")
+                endpoint, headers = assist_connection(
+                    self.entry.options.get(CONF_ASSIST_URL, base_url) if bridge_token else base_url,
+                    bridge_token,
+                    self.entry.options.get(CONF_TOKEN, self.entry.data.get(CONF_TOKEN, "")),
+                )
                 async with session.post(
-                    f"{base_url}/api/assistant/ai/stream",
+                    endpoint,
+                    headers=headers,
+                    ssl=await self.hass.async_add_executor_job(assist_tls) if bridge_token else True,
+                    allow_redirects=False,
                     json={
                         "text": user_input.text,
+                        "request_id": turn_id,
                         "conversation_id": request_conversation_id,
                         **{
                             key: value
                             for key, value in request_user.items()
-                            if key != "satellite_id"
+                            if key != "request_id"
                         },
                     },
                 ) as http_response:
                     http_response.raise_for_status()
+                    if http_response.status != 200:
+                        raise ValueError("Unexpected response from Core")
                     content_stream = chat_log.async_add_delta_content_stream(
                         user_input.agent_id,
                         jarvis_delta_stream(http_response),
@@ -595,11 +631,9 @@ class JarvisCoreConversationEntity(ConversationEntity):
                         timeout_seconds=follow_up_window,
                     )
                     _LOGGER.debug(
-                        "Jarvis audio gate armed kind=%s timeout=%ss "
-                        "conversation_id=%s",
+                        "Jarvis audio gate armed kind=%s timeout=%ss",
                         expectation.kind,
                         follow_up_window,
-                        expectation.conversation_id,
                     )
                 else:
                     self._audio_gate.clear(
@@ -623,14 +657,16 @@ class JarvisCoreConversationEntity(ConversationEntity):
             )
 
             total_ms = round((time.monotonic() - request_started) * 1000)
+            _LOGGER.info(
+                "turn=%s route=assist correlated=%s first_delta_ms=%s total_ms=%s delivery=playback_unknown",
+                turn_id, final_payload.get("turn_id") == turn_id, first_delta_ms, total_ms,
+            )
             _LOGGER.debug(
-                "Jarvis streamed reply conversation_id=%s continue=%s mode=%s "
-                "intent=%s user=%s voice=%s first_delta_ms=%s total_ms=%s",
-                returned_conversation_id,
+                "Jarvis streamed reply continue=%s mode=%s "
+                "intent=%s voice=%s first_delta_ms=%s total_ms=%s",
                 continue_conversation,
                 follow_up_mode,
                 final_payload.get("intent"),
-                request_user.get("user_name"),
                 request_user.get("voice_mode"),
                 first_delta_ms,
                 total_ms,
@@ -669,8 +705,8 @@ class JarvisCoreConversationEntity(ConversationEntity):
                 speech="Something went wrong on my side, so I couldn’t finish that.",
             )
 
-        except ValueError:
-            _LOGGER.exception("Jarvis streaming reply ended unexpectedly")
+        except (ValueError, OSError):
+            _LOGGER.warning("Jarvis streaming reply ended unexpectedly")
             return self._error_result(
                 user_input=user_input,
                 chat_log=chat_log,

@@ -6,6 +6,7 @@ from homeassistant.core import HomeAssistant
 
 from .const import (
     CONF_AUDIO_GATE_ENABLED,
+    CONF_TOKEN,
     CONF_AUDIO_GATE_MIGRATED,
     CONF_FOLLOW_UP_MODE,
     CONF_FOLLOW_UP_WINDOW,
@@ -38,6 +39,12 @@ async def async_setup_entry(
         options[CONF_AUDIO_GATE_MIGRATED] = True
         hass.config_entries.async_update_entry(entry, options=options)
 
+    # Assist never needs mobile credentials. Skip polling and avoid unavailable
+    # dashboard entities on conversation-only installations.
+    if not entry.options.get(CONF_TOKEN, entry.data.get(CONF_TOKEN, "")):
+        await hass.config_entries.async_forward_entry_setups(entry, [Platform.CONVERSATION])
+        return True
+
     coordinator = JarvisHomeCoordinator(hass, entry)
     await coordinator.async_refresh()
     hass.data.setdefault(DOMAIN, {})[entry.entry_id] = coordinator
@@ -52,7 +59,8 @@ async def async_unload_entry(
 ) -> bool:
     """Unload a Jarvis Core Conversation config entry."""
 
-    unloaded = await hass.config_entries.async_unload_platforms(entry, PLATFORMS)
+    platforms = PLATFORMS if entry.entry_id in hass.data.get(DOMAIN, {}) else [Platform.CONVERSATION]
+    unloaded = await hass.config_entries.async_unload_platforms(entry, platforms)
     if unloaded:
         hass.data.get(DOMAIN, {}).pop(entry.entry_id, None)
     return unloaded

@@ -10,7 +10,7 @@ OCCUPANCY_AUTOMATION="$INTEGRATION_ROOT/config/alpha39_living_room_occupancy_aut
 DASHBOARD="$ROOT_DIR/docs/configuration/jarvis_alpha38_dashboard.yaml"
 DASHBOARD_GUIDE="$ROOT_DIR/docs/configuration/ALPHA38_HOME_ASSISTANT_DASHBOARD.md"
 DIST_DIR="${1:-$ROOT_DIR/dist}"
-ASSET_NAME="jarvis-home-experience-v1.8.0.tar.gz"
+ASSET_NAME="jarvis-home-experience-v1.8.1.tar.gz"
 OUTPUT="$DIST_DIR/$ASSET_NAME"
 STAGE="$(mktemp -d)"
 cleanup() { rm -rf "$STAGE"; }
@@ -30,6 +30,7 @@ for path in "${required[@]}"; do
   [[ -f "$path" ]] || { echo "Missing required file: $path" >&2; exit 1; }
 done
 
+python3 "$TESTS/test_assist_transport.py"
 python3 "$TESTS/test_audio_gate.py"
 python3 "$TESTS/test_streaming.py"
 python3 "$TESTS/test_conversation_closure.py"
@@ -52,7 +53,15 @@ python3 -m py_compile \
   "$SOURCE/coordinator.py" "$SOURCE/sensor.py"
 
 mkdir -p "$STAGE/custom_components" "$STAGE/tests" "$STAGE/tools" "$STAGE/dashboard"
-cp -a "$SOURCE" "$STAGE/custom_components/jarvis_core_conversation"
+# Package only reviewed sources. Local trust files and cached data must stay local.
+pkg="$STAGE/custom_components/jarvis_core_conversation"
+mkdir -p "$pkg/translations"
+for component in __init__ config_flow const conversation audio_gate closure coordinator sensor streaming assist_transport; do
+  cp "$SOURCE/$component.py" "$pkg/"
+done
+cp "$SOURCE/manifest.json" "$pkg/"
+cp "$SOURCE/translations/en.json" "$pkg/translations/"
+cp "$TESTS/test_assist_transport.py" "$STAGE/tests/"
 cp "$TESTS/test_audio_gate.py" "$STAGE/tests/test_audio_gate.py"
 cp "$TESTS/test_streaming.py" "$STAGE/tests/test_streaming.py"
 cp "$TESTS/test_conversation_closure.py" "$STAGE/tests/test_conversation_closure.py"
@@ -65,7 +74,9 @@ cp "$DASHBOARD_GUIDE" "$STAGE/dashboard/INSTALL_DASHBOARD.md"
 chmod +x "$STAGE/tools/install_jarvis_home_v1_8_0.sh"
 
 cat > "$STAGE/CHANGES.md" <<'CHANGES'
-# Jarvis Home v1.8.0 — Room occupancy intelligence
+# Jarvis Home v1.8.1 — Read-only Assist pilot
+
+- Offers a separate HTTPS Assist credential. A mobile app and dashboard token are optional.
 
 - Adds authenticated HomeExperience coordinator and presentation sensors.
 - Retains Smart Audio Gate, conversation closure, and streamed progress.

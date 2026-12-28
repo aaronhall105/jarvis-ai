@@ -57,6 +57,7 @@ class JarvisHomeCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             async with session.get(
                 f"{base_url}/api/home",
                 headers=headers,
+                allow_redirects=False,
                 timeout=min(max(timeout, 5), 30),
             ) as response:
                 if response.status == 304 and self._last_data is not None:
