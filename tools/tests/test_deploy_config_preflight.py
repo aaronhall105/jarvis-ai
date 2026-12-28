@@ -3,14 +3,38 @@
 from pathlib import Path
 import subprocess
 
-SCRIPT = Path(__file__).resolve().parents[1] / "deploy_unified_core.sh"
+SCRIPT = Path(__file__).resolve().parents[1] / "check_compose_baseline.sh"
 
 
-def test_preflight_protects_both_build_and_apply():
-    script = SCRIPT.read_text().split('cd "$ROOT"', 1)[1]
-    assert script.index("verify_compose_baseline") < script.index("verify_container_databases")
-    assert script.rindex("docker build") < script.rindex("verify_compose_baseline")
-    assert script.rindex("verify_compose_baseline") < script.index("  up -d")
+def test_preflight_stops_on_drift_in_either_service(tmp_path):
+    # Run the entire separate operator command against a disposable Docker shim.
+    shim = tmp_path / "docker"
+    shim.write_text(
+        """#!/bin/bash
+set -eu
+service="${!#}"
+case "$1" in
+  inspect) printf '%064d\n' 1 ;;
+  compose)
+    [[ "$*" == *"config --hash $service" ]] || exit 90
+    number=1
+    if [[ "$DRIFT" == "$service" ]]; then number=2; fi
+    printf '%s %064d\n' "$service" "$number"
+    ;;
+  *) exit 91 ;;
+esac
+"""
+    )
+    shim.chmod(0o700)
+    for drift in ("none", "jarvis-core", "jarvis-speaker-verifier"):
+        result = subprocess.run(
+            ["bash", str(SCRIPT), str(tmp_path)],
+            env={"PATH": f"{tmp_path}:/usr/bin:/bin", "DRIFT": drift},
+            capture_output=True,
+        )
+        assert (result.returncode == 0) == (drift == "none")
+        if drift != "none":
+            assert drift.encode() in result.stderr
 
 
 def test_preflight_validates_service_identity():

@@ -15,3 +15,7 @@ Use an HTTPS endpoint you control and a separate randomly generated connector cr
 Setup sends a synthetic greeting to the dedicated endpoint, checks the response against the request ID and rejects redirects. In a secondary pipeline, choose the pilot and turn local intent preference off. Sentence triggers can still run before the conversation agent. Only try read-only requests after checking those triggers.
 
 For rollback, stop using the secondary pipeline and return to the original agent. Preserve any held configuration, records and previous installations. Revoke the dedicated credential when the pilot is decommissioned.
+
+## Operator preflight
+
+Run `bash tools/check_compose_baseline.sh /absolute/runtime/directory` before a proposed build and again before any rollout. The command compares the two-file plan with both live service hashes. It does not apply a configuration or replace the protected deployment script. Treat any mismatch as a stop signal and reconcile the full override chain before proceeding. The preflight is a separate operator step. A successful result does not certify the image, credentials, state or rollback.
