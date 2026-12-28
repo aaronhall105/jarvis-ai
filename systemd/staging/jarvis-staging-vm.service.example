@@ -1,0 +1,48 @@
+# REVIEW TEMPLATE ONLY. No image/provisioner has been qualified or installed.
+# No [Install] section: explicit on-demand start only after owner approval.
+[Unit]
+Description=Isolated Jarvis qualification virtual machine
+ConditionPathExists=/dev/kvm
+ConditionPathExists=/var/lib/jarvis-staging-images/APPROVED-IMAGE-MANIFEST.json
+ConditionPathExists=/var/lib/jarvis-staging-vm/run/guest.qcow2
+
+[Service]
+Type=simple
+DynamicUser=yes
+SupplementaryGroups=kvm
+StateDirectory=jarvis-staging-vm
+StateDirectoryMode=0700
+RuntimeDirectory=jarvis-staging-vm
+RuntimeDirectoryMode=0700
+UMask=0077
+# Actual image-chain validation and immutable input staging are separate required
+# preparation steps. These conditions alone are NOT integrity verification.
+ExecStart=/usr/bin/qemu-system-x86_64 -name jarvis-staging -machine q35,accel=kvm -cpu host -smp 4 -m 8192 -nodefaults -no-user-config -display none -monitor none -nic none -sandbox on,obsolete=deny,elevateprivileges=deny,spawn=deny,resourcecontrol=deny -drive file=/var/lib/jarvis-staging-vm/run/guest.qcow2,format=qcow2,if=virtio -chardev socket,id=report,path=/run/jarvis-staging-vm/report.sock,server=on,wait=off -serial chardev:report
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+AmbientCapabilities=
+ProtectSystem=strict
+ProtectHome=yes
+PrivateNetwork=yes
+PrivateTmp=yes
+DevicePolicy=closed
+DeviceAllow=/dev/kvm rw
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+RestrictRealtime=yes
+RestrictAddressFamilies=AF_UNIX
+ReadOnlyPaths=/var/lib/jarvis-staging-images
+InaccessiblePaths=-/etc/jarvis-autonomy -/etc/jarvis-supervised-provider -/etc/jarvis-development-integration -/var/lib/jarvis-autonomy -/var/lib/jarvis-autonomy-broker -/var/lib/jarvis-autonomy-guardian -/var/lib/jarvis-development-integration -/run/jarvis-autonomy-broker -/run/jarvis-autonomy-guardian -/run/jarvis-autonomy-status -/run/jarvis-development-integration -/run/docker.sock
+MemoryMax=10G
+MemorySwapMax=0
+CPUQuota=400%
+CPUWeight=10
+TasksMax=512
+RuntimeMaxSec=3600
+TimeoutStopSec=30
+KillMode=control-group
+Restart=no

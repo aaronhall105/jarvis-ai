@@ -1,0 +1,41 @@
+[Unit]
+Description=Offline Jarvis staging VM
+ConditionPathExists=/dev/kvm
+[Service]
+Type=simple
+DynamicUser=yes
+SupplementaryGroups=kvm
+StateDirectory=jarvis-staging-vm
+StateDirectoryMode=0700
+RuntimeDirectory=jarvis-staging-vm
+RuntimeDirectoryMode=0700
+ExecStart=/usr/bin/qemu-system-x86_64 -name jarvis-staging -uuid 97d4fac3-4f6f-4c0e-b281-bba8b524e654 -machine q35,accel=kvm -cpu host -smp 4 -m 8192 -nodefaults -no-user-config -display none -monitor none -nic none -sandbox on,obsolete=deny,elevateprivileges=deny,spawn=deny,resourcecontrol=deny -drive file=/var/lib/jarvis-staging-vm/run/guest.qcow2,format=qcow2,if=virtio -drive file=/var/lib/jarvis-staging-images/5d9290984accfedaf34176fdb25a68ee9d2e09ca7cfd9f7c1bc6fb58d884ae9a/input.iso,format=raw,media=cdrom,readonly=on -drive file=/var/lib/jarvis-staging-vm/run/seed.iso,format=raw,media=cdrom,readonly=on -serial file:/var/lib/jarvis-staging-vm/run/console.log -chardev socket,id=report,path=/run/jarvis-staging-vm/report.sock,server=on,wait=on -serial chardev:report
+UMask=0077
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+AmbientCapabilities=
+ProtectSystem=strict
+ProtectHome=yes
+PrivateNetwork=yes
+PrivateTmp=yes
+DevicePolicy=closed
+DeviceAllow=/dev/kvm rw
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+RestrictRealtime=yes
+RestrictAddressFamilies=AF_UNIX
+ReadOnlyPaths=/var/lib/jarvis-staging-images/5d9290984accfedaf34176fdb25a68ee9d2e09ca7cfd9f7c1bc6fb58d884ae9a
+InaccessiblePaths=-/etc/jarvis-autonomy -/etc/jarvis-supervised-provider -/etc/jarvis-development-integration -/var/lib/jarvis-autonomy -/var/lib/jarvis-autonomy-broker -/var/lib/jarvis-autonomy-guardian -/var/lib/jarvis-development-integration -/run/jarvis-autonomy-broker -/run/jarvis-autonomy-guardian -/run/jarvis-autonomy-status -/run/jarvis-development-integration -/run/docker.sock
+MemoryMax=10G
+MemorySwapMax=0
+CPUQuota=400%
+CPUWeight=10
+TasksMax=512
+RuntimeMaxSec=2400
+TimeoutStopSec=30
+KillMode=control-group
+Restart=no

@@ -91,6 +91,9 @@ def test_bounded_worker_makes_one_call_and_never_integrates(tmp_path):
     assert worker.actual_provider_calls == 1
     assert result["changed_files"] == ["diagnostic.py", "test_diagnostic.py"]
     assert result["tests"]["passed"] is True
+    assert all("output_excerpt" not in check for check in result["tests"]["checks"])
+    diagnostics = list((tmp_path / "worktrees").glob("*.candidate-checks.json.*"))
+    assert diagnostics and "output_excerpt" in json.loads(diagnostics[0].read_text())["checks"][0]
     assert [check["name"] for check in result["tests"]["checks"]] == [
         "pytest",
         "ruff",
@@ -132,7 +135,7 @@ def test_bounded_worker_rejects_invalid_output_without_partial_edit(tmp_path):
     )
     with pytest.raises(LifecycleError, match="outside|target"):
         worker.run(_task(sha), call_ledger=RecordingLedger())
-    workspace = next((tmp_path / "worktrees").iterdir())
+    workspace = next(path for path in (tmp_path / "worktrees").iterdir() if path.is_dir())
     assert (workspace / "diagnostic.py").read_text() == "VALUE = 1\n"
 
 
@@ -305,7 +308,7 @@ def test_invalid_or_over_limit_actual_usage_requires_reconciliation(tmp_path, us
         assert call["actual_usd"] == 0.013
     else:
         assert call["outcome"] == "uncertain"
-    workspace = next((tmp_path / "worktrees").iterdir())
+    workspace = next(path for path in (tmp_path / "worktrees").iterdir() if path.is_dir())
     assert (workspace / "diagnostic.py").read_text() == "VALUE = 1\n"
 
 
@@ -672,7 +675,7 @@ def test_format_only_failure_is_rejected_without_extra_call(tmp_path):
     assert error.value.check == "ruff_format" and error.value.returncode != 0
     assert worker.actual_provider_calls == len(ledger.calls) == 1
     assert next(iter(ledger.calls.values()))["outcome"] == "completed"
-    workspace = next((tmp_path / "worktrees").iterdir())
+    workspace = next(path for path in (tmp_path / "worktrees").iterdir() if path.is_dir())
     assert not verification_receipt(workspace).exists()
     assert (workspace / "diagnostic.py").read_text() == "VALUE=1\n"
     assert (root / "diagnostic.py").read_text() == "VALUE = 1\n"
