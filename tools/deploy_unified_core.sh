@@ -15,6 +15,21 @@ LIVE_ROOT="${JARVIS_LIVE_ROOT:-/home/aaron/.local/share/jarvis-runtime}"
 CORE_IMAGE="jarvis-jarvis-core"
 SPEAKER_IMAGE="jarvis-jarvis-speaker-verifier"
 
+# This routine deployer cannot approve a Compose migration. Compare each
+# selected service to its actual running configuration before any build,
+# and repeat immediately before replacement in case the files changed.
+verify_compose_baseline() {
+  local service="$1" live planned
+  live="$(docker inspect --format '{{index .Config.Labels "com.docker.compose.config-hash"}}' "$service")" || return 1
+  planned="$(docker compose --project-name jarvis --project-directory "$LIVE_ROOT" \
+    --file "$LIVE_ROOT/docker-compose.yml" --file "$LIVE_ROOT/docker-compose.override.yml" \
+    config --hash "$service")" || return 1
+  if [[ ! "$live" =~ ^[a-f0-9]{64}$ || "$planned" != "$service $live" ]]; then
+    echo "Refusing $service replacement. Reconcile the live Compose layers before deployment." >&2
+    return 1
+  fi
+}
+
 require_known_mount() {
   local mounts="$1" relative="$2" destination="$3"
   if ! grep -Fq "$LIVE_ROOT/$relative -> $destination" <<<"$mounts"; then
@@ -85,6 +100,8 @@ test -f "$LIVE_ROOT/docker-compose.yml"
 test -f "$LIVE_ROOT/docker-compose.override.yml"
 test -f "$LIVE_ROOT/.env"
 for directory in data config logs speaker-data; do test -d "$LIVE_ROOT/$directory"; done
+verify_compose_baseline jarvis-core
+verify_compose_baseline jarvis-speaker-verifier
 verify_container_databases
 verify_speaker_database
 
@@ -112,6 +129,8 @@ docker build \
   --tag "$SPEAKER_IMAGE" \
   speaker-verifier
 
+verify_compose_baseline jarvis-core
+verify_compose_baseline jarvis-speaker-verifier
 docker compose \
   --project-name jarvis \
   --project-directory "$LIVE_ROOT" \
