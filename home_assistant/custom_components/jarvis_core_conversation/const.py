@@ -2,6 +2,8 @@
 
 DOMAIN = "jarvis_core_conversation"
 
+CONF_ASSIST_TOKEN = "assist_token"
+CONF_ASSIST_URL = "assist_url"
 CONF_URL = "url"
 CONF_TIMEOUT = "timeout"
 CONF_TOKEN = "token"
@@ -12,7 +14,7 @@ CONF_AUDIO_GATE_ENABLED = "audio_gate_enabled"
 CONF_FOLLOW_UP_WINDOW = "follow_up_window_seconds"
 CONF_AUDIO_GATE_MIGRATED = "audio_gate_migrated_v154"
 
-DEFAULT_URL = "http://192.168.1.40:8000"
+DEFAULT_URL = ""
 DEFAULT_TIMEOUT = 60
 DEFAULT_HOME_REFRESH_SECONDS = 30
 

@@ -5,11 +5,15 @@ CONFIG_ROOT="${1:-/config}"
 PACKAGE_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 SOURCE="$PACKAGE_ROOT/custom_components/jarvis_core_conversation"
 TARGET="$CONFIG_ROOT/custom_components/jarvis_core_conversation"
+if [[ -e "$TARGET/voice_session.py" || -e "$TARGET/barge_in.py" ]]; then
+  echo "Refusing to replace an integration with voice sessions. Use the separate Assist pilot." >&2
+  exit 1
+fi
 STAMP="$(date -u +%Y%m%dT%H%M%SZ)"
-BACKUP_ROOT="$CONFIG_ROOT/backups/jarvis-home-v1.8.0/$STAMP"
+BACKUP_ROOT="$CONFIG_ROOT/backups/jarvis-home-v1.8.1/$STAMP"
 RESTORE_REQUIRED=false
 
-log() { printf '[Jarvis Home v1.8.0] %s\n' "$*"; }
+log() { printf '[Jarvis Home v1.8.1] %s\n' "$*"; }
 
 rollback() {
   local exit_code=$?
@@ -63,7 +67,7 @@ import json
 from pathlib import Path
 root = Path("$TARGET")
 manifest = json.loads((root / "manifest.json").read_text())
-assert manifest.get("version") == "1.8.0", manifest
+assert manifest.get("version") == "1.8.1", manifest
 module = ast.parse((root / "config_flow.py").read_text())
 version = None
 for node in ast.walk(module):
@@ -91,5 +95,5 @@ if command -v ha >/dev/null 2>&1; then
   log "Restarting Home Assistant Core"
   ha core restart
 else
-  log "Restart Home Assistant Core to load v1.8.0"
+  log "Restart Home Assistant Core to load v1.8.1"
 fi

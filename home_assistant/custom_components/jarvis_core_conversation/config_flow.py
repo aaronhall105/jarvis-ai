@@ -5,9 +5,13 @@ from typing import Any
 import voluptuous as vol
 from homeassistant import config_entries
 from homeassistant.core import callback
+from homeassistant.helpers import selector
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 
+from .assist_transport import assist_connection
 from .const import (
+    CONF_ASSIST_TOKEN,
+    CONF_ASSIST_URL,
     CONF_AUDIO_GATE_ENABLED,
     CONF_AUDIO_GATE_MIGRATED,
     CONF_FOLLOW_UP_MODE,
@@ -27,6 +31,12 @@ from .const import (
     DOMAIN,
     FOLLOW_UP_MODES,
 )
+
+
+def _password():
+    return selector.TextSelector(
+        selector.TextSelectorConfig(type=selector.TextSelectorType.PASSWORD)
+    )
 
 
 class JarvisCoreConfigFlow(
@@ -91,7 +101,7 @@ class JarvisCoreConfigFlow(
                         CONF_TIMEOUT,
                         default=DEFAULT_TIMEOUT,
                     ): int,
-                    vol.Optional(CONF_TOKEN, default=""): str,
+                    vol.Optional(CONF_TOKEN): _password(),
                 }
             ),
             errors=errors,
@@ -107,10 +117,34 @@ class JarvisCoreOptionsFlow(config_entries.OptionsFlowWithReload):
     ):
         """Manage follow-up listening and spoken progress."""
 
+        previous = self.config_entry.options
+        base = previous.get(CONF_ASSIST_URL) or self.config_entry.data[CONF_URL]
+        errors: dict[str, str] = {}
         if user_input is not None:
             saved = dict(user_input)
             saved[CONF_AUDIO_GATE_MIGRATED] = True
-            return self.async_create_entry(data=saved)
+            saved[CONF_TOKEN] = saved.get(CONF_TOKEN) or previous.get(
+                CONF_TOKEN, self.config_entry.data.get(CONF_TOKEN, "")
+            )
+            if saved.get("disable_dashboard"):
+                saved[CONF_TOKEN] = ""
+            new_secret = saved.get(CONF_ASSIST_TOKEN)
+            url = saved.get(CONF_ASSIST_URL) or base
+            secret = new_secret or previous.get(CONF_ASSIST_TOKEN, "")
+            try:
+                if secret and url != base and not new_secret:
+                    raise ValueError("Re-enter the credential for a changed URL")
+                assist_connection(url, secret, saved[CONF_TOKEN])
+                if secret and secret in (
+                    previous.get(CONF_TOKEN), self.config_entry.data.get(CONF_TOKEN)
+                ):
+                    raise ValueError("Use a separate credential")
+            except ValueError:
+                errors["base"] = "invalid_assist"
+            else:
+                saved[CONF_ASSIST_TOKEN] = secret
+                saved[CONF_ASSIST_URL] = url
+                return self.async_create_entry(data=saved)
 
         current_mode = self.config_entry.options.get(
             CONF_FOLLOW_UP_MODE,
@@ -132,13 +166,9 @@ class JarvisCoreOptionsFlow(config_entries.OptionsFlowWithReload):
             CONF_SHOW_PROGRESS_TEXT,
             DEFAULT_SHOW_PROGRESS_TEXT,
         )
-        token = self.config_entry.options.get(
-            CONF_TOKEN,
-            self.config_entry.data.get(CONF_TOKEN, ""),
-        )
-
         return self.async_show_form(
             step_id="init",
+            errors=errors,
             data_schema=vol.Schema(
                 {
                     vol.Required(
@@ -161,7 +191,12 @@ class JarvisCoreOptionsFlow(config_entries.OptionsFlowWithReload):
                         CONF_SHOW_PROGRESS_TEXT,
                         default=show_progress_text,
                     ): bool,
-                    vol.Optional(CONF_TOKEN, default=token): str,
+                    vol.Optional(CONF_TOKEN): _password(),
+                    vol.Required(
+                        "disable_dashboard", default=previous.get("disable_dashboard", False)
+                    ): bool,
+                    vol.Optional(CONF_ASSIST_URL, default=base): str,
+                    vol.Optional(CONF_ASSIST_TOKEN): _password(),
                 }
             ),
         )

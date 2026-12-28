@@ -1,0 +1,14 @@
+{
+  "title": "Jarvis Assist Pilot",
+  "config": {
+    "step": {
+      "user": {
+        "title": "Connect a separate read-only agent",
+        "description": "Setup checks a greeting over HTTPS. Your current assistant stays selected. Use a separate test pipeline with local commands off and review sentence triggers first.",
+        "data": {"assist_url": "Trusted HTTPS address of Core", "assist_token": "Dedicated Assist credential"}
+      }
+    },
+    "error": {"cannot_connect": "The secure greeting check failed. Check the URL, certificate and Assist credential."},
+    "abort": {"already_configured": "The pilot is already configured."}
+  }
+}
