@@ -94,6 +94,7 @@ WORKER_FAILURE_CODES = frozenset(
         "verification_sandbox_unavailable",
         "verification_interrupted",
         "worker_validation_failed",
+        "baseline_verification_failed",
         "provider_usage_unverified",
         "provider_budget_preflight_failed",
         "provider_sdk_unavailable",

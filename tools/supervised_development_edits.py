@@ -14,6 +14,8 @@ import subprocess
 from pathlib import Path
 from typing import Any
 
+MAX_EDIT_BYTES = 1_048_576
+
 
 class StructuredEditError(RuntimeError):
     pass
@@ -106,6 +108,8 @@ def apply_incremental_edits(
                 continue
             if not target.is_file():
                 raise StructuredEditError(f"Development target is not a safe regular file: {path}")
+            if target.stat().st_size > MAX_EDIT_BYTES:
+                raise StructuredEditError("Development source byte limit exceeded.")
             original = target.read_text(encoding="utf-8")
             originals[target] = original
             spans: list[tuple[int, int, str]] = []
@@ -123,6 +127,8 @@ def apply_incremental_edits(
             for start, end, new in sorted(spans, reverse=True):
                 original = original[:start] + new + original[end:]
             updated[target] = original
+        if any(len(content.encode("utf-8")) > MAX_EDIT_BYTES for content in updated.values()):
+            raise StructuredEditError("Development file byte limit exceeded.")
         for target, content in updated.items():
             missing = []
             parent = target.parent
@@ -136,6 +142,8 @@ def apply_incremental_edits(
         if added:
             _git(workspace, "add", "--intent-to-add", "--", *added)
         patch = _git(workspace, "diff", "--no-ext-diff", "--binary", "HEAD", "--")
+        if len(patch.encode("utf-8")) > MAX_EDIT_BYTES:
+            raise StructuredEditError("Development patch byte limit exceeded.")
         paths = sorted(set(_git(workspace, "diff", "--name-only", "HEAD", "--").splitlines()))
         if not patch.strip() or not paths:
             raise StructuredEditError("Development edits produced no Git diff.")
