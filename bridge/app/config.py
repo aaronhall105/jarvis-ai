@@ -20,6 +20,7 @@ class Settings(BaseSettings):
     jarvis_executive_websocket_enabled: bool = True
     jarvis_external_agent_enabled: bool = True
     jarvis_web_search_enabled: bool = True
+    jarvis_playwright_enabled: bool = False
     jarvis_web_search_model: str = "gpt-5-mini"
     jarvis_connector_health_ttl_seconds: int = 60
     jarvis_connector_timeout_seconds: int = 45
