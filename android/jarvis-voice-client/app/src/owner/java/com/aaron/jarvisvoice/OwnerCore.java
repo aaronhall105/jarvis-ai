@@ -157,6 +157,20 @@ final class OwnerCore {
         return result;
     }
 
+    JSONObject calendarStatus() throws Exception {
+        try {
+            JSONArray sources = agenda(java.time.LocalDate.now(java.time.ZoneId.of("Europe/London")))
+                    .getJSONArray("sources");
+            for (int i = 0; i < sources.length(); i++) {
+                JSONObject source = sources.getJSONObject(i);
+                if ("outlook".equals(source.optString("id"))) return source;
+            }
+        } catch (IOException | org.json.JSONException unavailable) {
+            // Keep mail and Google visible. No sign-in prompt for transport errors.
+        }
+        return new JSONObject();
+    }
+
     JSONObject createEvent(JSONObject event) throws Exception {
         JSONObject result = request(MOBILE + "calendar", event);
         result.getJSONArray("events");

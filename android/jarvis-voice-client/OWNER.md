@@ -1,6 +1,6 @@
 # Jarvis Owner
 
-Alpha56 is a phone inbox with four tabs and Settings at the top right. The distributed package has no home dashboard,
+Alpha57 is a phone inbox with four tabs and Settings at the top right. The distributed package has no home dashboard,
 voice capture, developer interface or phone relay for watch voice. The
 separate watch app remains in the repository. Stay on Alpha53 if you
 require the phone relay. Keep the same phone installation and signing
@@ -104,16 +104,16 @@ The classic interface is preserved in the source tree.
    backup and transfer. Keep a separate recovery copy of credentials.
    Clearing app data, uninstalling, losing the phone or resetting the screen
    lock can permanently lose access. There is no remote password recovery.
-3. **Accounts** accepts a trusted, direct HTTPS Core origin and the existing
-   Core mobile token. Provision these privately. An HTTP host, a Home
-   Assistant URL and a developer credential are unsuitable. A new address
-   requires entering a token again. The verified pairing flow can reuse the existing mobile credential.
-   Forgetting an address only removes this local connection.
-4. Connect or reconnect Google or Microsoft if Core offers it. Google requests
-   Gmail, Calendar and Contacts reads. Existing grants may be broader.
-   Microsoft requests offline access and mail read, write and send permissions.
-   Review the provider consent screen. Returning from the browser locks
-   the app. Unlock and refresh the account state from Core.
+3. **Settings** in the top corner shows the current Core route. Unlock at
+   home first. An existing valid credential is reused automatically.
+   Forgetting a connection stops automatic use on this phone.
+4. **Accounts** shows a tick when Core reports a working link. Google
+   can be connected with a limited set of services. Outlook Mail and
+   Outlook Calendar have independent sign-ins. Check again with the refresh
+   icon if a service is unavailable. Core renews expiring access on demand.
+   If a grant expires or is revoked, sign in at the provider when prompted.
+   Review the requested permissions before granting consent. Unlock after
+   returning from the browser. Retailer logins stay in Passwords.
 5. **Approvals** lists the current waiting tasks returned by Core. Open a
    request to see its latest description and steps. Only decide on a clear,
    complete request. Confirming a single plan step can resume that plan.

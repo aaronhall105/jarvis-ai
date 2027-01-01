@@ -198,4 +198,18 @@ public class OwnerCoreTest {
         assertThrows(IOException.class, () -> fake(null,null).changeList("add","","","Tea"));
         assertEquals(4,requests.size());
     }
+
+    @Test public void unknownCalendarStatusCannotMasqueradeAsUnlinked() throws Exception {
+        assertEquals(0, fake(null, null).calendarStatus().length());
+        assertEquals(0, fake("{}", null).calendarStatus().length());
+        JSONObject source = new JSONObject().put("id", "outlook")
+                .put("linked", true).put("readable", true);
+        String data = new JSONObject().put("day", java.time.LocalDate.now(
+                java.time.ZoneId.of("Europe/London")).toString())
+                .put("events", new JSONArray().put("fixture"))
+                .put("sources", new JSONArray().put(source)).toString();
+        JSONObject status = fake(data, null).calendarStatus();
+        assertTrue(status.getBoolean("readable"));
+        assertFalse(status.has("events"));
+    }
 }
