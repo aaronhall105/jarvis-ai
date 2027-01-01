@@ -48,7 +48,7 @@ _COMMAND = re.compile(
     r"(?:(?:hey )?jarvis[, ]+)?(?:(?:please|can you|could you) )?"
     r"(?:browse|go to|visit|open|read|inspect|look at)(?: the (?:website|page))? "
     r"(?P<url>(?:https?://)?[a-z0-9.-]+(?: dot [a-z0-9-]+)*(?:/[^\s]*)?)"
-    r"(?: and (?:(?P<op>follow|find) (?P<term>[^\n]{1,80})|(?P<links>list links)))?",
+    r"(?: and (?:(?P<op>follow|find|expand) (?P<term>[^\n]{1,80})|(?P<links>list links)))?",
     re.I | re.ASCII,
 )
 _CAPABILITY = re.compile(r"can you (?:access|use|control) (?:the |a |my )?browser", re.I)
@@ -202,7 +202,7 @@ def plain(value: Any, size: int) -> str:
     )[:size]
 
 
-async def document(fetcher: SafeWebFetcher, url: str) -> dict[str, Any]:
+async def document(fetcher: SafeWebFetcher, url: str, *, expand: str = "") -> dict[str, Any]:
     final, main = await fetch_resource(fetcher, url, "document", 1_200_000)
     parser = Assets(final)
     await asyncio.to_thread(parser.feed, base64.b64decode(main["body"]).decode("utf-8", "replace"))
@@ -222,7 +222,7 @@ async def document(fetcher: SafeWebFetcher, url: str) -> dict[str, Any]:
     async with asyncio.TaskGroup() as group:
         for asset, kind in parser.items.items():
             group.create_task(preload(asset, kind))
-    data = await exchange({"url": final, "resources": resources})
+    data = await exchange({"url": final, "resources": resources, "expand": expand})
     links = []
     for name, href in data["links"][:80]:
         try:
@@ -281,7 +281,10 @@ class PublicBrowser(Connector):
         async with self._slot:
             try:
                 async with asyncio.timeout(24):
-                    doc = await document(self.fetcher, visit.url)
+                    if visit.operation == "expand":
+                        doc = await document(self.fetcher, visit.url, expand=visit.term)
+                    else:
+                        doc = await document(self.fetcher, visit.url)
                     if visit.operation == "follow":
                         targets = {
                             href
@@ -347,6 +350,11 @@ async def browser_reply(runtime: Any, text: str, principal: str, voice: bool) ->
     browser = getattr(runtime, "public_browser", None)
     if browser is None:
         return None
+    from app.browser_requests import browser_task
+
+    task = await browser_task(runtime, text, principal, voice)
+    if task is not None:
+        return task
     try:
         visit = parse_visit(text)
     except ValueError:
@@ -360,8 +368,8 @@ async def browser_reply(runtime: Any, text: str, principal: str, voice: bool) ->
         if not (await browser.status()).available:
             return PageReply(_UNAVAILABLE)
         return PageReply(
-            "I can read public HTTPS pages, find text and follow a named link on the same site. "
-            "I can't sign in, submit forms or place orders.",
+            "I can search the web, read public HTTPS pages, expand sections and compare prices. "
+            "Private tasks require a connected site and owner review. I can't approve a purchase in chat.",
             True,
         )
     if visit is None:
