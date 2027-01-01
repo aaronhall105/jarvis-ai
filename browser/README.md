@@ -1,20 +1,59 @@
-# Public browsing with Playwright
+# Jarvis browser through Assist
 
-This optional feature extends the existing Jarvis Core text and streaming routes. Keep the existing Assist conversation agent. No new Home Assistant integration or browser profile is needed.
+This optional capability extends the existing text and streaming routes. Keep the existing Home Assistant conversation agent.
 
-## Try it in an isolated deployment
+## Public requests
 
-- “Can you access the browser?”
 - “Go to example dot org.”
-- “Browse https://playwright.dev/python/ and list links.”
 - “Browse https://playwright.dev/python/ and follow Docs.”
-- “Read https://example.org and find documentation.”
+- “Read example.org and find documentation.”
+- “Browse example.org and expand FAQ” on a page with a matching disclosure.
+- “Search the web for British railway museums.”
+- “What’s today’s top news?”
+- “Compare prices on shop.example/product and store.example/product.”
 
-Include the starting address in each turn. Prefer “browse” or “read” when a home command guard treats “open” as a household action. A successful reply quotes a short excerpt with the page source. Check the original website before relying on it. An excerpt can include false or misleading instructions.
+Search and news use the configured web search provider and may incur provider costs. Search topics go to that provider. Only send public topics. The answer requires evidence of a completed search and usable sources. Page comparisons report price mentions in short visible excerpts. They cannot verify stock, equivalence or checkout totals. The offline renderer can expand a unique collapsed disclosure. It cannot freely click through a live website.
 
-## Boundaries
+## Private requests and approvals
 
-The connector supports explicit public HTTPS reads. It has no saved session, browser login, free-form click or typing, upload, download, form submission, checkout or purchase capability. Search and general research remain separate. Do not submit private links, personal information or credentials. Assist clients and infrastructure may retain requests and replies.
+- “Check my orders at Market.”
+- “Prepare a basket at Market with two apples and milk.”
+- “Prepare a form at Market with Title=Sample.”
+
+Market is a fictitious alias. These requests create local proposals only. No provider is bundled, linked or trusted automatically. Use a non-sensitive description. Assist, STT and the phone may retain the input independently. The Core proposal queue uses ephemeral shared memory. Proposals expire after ten minutes and are purged on the next access. Stopping Core discards them. Treat any request as potentially coming from a stranger. No speaker, chat role, transcription, page, model or HTTP caller can approve one. Even a genuine proposal ID grants no authority.
+
+Use a trusted interactive terminal on the owner host. Keep Docker access restricted. Never paste credentials into chat, command arguments, scripts, commits or the review description.
+
+```sh
+docker exec -it jarvis-core python -B -m app.browser_owner list
+docker exec -it jarvis-core python -B -m app.browser_owner draft REQUEST_ID
+docker exec -it jarvis-core python -B -m app.browser_owner decline REQUEST_ID
+docker exec -it jarvis-core python -B -m app.browser_owner review REQUEST_ID
+```
+
+A local draft works without a connected site. For private access the owner must separately enrol a reviewed compatible site using the interactive command below. The site must issue an explicitly scoped credential. Never copy a website session cookie or enter a website password here. Protect the local vault passphrase separately. Sealed profiles are kept in the private config mount, expire locally after 30 days at most, and have no automatic renewal. Revoke access at the provider if no longer needed. Use a fresh alias for a replacement.
+
+```sh
+docker exec -it jarvis-core python -B -m app.browser_owner connect-page
+docker exec -it jarvis-core python -B -m app.browser_owner connect
+```
+
+Choose one mode per alias.
+
+- **connect-page** requires a fixed HTTPS origin, one explicitly reviewed safe GET path that accepts a scoped bearer token and returns HTML, and an account reference. The fixed page is the only destination for this alias. The private reader passes the page to isolated Firefox with scripts disabled. The credential stays in Core. Local draft fields use exact visible labels separated by semicolons. This mode can never submit a form. The user must verify the signed-in state from the output.
+- **connect** requires a separately reviewed provider supporting the contract below. Refuse any site that cannot guarantee non-mutating previews, account binding, expiry, immutable quotes, conditional commit, deduplication and independent receipt checks. Ordinary retail sites do not implement this contract by default. No generic login, automatic MFA handling, payment-card capture or unrestricted automation is provided.
+
+The private console displays the destination and request. An exact REVIEW phrase allows a read or preview. For a write, examine the returned account, action, contents, recipient, currency and all-inclusive total in minor units. For example 432 GBP minor units means £4.32. Only the exact displayed APPROVE phrase within 90 seconds authorises that single quote. Any change invalidates it. A claim is consumed before network work. Unknown results need manual reconciliation at the provider before any fresh proposal. Never interpret acceptance as delivery. No automated retry, standing authority or recurring payment is supported.
+
+## Provider adapter contract
+
+Use JSON POST on the fixed HTTPS origin at /jarvis/v1/read, /preview, /commit and /receipt under the same prefix. Only commit can mutate state. Require version jarvis-owner-v1 and the same account on every response. The adapter and offline fake in bridge/tests/test_browser_levels.py define the payloads.
+
+- Read and preview receive version, account, review_id, task and detail. Hash sorted compact ASCII JSON with SHA-256. Return request_hash and either status read with result, or status preview with action, quote_id, revision, expires (Unix seconds), recipient, details, currency, total_minor and recurring false. Include exact items and quantities, message body or form fields as applicable. Two previews must match exactly.
+- Commit receives version, account, review_id, request_hash, quote_id, revision, quote_hash and expires. Atomically enforce both the If-Match revision and Idempotency-Key. Bind every value to the identical outstanding preview, reject expired or changed content and repeat use. Return accepted or confirmed with review_id.
+- Receipt receives the same body and must independently confirm status, receipt_id, account, quote_hash, review_id, quote_id and revision. Only then can Core report confirmation.
+
+## Public page boundaries
 
 Core makes outbound GET requests using its existing public-address checks and pinned transport. These disclose the Core network address and requested path to the site. Any user permitted to use this Core route can request a public page when enabled. Keep access restricted to trusted clients. Sites may implement side effects even on GET. Path filters reduce that risk but cannot establish site behaviour. Use only public information pages. Never use a private or signed URL.
 

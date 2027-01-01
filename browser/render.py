@@ -21,7 +21,9 @@ async def render(playwright, message):
         raise ValueError("Unexpected document")
     browser = await playwright.firefox.launch(headless=True, timeout=8000)
     try:
+        private = message.get("private") is True
         context = await browser.new_context(
+            java_script_enabled=not private,
             accept_downloads=False,
             service_workers="block",
             locale="en-GB",
@@ -58,6 +60,55 @@ async def render(playwright, message):
 
         await context.route("**/*", intercept)
         await page.goto(url, wait_until="load", timeout=6000)
+        if private:
+            # No scripts, form submission, account credentials or outbound requests.
+            # Restrict local drafts to labelled visible text fields.
+            draft = message.get("draft", {})
+            if not isinstance(draft, dict) or len(draft) > 12 or len(resources) != 1:
+                raise ValueError("Invalid local draft")
+            filled = {}
+            for label, value in draft.items():
+                field = page.get_by_label(label, exact=True)
+                if (
+                    await field.count() != 1
+                    or not await field.is_visible()
+                    or not await field.is_editable()
+                ):
+                    raise ValueError("No unique editable field")
+                if not await field.evaluate(
+                    """e => e.matches('textarea,input[type="text"],input:not([type])')"""
+                ):
+                    raise ValueError("Unsupported control")
+                await field.fill(value, timeout=1000)
+                if await field.input_value() != value:
+                    raise ValueError("Draft mismatch")
+                filled[label] = value
+            if page.url != url or len(context.pages) != 1:
+                raise ValueError("Unexpected navigation")
+            return {"text": (await page.locator("body").inner_text())[:8000], "draft": filled}
+        # Only expand a unique disclosure on the offline copy. No form or
+        # navigation button, arbitrary selector or user script is accepted.
+        expand = message.get("expand")
+        if expand:
+            if not isinstance(expand, str) or len(expand) > 80:
+                raise ValueError("Invalid disclosure")
+            summary = page.locator("details:not([open]) > summary")
+            toggles = page.locator('button[type="button"][aria-expanded="false"]')
+            matches = []
+            for group in (summary, toggles):
+                for element in (await group.all())[:40]:
+                    if (
+                        await element.is_visible()
+                        and (await element.inner_text()).strip().casefold() == expand.casefold()
+                    ):
+                        matches.append(await element.element_handle(timeout=1000))
+            if len(matches) != 1:
+                raise ValueError("Ambiguous disclosure")
+            await matches[0].click(timeout=1500)
+            if not await matches[0].evaluate(
+                """e => e.matches('details[open] > summary, button[aria-expanded="true"]')"""
+            ):
+                raise ValueError("Unconfirmed disclosure")
         await page.mouse.wheel(0, 700)
         await page.wait_for_timeout(350)
         if page.url.split("#")[0] != url or len(context.pages) != 1:
