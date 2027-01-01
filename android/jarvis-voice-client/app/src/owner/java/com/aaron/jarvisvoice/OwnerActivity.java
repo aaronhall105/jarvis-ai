@@ -73,6 +73,7 @@ public class OwnerActivity extends ComponentActivity {
     private boolean foreground;
     private Uri invite;
     private DeliverySlot sharedSlot;
+    private BasketReview sharedBasket;
     private boolean receivedText;
     private Runnable afterResume;
 
@@ -133,13 +134,23 @@ public class OwnerActivity extends ComponentActivity {
     private void receive(Intent intent) {
         invite = null;
         sharedSlot = null;
+        sharedBasket = null;
         receivedText = Intent.ACTION_SEND.equals(intent.getAction()) && "text/plain".equals(intent.getType());
         if (receivedText) {
             // Untrusted shares can only prefill a review. Never follow a link or retain the original text.
             tab = SHOPPING;
             setIntent(new Intent());
-            try { sharedSlot = DeliverySlot.read(intent.getStringExtra(Intent.EXTRA_TEXT)); }
-            catch (RuntimeException badShare) { sharedSlot = null; }
+            try {
+                CharSequence selectedText = intent.getCharSequenceExtra(Intent.EXTRA_TEXT);
+                if (selectedText != null && selectedText.length() <= BasketReview.LIMIT) {
+                    String raw = selectedText.toString();
+                    sharedBasket = BasketReview.read(raw);
+                    if (sharedBasket == null) sharedSlot = DeliverySlot.read(raw);
+                }
+            } catch (RuntimeException badShare) {
+                sharedBasket = null;
+                sharedSlot = null;
+            }
             return;
         }
         if (!Intent.ACTION_VIEW.equals(intent.getAction())) return;
@@ -349,12 +360,22 @@ public class OwnerActivity extends ComponentActivity {
             passwords();
             return;
         }
-        if (tab == SHOPPING && receivedText && core != null) {
+        if (tab == SHOPPING && receivedText) {
             receivedText = false;
             DeliverySlot slot = sharedSlot;
+            BasketReview basket = sharedBasket;
             sharedSlot = null;
-            chooseDelivery(slot);
-            return;
+            sharedBasket = null;
+            if (basket != null) {
+                basketReview(basket);
+                return;
+            }
+            if (core != null && slot != null) {
+                chooseDelivery(slot);
+                return;
+            }
+            message(slot == null ? "Share item names with £ prices or a date and time range."
+                    : "Connect to Core to add a delivery.");
         }
         if (tab == SETTINGS || core == null) {
             LinearLayout box = card();
@@ -373,6 +394,7 @@ public class OwnerActivity extends ComponentActivity {
         } else if (tab == APPROVALS) {
             if (core != null) load("Checking requests…", OwnerCore::tasks, this::requests, false);
         } else if (tab == SHOPPING) {
+            button(content, "Import basket", INK, this::importBasket);
             if (core != null) load("Checking lists…", OwnerCore::shopping, this::shopping, false);
         } else if (tab == ACCOUNTS && core != null) {
             accountList();
@@ -546,8 +568,8 @@ public class OwnerActivity extends ComponentActivity {
         JSONObject saved = ShoppingEstimate.current(data, tesco, items);
         title(box, saved == null ? "Review your list" : saved.getString("summary"));
         if (saved != null) note(box, saved.getString("coverage"));
-        note(box, "Search each item at " + store + ". Enter the prices you see to estimate the cost. Only the item you tap is shared.");
-        button(box, saved == null ? "Enter prices" : "Update prices", INK, () -> prices(items, tesco));
+        note(box, "Search at " + store + ". Only the item you tap is shared. Share the basket text back to Jarvis to review prices.");
+        button(box, "Import basket", INK, this::importBasket);
         for (int i = 0; i < items.length(); i++) {
             String item = items.getString(i);
             String price = saved == null ? "" : saved.getJSONArray("prices").getString(i);
@@ -560,6 +582,56 @@ public class OwnerActivity extends ComponentActivity {
         button(checkout, "Open basket", TEAL, () -> open(Uri.parse(tesco ?
                 "https://www.tesco.com/groceries/en-GB/trolley" : "https://www.amazon.co.uk/gp/cart/view.html")));
         button(checkout, "Add confirmed delivery", INK, () -> delivery(store, null));
+        button(content, saved == null ? "Optional manual estimate" : "Edit manual estimate", PAPER,
+                () -> prices(items, tesco));
+    }
+
+    private void importBasket() {
+        startPage("Import basket", true);
+        LinearLayout box = card();
+        title(box, "Read prices from text");
+        note(box, "Copy the items and total from your basket. Paste them here or share selected text to Jarvis. Leave out personal and payment details.");
+        EditText input = field(box, "Basket text", "", false);
+        input.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_MULTI_LINE
+                | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
+        input.setMinLines(4);
+        input.setMaxLines(7);
+        input.setHint("Milk  £1.50\nBread  £1.00\nTotal  £2.50");
+        input.setHintTextColor(MUTED);
+        input.setImportantForAutofill(View.IMPORTANT_FOR_AUTOFILL_NO);
+        button(box, "Review prices", TEAL, () -> {
+            BasketReview review = BasketReview.read(input.getText().toString());
+            if (review == null) {
+                message("Paste a shorter selection with item names and £ prices, one item per line.");
+                return;
+            }
+            input.setText("");
+            basketReview(review);
+        });
+        note(box, "Read on this phone. Jarvis won’t save or send the basket text.");
+    }
+
+    private void basketReview(BasketReview review) {
+        startPage("Basket review", true);
+        LinearLayout summary = card();
+        text(summary, "FROM COPIED TEXT", 12, MUTED, true);
+        title(summary, review.totalLabel());
+        note(summary, "Check the items, prices and delivery with the shop. This preview cannot submit an order.");
+        if (review.skipped) note(summary, "Some lines were skipped. Check your original basket.");
+        if (review.slot != null) {
+            text(summary, "Delivery window", 15, TEAL, true);
+            note(summary, format(review.slot.start) + " – " + format(review.slot.end));
+        }
+        LinearLayout lines = card();
+        title(lines, "Prices found");
+        for (String line : review.rows) note(lines, line);
+        button(content, "Import another basket", INK, this::importBasket);
+        if (core != null) {
+            LinearLayout next = card();
+            title(next, "After checkout");
+            note(next, "Only add a delivery once the shop confirms the slot.");
+            button(next, "Add confirmed delivery", TEAL, () -> chooseDelivery(review.slot));
+        }
     }
 
     private void prices(JSONArray items, boolean tesco) throws Exception {

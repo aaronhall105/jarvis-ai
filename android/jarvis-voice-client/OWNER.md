@@ -1,6 +1,6 @@
 # Jarvis Owner
 
-Alpha58 is a phone inbox with four tabs and Settings at the top right. The distributed package has no home dashboard,
+Alpha59 is a phone inbox with four tabs and Settings at the top right. The distributed package has no home dashboard,
 voice capture, developer interface or phone relay for watch voice. The
 separate watch app remains in the repository. Stay on Alpha53 if you
 require the phone relay. Keep the same phone installation and signing
@@ -80,10 +80,18 @@ race a service call. **Order shopping** refreshes the list and opens a retailer 
 Only a selected search goes to Tesco or Amazon UK. No automatic sign-in,
 basket filling or purchase. Passwords in Accounts stay in the phone vault.
 
-Enter the prices for the quantities you actually choose and the delivery
-charge. Unknowns stay separate from a complete estimate. Estimates are
-stored per retailer on this phone and only shown for a matching list.
-Always check the current total and choose the delivery slot at checkout.
+To review prices, select and share plain text from the basket to Jarvis
+or use **Shopping → Import basket** and paste. Select item labels with
+GBP amounts, delivery, the total and optionally the slot. Exclude private
+details. Use one amount per line, for example “Bread £1.25” or
+“Total £13.50”. The review runs on the phone and does not fetch a website,
+read your clipboard in the background or save the basket. Clipboard copies
+may persist outside the app. It cannot read screenshots or a link alone.
+
+A preview may miss lines. It shows the total from the selected text only
+when clearly labelled. It never infers a final bill by summing product
+prices. Verify all products, fees and delivery details with the retailer.
+Manual estimates remain optional and local. Checkout stays with the shop.
 
 After the shop confirms delivery, use **Add confirmed delivery** or share
 the slot as plain text to Jarvis. Include the year and both times, e.g.
