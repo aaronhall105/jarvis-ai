@@ -45,6 +45,10 @@ public class OwnerActivity extends ComponentActivity {
     private OwnerVault vault;
     private JSONObject data;
     private OwnerCore core;
+    private String routeLabel = "";
+    private boolean autoConnected;
+    private boolean retried;
+    private String connectionIssue = "";
     private CancellationSignal prompt;
     private volatile long generation;
     private ScrollView page;
@@ -136,6 +140,10 @@ public class OwnerActivity extends ComponentActivity {
         afterResume = null;
         if (core != null) core.cancel();
         core = null;
+        autoConnected = false;
+        retried = false;
+        routeLabel = "";
+        connectionIssue = "";
         data = null;
         startPage("Jarvis", false);
         LinearLayout card = card();
@@ -144,12 +152,15 @@ public class OwnerActivity extends ComponentActivity {
         button(card, "Unlock Jarvis", TEAL, () -> authenticate("Unlock Jarvis",
                 vault.prepareUnlock(), cipher -> {
                     data = vault.unlock(cipher);
-                    if (data.has("origin")) {
-                        core = new OwnerCore(data.getString("origin"), data.getString("mobile"));
-                    }
                     resetTimer();
-                    if (invite != null) reviewPairing();
-                    else show(tab);
+                    if (invite != null) {
+                        if (data.has("origin")) {
+                            routeLabel = data.getString("origin");
+                            core = new OwnerCore(routeLabel, data.getString("mobile"));
+                        }
+                        reviewPairing();
+                    }
+                    else connect();
                 }));
         if (invite != null) note(content, "Unlock to review a connection request.");
         addAppActions();
@@ -211,8 +222,64 @@ public class OwnerActivity extends ComponentActivity {
     private void save(JSONObject updated, String reason) throws Exception {
         authenticate(reason, vault.prepareSave(), cipher -> {
             vault.commit(cipher, updated);
+            if (updated.optBoolean("ignoreLegacy") && !updated.has("mobile")) {
+                OwnerDiscovery.hints(this).edit().clear().apply();
+            }
             lock();
             message("Saved on this phone. Unlock to continue.");
+        });
+    }
+
+    private void connect() {
+        if (core != null) core.cancel();
+        core = null;
+        autoConnected = false;
+        connectionIssue = "";
+        String saved = data.optString("origin", "");
+        String mobile = data.optString("mobile", "");
+        if (!saved.isEmpty() && !OwnerRoute.supported(saved)) {
+            core = new OwnerCore(saved, mobile);
+            routeLabel = saved;
+            show(tab);
+            return;
+        }
+        if (data.optBoolean("ignoreLegacy") && mobile.isEmpty()) {
+            show(tab);
+            return;
+        }
+        startPage("Connecting", false);
+        note(card(), "Finding your Core on home Wi-Fi or Tailscale…");
+        long version = generation;
+        worker.execute(() -> {
+            String issue = "Could not verify Core. Check home Wi-Fi or connect Tailscale when away.";
+            try {
+                String key = mobile.isEmpty() ? OwnerPairing.savedMobileToken(this) : mobile;
+                if (key.length() >= 32) {
+                    OwnerDiscovery found = OwnerDiscovery.connect(getApplicationContext(), saved,
+                            key, () -> generation == version);
+                    main.post(() -> {
+                        if (generation != version || !foreground) {
+                            found.core.cancel();
+                            return;
+                        }
+                        found.remember(this);
+                        core = found.core;
+                        autoConnected = true;
+                        routeLabel = found.route.home ? "Connected · Home Wi-Fi" : "Connected · Tailscale";
+                        show(tab);
+                    });
+                    return;
+                }
+                issue = "No saved mobile access on this phone. Set up the connection once.";
+            } catch (Exception unavailable) {
+                // No credentials or transport errors in the UI or logs.
+            }
+            String result = issue;
+            main.post(() -> {
+                if (generation != version || !foreground) return;
+                connectionIssue = result;
+                show(tab);
+            });
         });
     }
 
@@ -226,7 +293,9 @@ public class OwnerActivity extends ComponentActivity {
         if (tab == ACCOUNTS || core == null) {
             LinearLayout box = card();
             title(box, "Jarvis Core");
-            note(box, core == null ? "Connect to review requests and link accounts." : data.optString("origin"));
+            note(box, core != null ? routeLabel : connectionIssue.isEmpty()
+                    ? "Connect to review requests and link accounts." : connectionIssue);
+            if (core == null && !connectionIssue.isEmpty()) button(box, "Try again", TEAL, this::connect);
             button(box, core == null ? "Set up connection" : "Connection settings", TEAL, this::connection);
         }
         if (tab == APPROVALS) {
@@ -249,6 +318,7 @@ public class OwnerActivity extends ComponentActivity {
                 main.post(() -> {
                     if (generation != version || !foreground) return;
                     pending.setVisibility(View.GONE);
+                    retried = false;
                     try { render.show(result); }
                     catch (Exception failed) { problem(decision, false); }
                 });
@@ -256,7 +326,12 @@ public class OwnerActivity extends ComponentActivity {
                 main.post(() -> {
                     if (generation != version || !foreground) return;
                     pending.setVisibility(View.GONE);
-                    problem(decision, error instanceof OwnerCore.Changed);
+                    // Only top-level GETs may switch routes and retry, once.
+                    if (!decision && !detail && autoConnected && !retried
+                            && error instanceof java.io.IOException) {
+                        retried = true;
+                        connect();
+                    } else problem(decision, error instanceof OwnerCore.Changed);
                 });
             }
         });
@@ -276,7 +351,7 @@ public class OwnerActivity extends ComponentActivity {
         LinearLayout box = card();
         try {
             String saved = data.optString("mobile", "");
-            if (saved.isBlank()) saved = OwnerPairing.savedMobileToken(this);
+            if (saved.isBlank() && !data.optBoolean("ignoreLegacy")) saved = OwnerPairing.savedMobileToken(this);
             final String credential = saved;
             String address = OwnerPairing.verify(incoming.getQueryParameter("origin"),
                     incoming.getQueryParameter("proof"), credential);
@@ -322,7 +397,11 @@ public class OwnerActivity extends ComponentActivity {
     private void connection() {
         startPage("Connect to Core", true);
         LinearLayout box = card();
-        note(box, "Only use your trusted Core HTTPS address. Use a mobile token only. You can also open your private pairing link on this phone.");
+        note(box, "Automatic connection uses saved mobile access after you unlock. Only enter a trusted HTTPS address and mobile token for manual setup.");
+        if (data.optBoolean("ignoreLegacy") && !data.has("mobile")) {
+            button(box, "Use saved mobile access", TEAL, () ->
+                    save(copy().put("ignoreLegacy", false), "Use this phone’s previous mobile access?"));
+        }
         EditText address = field(box, "Core HTTPS address", data.optString("origin"), false);
         EditText mobile = field(box, "Mobile access token", "", true);
         button(box, "Save connection", TEAL, () -> {
@@ -335,10 +414,11 @@ public class OwnerActivity extends ComponentActivity {
             }
             save(copy().put("origin", url).put("mobile", key), "Trust " + OwnerCore.origin(url).host());
         });
-        if (core != null) button(box, "Forget connection on this phone", RED, () -> {
+        if (core != null || data.has("origin") || !connectionIssue.isEmpty()) button(box, "Forget connection on this phone", RED, () -> {
             JSONObject updated = copy();
             updated.remove("origin");
             updated.remove("mobile");
+            updated.put("ignoreLegacy", true);
             save(updated, "Forget Core connection?");
         });
     }

@@ -6,6 +6,10 @@ See the [version in the README](README.md) and [source notes](docs/releases/READ
 Check the [release page](https://github.com/aaronhall105/jarvis-ai/releases)
 for downloadable builds.
 
+### 1 January 2027 — [Alpha55](docs/releases/CHANGES_V19_0_0_ALPHA55.md)
+
+Owner mode automatically verifies the saved Core over home Wi-Fi or Tailscale. No change to approval authority.
+
 ### 1 January 2027 — [Alpha54](docs/releases/CHANGES_V19_0_0_ALPHA54.md)
 
 - The updated phone app opens the owner inbox directly. It includes verified

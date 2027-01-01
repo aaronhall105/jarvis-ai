@@ -1,12 +1,50 @@
 # Jarvis Owner
 
-Alpha54 is a phone inbox. The distributed package has no home dashboard,
+Alpha55 is a phone inbox. The distributed package has no home dashboard,
 voice capture, developer interface or phone relay for watch voice. The
 separate watch app remains in the repository. Stay on Alpha53 if you
 require the phone relay. Keep the same phone installation and signing
 identity for access to local data.
 
-## Pairing
+## Automatic connection
+
+Update in place and unlock Jarvis. The phone first looks for its paired
+server on home Wi-Fi. Away from home keep Tailscale connected. No DNS setting
+or browser is required. The first successful home connection saves private
+routing hints for later remote use. If the old app stored a private server
+hostname, the app can also start on the VPN using its internal resolver.
+A phone without a saved mobile credential needs one-time secure provisioning.
+Passwords remain usable locally.
+
+The automatic path checks the signed origin proof at /connect.html before
+sending credentials. IP hints select the route. TLS still verifies the
+original hostname. Refreshing a list can trigger one automatic reconnection.
+Sign-in starts and decisions are never replayed on a new route. Choose
+Accounts → Connection settings → Forget connection on this phone to stop
+automatic reuse. No legacy setting or password is deleted.
+
+### Operator setup
+
+The optional Linux helper owner_lan.py relays encrypted bytes to this
+machine's existing private Owner listener on TCP 18811. Use only on a trusted
+private network. Keep public forwarding and Funnel off. Bind UDP 18811 to
+the home address and its subnet-directed broadcast, TCP 18811 to the home
+address alone. Allow only the trusted subnet. Initial discovery needs peer
+traffic, directed broadcast and clocks within one minute. Valid discovery
+opens a two-minute connection window for the sender. Core still checks
+authorisation for every private request.
+
+Use a private JSON file outside Git with mode 0600. Its keys are home
+(private IPv4 with prefix), remote (this host’s Tailscale IPv4), origin
+(HTTPS Owner URL including port 18811) and discovery (lowercase hex
+HMAC-SHA256 of the ASCII label jarvis-owner-discovery-v1 keyed by the
+existing high-entropy mobile token). Protect the derived key. Never put
+the mobile token in this file. Run the helper as an unprivileged service
+with the file path as its only argument. Update the settings if addresses
+or the mobile token change. Stop the helper to withdraw LAN access. The
+VPN route remains separate.
+
+## Optional manual pairing
 
 1. Update in place. Keep your private network connected.
 2. Open the private connection page on the same phone, then **Open Jarvis**.
