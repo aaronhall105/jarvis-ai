@@ -6,6 +6,10 @@ See the [version in the README](README.md) and [source notes](docs/releases/READ
 Check the [release page](https://github.com/aaronhall105/jarvis-ai/releases)
 for downloadable builds.
 
+### 1 January 2027 — [Alpha59](docs/releases/CHANGES_V19_0_0_ALPHA59.md)
+
+Review GBP prices, fees, totals and delivery times from selected shopping text on the phone.
+
 ### 1 January 2027 — [Alpha58](docs/releases/CHANGES_V19_0_0_ALPHA58.md)
 
 Website logins, shopping estimates, delivery review and month calendars.

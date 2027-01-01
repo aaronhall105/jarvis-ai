@@ -313,4 +313,28 @@ public class OwnerActivityTest {
             }
         }
     }
+
+    @Test public void sharedBasketDoesNotUnlockOrLaunchCheckout() throws Exception {
+        Intent intent = new Intent(Intent.ACTION_SEND).setType("text/plain")
+                .putExtra(Intent.EXTRA_TEXT, "Milk £1.50\nDelivery £3.00\nTotal £4.50");
+        try (var screen = Robolectric.buildActivity(OwnerActivity.class, intent).setup()) {
+            OwnerActivity owner = screen.get();
+            View page = owner.getWindow().getDecorView();
+            assertNotNull(find(page, "Unlock Jarvis"));
+            assertNull(find(page, "£4.50"));
+            assertFalse(owner.getIntent().hasExtra(Intent.EXTRA_TEXT));
+            showFixture(owner);
+            find(page, "Shopping").performClick();
+            assertNotNull(find(page, "Basket review"));
+            assertNotNull(find(page, "£4.50"));
+            assertNull(find(page, "Save event"));
+            assertNull(Shadows.shadowOf(owner).getNextStartedActivity());
+            find(page, "Lock").performClick();
+            assertNull(find(page, "£4.50"));
+            showFixture(owner);
+            find(page, "Shopping").performClick();
+            assertNull(find(page, "£4.50"));
+            assertNotNull(find(page, "Import basket"));
+        }
+    }
 }
