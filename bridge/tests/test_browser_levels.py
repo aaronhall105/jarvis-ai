@@ -336,3 +336,29 @@ async def test_expiry_during_approval(site, monkeypatch):
     with pytest.raises(ValueError):
         await owner.review(site, *queue(), wait)
     assert "commit" not in site.sent
+
+
+@pytest.mark.parametrize(
+    "request_text",
+    [
+        "Prepare a basket",
+        "Please draft my order at Market",
+        "Can you prepare a form at Market with",
+        "Draft the account change",
+        "Prepare a payment",
+        "Prepare a cancellation",
+    ],
+)
+async def test_incomplete_proposal_needs_clarification(runtime, request_text, monkeypatch):
+    def unexpected_stage(*args):
+        pytest.fail("An incomplete request must not stage a proposal")
+
+    monkeypatch.setattr(br, "stage", unexpected_stage)
+    reply = await pb.browser_reply(runtime, request_text, "guest", True)
+    assert reply is not None and not reply.success
+    assert "No action taken" in reply.text
+    runtime.search.assert_not_awaited()
+
+
+async def test_unrelated_draft_stays_in_conversation(runtime):
+    assert await pb.browser_reply(runtime, "Draft a formal letter", "guest", False) is None

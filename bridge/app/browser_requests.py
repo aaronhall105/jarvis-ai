@@ -87,12 +87,12 @@ async def browser_task(runtime: Any, text: str, principal: str, voice: bool) -> 
             "I haven't taken action. Ask me to prepare a basket or a form at a connected site for private review."
         )
     if re.match(
-        r"^(?:prepare|draft) (?:a |the |my )?(?:basket|order|payment|form|cancellation|account change)\\b",
+        r"^(?:prepare|draft) (?:a |the |my )?(?:basket|order|payment|form|cancellation|account change)\b",
         raw,
         re.I,
     ):
         return PageReply(
-            "Please say prepare a basket at the site name with the items, or prepare a form at the site name with the fields. No action taken."
+            "Which site and what details should I use? For example, say ‘Prepare a basket at Market with two apples’. No action taken."
         )
     if _NEWS.fullmatch(raw):
         return await search(
