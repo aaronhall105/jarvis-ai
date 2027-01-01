@@ -104,6 +104,9 @@ jobs:
           :wearprotocol:test
           :app:testDebugUnitTest :app:lintRelease
           :wear:testDebugUnitTest :wear:lintRelease
+      - name: Owner app tests and release lint
+        working-directory: android/jarvis-voice-client
+        run: ./gradlew --no-daemon -PjarvisOwner=true :app:testDebugUnitTest :app:lintRelease
       - name: Restore stable signing keystore
         env:
           KEYSTORE_BASE64: ${{ secrets.JARVIS_SIGNING_KEYSTORE_BASE64 }}
@@ -119,7 +122,9 @@ jobs:
           JARVIS_SIGNING_STORE_PASSWORD: ${{ secrets.JARVIS_SIGNING_STORE_PASSWORD }}
           JARVIS_SIGNING_KEY_ALIAS: ${{ secrets.JARVIS_SIGNING_KEY_ALIAS }}
           JARVIS_SIGNING_KEY_PASSWORD: ${{ secrets.JARVIS_SIGNING_KEY_PASSWORD }}
-        run: ./gradlew --no-daemon :app:assembleRelease :wear:assembleRelease
+        run: |
+          ./gradlew --no-daemon :app:assembleRelease :wear:assembleRelease
+          ./gradlew --no-daemon -PjarvisOwner=true :app:assembleRelease
       - name: Verify and name the exact tested APKs
         env:
           EXPECTED_CERT: 009fd523f27cf94eb98917e17670804897e6378e5eccf1ce3ead680721691aac
@@ -127,7 +132,8 @@ jobs:
           set -Eeuo pipefail
           version="${GITHUB_REF_NAME#v}"
           code="$(sed -nE 's/.*versionCode = ([0-9]+).*/\1/p' android/jarvis-voice-client/app/build.gradle.kts)"
-          source="android/jarvis-voice-client/app/build/outputs/apk/release/app-release.apk"
+          classic="android/jarvis-voice-client/app/build/outputs/apk/release/app-release.apk"
+          source="android/jarvis-voice-client/app/build/owner-app/outputs/apk/release/app-release.apk"
           wear_source="android/jarvis-voice-client/wear/build/outputs/apk/release/wear-release.apk"
           apk="jarvis-assistant-v${version}-release.apk"
           wear_apk="jarvis-wear-v${version}-release.apk"
@@ -160,15 +166,23 @@ jobs:
           grep -Fq "package: name='com.aaron.jarvisvoice' versionCode='$code' versionName='$version'" apk-badging.txt
           grep -Fq "package: name='com.aaron.jarvisvoice' versionCode='$code' versionName='$version'" wear-apk-badging.txt
           echo "Verified APK package/version: com.aaron.jarvisvoice $version ($code)"
+          # Check the exact owner artifact to be published. Also retain and run
+          # all of the original classic client checks on its separate build.
+          bash tools/verify_owner_apk.sh "$apk" "$ANDROID_HOME/build-tools/$build_tools"
+          "$apksigner" verify --verbose --print-certs "$classic" > "$RUNNER_TEMP/classic-signing.txt"
+          grep -Fq "certificate SHA-256 digest: $EXPECTED_CERT" "$RUNNER_TEMP/classic-signing.txt"
+          "$aapt" dump badging "$classic" > "$RUNNER_TEMP/classic-package.txt"
+          grep -Fq "package: name='com.aaron.jarvisvoice' versionCode='$code' versionName='$version'" "$RUNNER_TEMP/classic-package.txt"
+          "$aapt" dump xmltree "$classic" AndroidManifest.xml > classic-manifest.txt
           "$aapt" dump xmltree "$apk" AndroidManifest.xml > apk-manifest.txt
           "$aapt" dump xmltree "$wear_apk" AndroidManifest.xml > wear-apk-manifest.txt
-          grep -Fq 'com.aaron.jarvisvoice.IntegrationsActivity' apk-manifest.txt
+          grep -Fq 'com.aaron.jarvisvoice.IntegrationsActivity' classic-manifest.txt
           grep -Fq 'android:scheme' apk-manifest.txt
           grep -Fq '="jarvis"' apk-manifest.txt
           grep -Fq '="integrations"' apk-manifest.txt
           grep -Fq '="/google"' apk-manifest.txt
           grep -Fq '="/microsoft"' apk-manifest.txt
-          unzip -p "$apk" classes.dex > "$RUNNER_TEMP/classes.dex"
+          unzip -p "$classic" classes.dex > "$RUNNER_TEMP/classes.dex"
           unzip -p "$wear_apk" classes.dex > "$RUNNER_TEMP/wear-classes.dex"
           dexdump="$ANDROID_HOME/build-tools/$build_tools/dexdump"
           test -x "$dexdump"
@@ -208,11 +222,10 @@ jobs:
           {
             echo "Package: com.aaron.jarvisvoice"
             echo "Version: $version ($code)"
-            echo "SettingsActivity: present with top-level Integrations runtime UI"
-            echo "IntegrationsActivity: present and manifest-declared"
-            echo "Deep links: jarvis://integrations/google and jarvis://integrations/microsoft"
-            echo "Outlook Connect, Reconnect, and Disconnect controls: present"
-            echo "Developer, delete-current-chat, realtime recovery, Wear bridge, and current branding: present"
+            echo "OwnerActivity, OwnerVault, private pairing, UpdatesActivity and APK verification present"
+            echo "Google and Microsoft account callbacks present"
+            echo "No phone home interface, microphone, developer client or voice relay"
+            echo "Classic phone build checked separately and excluded from distribution"
             echo "Signer SHA-256: ${actual,,}"
           } > apk-inspection.txt
           {
@@ -222,7 +235,7 @@ jobs:
             echo "Phone and Watch source commit: $GITHUB_SHA"
             echo "Signer SHA-256: ${wear_actual,,}"
           } > wear-apk-inspection.txt
-          echo "Verified compiled Integrations Settings UI, activity, and deep link"
+          echo "Verified owner release APK and separate classic phone build"
           sha256sum "$apk" > "$apk.sha256"
           sha256sum "$apk" "$wear_apk" > SHA256SUMS.txt
           notes_key="${version^^}"

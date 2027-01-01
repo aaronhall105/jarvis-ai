@@ -1,16 +1,38 @@
-# Jarvis Owner mode
+# Jarvis Owner
 
-Update the existing app through its Alpha channel. Open Jarvis and tap
-**Owner mode** beside **Home**. This makes the owner screen your launcher
-destination. Tap **Lock** to reach **Open Jarvis updates** or **Use standard
-Jarvis**. Returning to the standard interface does not delete the vault.
+Alpha54 is a phone inbox. The distributed package has no home dashboard,
+voice capture, developer interface or phone relay for watch voice. The
+separate watch app remains in the repository. Stay on Alpha53 if you
+require the phone relay. Keep the same phone installation and signing
+identity for access to local data.
 
-The mode changes the front screen. It preserves the existing installation,
-watch relay, background preferences, voice services, device permissions and
-Android assistant role. Continue using Home Assistant Assist for speech and
-typing. The vault lock protects the owner screen only. It does not lock
-the standard app or revoke any existing account access.
+## Pairing
 
+1. Update in place. Keep your private network connected.
+2. Open the private connection page on the same phone, then **Open Jarvis**.
+3. Unlock Jarvis and review the server address. **Connect this phone**
+   requires device authentication. Unlock again and select **Accounts**.
+4. If no previous mobile credential matches, pairing stops. Use the manual
+   settings only with a trusted HTTPS address and a privately provisioned
+   mobile credential. Never put a token into a message.
+
+The invite proves that the named server knows the existing high-entropy
+mobile credential. It cannot grant access by itself. An externally supplied
+URL or account callback cannot issue a command. Server setup requires an
+operator-configured JARVIS_OWNER_ORIGIN on the private tailnet, an owner
+principal and a random mobile token, with the existing callback URLs.
+Serve the connection page at /connect.html from /api/integrations/mobile/connect,
+along with only the required task and mobile routes. Do not expose the
+full server or enable public access.
+
+**Shopping** shows unfinished items from the shared shopping list through
+Core. An active Tesco proposal is visible while awaiting a phone decision.
+After acceptance, it is visible for up to ten minutes or until Core restarts
+or another proposal replaces it. Refresh for current data. No shopping
+item, account or order is changed by viewing the list.
+
+**Open Jarvis updates** remains on the locked screen.
+The classic interface is preserved in the source tree.
 ## Using the phone
 
 1. Set a secure screen lock. Unlock Jarvis using a strong biometric or the
@@ -25,7 +47,7 @@ the standard app or revoke any existing account access.
 3. **Accounts** accepts a trusted, direct HTTPS Core origin and the existing
    Core mobile token. Provision these privately. An HTTP host, a Home
    Assistant URL and a developer credential are unsuitable. A new address
-   requires entering a token again. Legacy credentials are never imported.
+   requires entering a token again. The verified pairing flow can reuse the existing mobile credential.
    Forgetting an address only removes this local connection.
 4. Connect or reconnect Google or Microsoft if Core offers it. Google requests
    Gmail, Calendar and Contacts reads. Existing grants may be broader.
@@ -66,24 +88,13 @@ From this directory, on the usual Android toolchain without signing secrets, run
 
     ./gradlew :app:testDebugUnitTest :app:lintRelease :app:assembleRelease
 
-Use the normal paired Android release workflow for OTA. The separate
-minimal build is still available for isolated tests with the following command.
+Use the normal paired Android release workflow for OTA. Test and build the Owner app with the following command.
 
     ./gradlew -PjarvisOwner=true :app:testDebugUnitTest :app:lintRelease :app:assembleRelease
 
-The minimal build under app/build/owner-app excludes the standard UI, updater,
-watch relay and microphone. Do not publish that standalone build to the OTA
-channel. Both builds share the same owner screens and network client.
-
-Tests use synthetic responses, an ephemeral test key and Robolectric.
-They cannot certify the hardware Keystore, existing installed signature,
-OAuth provider access or a live task decision.
-
-Before rollout, check a trusted Core HTTPS route, verify the installer's
-package, version and signing lineage, and exercise lock, unlock, cancelled
-authentication, editing, app switching, screen off and restart with throwaway
-credentials. Test one disposable waiting request each way against isolated
-Core, including a change during review. Verify Assist and watch connectivity
-independently. Use the approved release process with an assigned version and
-the original signer. Do not uninstall or clear app data to replace the app.
-Preserve a compatible signed legacy build and version path for rollback.
+The second build under app/build/owner-app is the distributed phone build.
+The original client is compiled and checked separately as a compatibility
+reference. Only the existing protected release pipeline may publish updates.
+Use disposable credentials for handset verification. Do not uninstall or
+clear application data to switch builds. Data-preserving rollback requires a
+newer signed release.

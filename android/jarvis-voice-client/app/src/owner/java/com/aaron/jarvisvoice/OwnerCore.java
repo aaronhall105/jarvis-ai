@@ -136,6 +136,12 @@ final class OwnerCore {
         return result.getString("status").replace('_', ' ').toLowerCase(java.util.Locale.UK);
     }
 
+    JSONObject shopping() throws Exception {
+        JSONObject result = request(MOBILE + "shopping", null);
+        if (!result.has("shared") || !result.has("tesco")) throw new IOException();
+        return result;
+    }
+
     JSONArray providers() throws Exception {
         return request(MOBILE + "providers?refresh=false", null).getJSONArray("providers");
     }

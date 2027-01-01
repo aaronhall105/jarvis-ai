@@ -172,4 +172,11 @@ public class OwnerCoreTest {
         assertThrows(IOException.class, () -> bad.start("microsoft"));
         assertThrows(IllegalArgumentException.class, () -> bad.start("other"));
     }
+
+    @Test public void shoppingIsReadOnlyAndIncompleteResponsesAreRejected() throws Exception {
+        assertEquals(0, fake("{\"shared\":[],\"tesco\":null}",null).shopping().getJSONArray("shared").length());
+        assertEquals("GET",requests.get(0).method());
+        assertEquals("/api/integrations/mobile/shopping",requests.get(0).url().encodedPath());
+        assertThrows(IOException.class, () -> fake("{}", null).shopping());
+    }
 }

@@ -6,11 +6,23 @@ plugins {
 val ownerApp = providers.gradleProperty("jarvisOwner").orNull == "true"
 if (ownerApp) layout.buildDirectory.set(layout.projectDirectory.dir("build/owner-app"))
 
+// Compile the exact production updater in both builds without importing the old phone UI.
+val ownerUpdates = tasks.register<Sync>("ownerUpdates") {
+    from("src/main/java") {
+        include(listOf("ApkInstaller", "ApkVerifier", "JarvisUi", "JarvisVersion",
+            "SemanticVersion", "UpdateChannel", "UpdateCheckWorker", "UpdateDownloadWorker",
+            "UpdateManager", "UpdateNotificationManager", "UpdatePreferences", "UpdateRelease",
+            "UpdatesActivity").map { "**/$it.java" })
+    }
+    into(layout.buildDirectory.dir("ownerUpdates"))
+}
+
 android {
     sourceSets {
         getByName("main") {
             if (ownerApp) {
                 setRoot("src/owner")
+                java.directories.add("build/owner-app/ownerUpdates")
                 res.directories.add("src/main/res")
             } else {
                 // The normal OTA keeps the updater and Wear relay alongside Owner mode.
@@ -28,8 +40,8 @@ android {
         applicationId = "com.aaron.jarvisvoice"
         minSdk = 31
         targetSdk = 36
-        versionCode = 190550
-        versionName = "19.0.0-alpha53"
+        versionCode = 190560
+        versionName = "19.0.0-alpha54"
 
         testInstrumentationRunner = "android.test.InstrumentationTestRunner"
 
@@ -72,6 +84,8 @@ android {
     }
 }
 
+if (ownerApp) tasks.named("preBuild") { dependsOn(ownerUpdates) }
+
 tasks.withType<Test>().configureEach {
     // Use the same Maven Central endpoint as Gradle for Robolectric's Android runtime.
     // Its separate resolver otherwise defaults to repo1 and can fail before tests start.
@@ -88,7 +102,7 @@ dependencies {
     if (!ownerApp) implementation(project(":wearprotocol"))
     if (!ownerApp) implementation("com.google.android.gms:play-services-wearable:20.0.1")
     implementation("com.squareup.okhttp3:okhttp:4.12.0")
-    if (!ownerApp) implementation("androidx.work:work-runtime:2.11.0")
+    implementation("androidx.work:work-runtime:2.11.0")
     implementation("androidx.activity:activity:1.12.3")
     if (!ownerApp) implementation(files("libs/sherpa-onnx-1.13.2.aar"))
 

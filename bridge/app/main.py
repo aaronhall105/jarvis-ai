@@ -6009,6 +6009,38 @@ async def integration_health(
     )
 
 
+@app.get("/api/integrations/mobile/connect", include_in_schema=False)
+async def mobile_owner_connect() -> HTMLResponse:
+    from app.owner_pairing import setup_page
+
+    page = setup_page(
+        os.environ.get("JARVIS_OWNER_ORIGIN", ""),
+        settings.jarvis_mobile_voice_token.strip(),
+    )
+    if page is None:
+        raise HTTPException(status_code=404, detail="Pairing unavailable")
+    return HTMLResponse(
+        page,
+        headers={
+            "Cache-Control": "private, no-store",
+            "Referrer-Policy": "no-referrer",
+            "X-Frame-Options": "DENY",
+            "X-Content-Type-Options": "nosniff",
+        },
+    )
+
+
+@app.get("/api/integrations/mobile/shopping")
+async def mobile_owner_shopping(authorization: str | None = Header(default=None)) -> JSONResponse:
+    from app.owner_shopping import shopping_snapshot
+
+    _require_mobile_integration_principal(authorization)
+    return JSONResponse(
+        await shopping_snapshot(home_assistant),
+        headers={"Cache-Control": "private, no-store"},
+    )
+
+
 @app.get("/api/integrations/mobile/providers")
 async def mobile_integration_providers(
     refresh: bool = True,
