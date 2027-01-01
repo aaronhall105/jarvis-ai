@@ -5,7 +5,7 @@ your phone, speak through your watch, or check your home through Home Assistant.
 The server runs the assistant and keeps its conversation history. Some features
 send requests to external providers and may cost money.
 
-**Source version** `19.0.0-alpha53` · **Android build** `190550` · **Core** `3.7.0` · **Realtime protocol** `2`
+**Source version** `19.0.0-alpha54` · **Android build** `190560` · **Core** `3.7.0` · **Realtime protocol** `2`
 
 [Install Jarvis](INSTALL.md) · [What changed](CHANGELOG.md) · [What was tested](TESTED.md) · [All guides](docs/README.md)
 
@@ -27,9 +27,9 @@ These are examples. Available features depend on your devices, accounts and perm
 
 - **Server (Core)** runs on Linux using Docker. It handles requests, memory,
   tasks and permissions. Keep model keys and private data here.
-- **Android phone** lets you type, talk, review tasks and change settings. Select [Owner mode](android/jarvis-voice-client/OWNER.md) beside Home to start with approvals, accounts and local passwords.
+- **Android phone** opens the [owner inbox](android/jarvis-voice-client/OWNER.md) for approvals, shopping lists, account linking and local passwords. The classic interface and phone voice relay are excluded from the Alpha54 phone update.
   You can set it as your assistant or enable wake-word listening.
-- **Wear OS watch** gives you voice access to the same server from your wrist.
+- **Wear OS watch** source remains available. Keep Alpha53 on your phone if the watch needs the voice relay.
 - **Home Assistant** supplies device states and controls. With suitable sensors
   and cameras, Jarvis can also use room occupancy, imagery and household alerts.
 - **Optional services** connect documents, web research, Google services and

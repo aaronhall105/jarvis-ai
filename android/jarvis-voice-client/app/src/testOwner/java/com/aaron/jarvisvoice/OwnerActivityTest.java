@@ -107,4 +107,34 @@ public class OwnerActivityTest {
             assertNotNull(find(page, "Unlock Jarvis"));
         }
     }
+
+    @Test public void shoppingScreenAndUpdaterAreReachableWithoutHomeControls() throws Exception {
+        try (ActivityController<OwnerActivity> screen = Robolectric.buildActivity(OwnerActivity.class).setup()) {
+            View root = screen.get().getWindow().getDecorView();
+            assertNotNull(find(root, "Open Jarvis updates"));
+            assertNull(find(root, "Use standard Jarvis"));
+            showFixture(screen.get());
+            find(root, "Shopping").performClick();
+            assertNotNull(find(root, "Set up connection"));
+            Method render = OwnerActivity.class.getDeclaredMethod("shopping", JSONObject.class);
+            render.setAccessible(true);
+            render.invoke(screen.get(), new JSONObject().put("shared", new JSONArray().put("Fruit"))
+                    .put("tesco", new JSONObject().put("state", "approved").put("items", new JSONArray().put("Milk"))));
+            assertNotNull(find(root, "•  Fruit"));
+            assertNotNull(find(root, "•  Milk"));
+            assertNotNull(find(root, "List approved. No order placed."));
+            find(root, "Lock").performClick();
+            assertNull(find(root, "•  Fruit"));
+        }
+    }
+
+    @Test public void inviteCannotUnlockTheApp() {
+        Intent i = new Intent(Intent.ACTION_VIEW, Uri.parse("jarvis://owner/connect?origin=untrusted"));
+        try (ActivityController<OwnerActivity> screen = Robolectric.buildActivity(OwnerActivity.class, i).setup()) {
+            View root = screen.get().getWindow().getDecorView();
+            assertNotNull(find(root, "Unlock Jarvis"));
+            assertNull(find(root, "Connect this phone"));
+            assertNull(screen.get().getIntent().getData());
+        }
+    }
 }

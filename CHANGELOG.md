@@ -6,6 +6,13 @@ See the [version in the README](README.md) and [source notes](docs/releases/READ
 Check the [release page](https://github.com/aaronhall105/jarvis-ai/releases)
 for downloadable builds.
 
+### 1 January 2027 — [Alpha54](docs/releases/CHANGES_V19_0_0_ALPHA54.md)
+
+- The updated phone app opens the owner inbox directly. It includes verified
+  server pairing, read-only shopping lists and the existing OTA updater.
+  Voice and home controls remain in the primary assistant. The classic
+  phone voice relay is excluded.
+
 ### 1 January 2027 — [Alpha53](docs/releases/CHANGES_V19_0_0_ALPHA53.md)
 
 - Choose Owner mode on the phone for task review, account linking and local passwords.

@@ -37,8 +37,8 @@ import javax.crypto.Cipher;
 public class OwnerActivity extends ComponentActivity {
     private static final int INK = 0xff112a37, MUTED = 0xff425d68, TEAL = 0xff00695e;
     private static final int WHITE = 0xffffffff, PAPER = 0xfff1f5f6, RED = 0xff993132;
-    private static final int APPROVALS = 0, ACCOUNTS = 1, PASSWORDS = 2;
-    private static final String[] TITLES = {"Approvals", "Accounts", "Passwords"};
+    private static final int APPROVALS = 0, ACCOUNTS = 1, PASSWORDS = 2, SHOPPING = 3;
+    private static final String[] TITLES = {"Approvals", "Accounts", "Passwords", "Shopping"};
     private final Handler main = new Handler(Looper.getMainLooper());
     private final Runnable timeout = this::lock;
     private final ExecutorService worker = Executors.newSingleThreadExecutor();
@@ -52,6 +52,7 @@ public class OwnerActivity extends ComponentActivity {
     private int tab;
     private boolean detail;
     private boolean foreground;
+    private Uri invite;
     private Runnable afterResume;
 
     @Override protected void onCreate(Bundle state) {
@@ -76,17 +77,23 @@ public class OwnerActivity extends ComponentActivity {
                 else lock();
             }
         });
-        if (Intent.ACTION_VIEW.equals(getIntent().getAction())) tab = ACCOUNTS;
+        receive(getIntent());
         lock();
     }
 
     @Override protected void onNewIntent(Intent intent) {
         super.onNewIntent(intent);
-        if (Intent.ACTION_VIEW.equals(intent.getAction())) {
-            // A provider return is only a navigation hint. Discard all supplied parameters.
-            tab = ACCOUNTS;
-            lock();
-        }
+        receive(intent);
+        lock();
+    }
+
+    private void receive(Intent intent) {
+        invite = null;
+        if (!Intent.ACTION_VIEW.equals(intent.getAction())) return;
+        tab = ACCOUNTS;
+        // OAuth returns only select a tab. Pairing requires the existing device credential.
+        if (OwnerPairing.isInvite(intent.getData())) invite = intent.getData();
+        setIntent(new Intent());
     }
 
     @Override protected void onResume() {
@@ -133,7 +140,7 @@ public class OwnerActivity extends ComponentActivity {
         startPage("Jarvis", false);
         LinearLayout card = card();
         title(card, "Owner access");
-        note(card, "Review requests, connect accounts and keep passwords on this phone.");
+        note(card, "Review approvals and shopping lists, link accounts and manage passwords.");
         button(card, "Unlock Jarvis", TEAL, () -> authenticate("Unlock Jarvis",
                 vault.prepareUnlock(), cipher -> {
                     data = vault.unlock(cipher);
@@ -141,14 +148,15 @@ public class OwnerActivity extends ComponentActivity {
                         core = new OwnerCore(data.getString("origin"), data.getString("mobile"));
                     }
                     resetTimer();
-                    show(tab);
+                    if (invite != null) reviewPairing();
+                    else show(tab);
                 }));
-        note(content, "Use Home Assistant Assist for conversations and home controls.");
+        if (invite != null) note(content, "Unlock to review a connection request.");
         addAppActions();
     }
 
     protected void addAppActions() {
-        // The minimal standalone build has no installer or alternative launcher.
+        addAppAction("Open Jarvis updates", () -> startActivity(new Intent(this, UpdatesActivity.class)));
     }
 
     protected final void addAppAction(String label, Runnable action) {
@@ -222,8 +230,9 @@ public class OwnerActivity extends ComponentActivity {
             button(box, core == null ? "Set up connection" : "Connection settings", TEAL, this::connection);
         }
         if (tab == APPROVALS) {
-            note(content, "Tesco list requests stay in Home Assistant notifications. Check out in Tesco yourself.");
             if (core != null) load("Checking requests…", OwnerCore::tasks, this::requests, false);
+        } else if (tab == SHOPPING) {
+            if (core != null) load("Checking lists…", OwnerCore::shopping, this::shopping, false);
         } else if (core != null) {
             load("Checking connected accounts…", OwnerCore::providers, this::accounts, false);
         }
@@ -260,10 +269,60 @@ public class OwnerActivity extends ComponentActivity {
         button(content, "Refresh " + TITLES[tab], TEAL, () -> show(tab));
     }
 
+    private void reviewPairing() {
+        Uri incoming = invite;
+        invite = null;
+        startPage("Connect to Core", true);
+        LinearLayout box = card();
+        try {
+            String saved = data.optString("mobile", "");
+            if (saved.isBlank()) saved = OwnerPairing.savedMobileToken(this);
+            final String credential = saved;
+            String address = OwnerPairing.verify(incoming.getQueryParameter("origin"),
+                    incoming.getQueryParameter("proof"), credential);
+            title(box, "Verified server");
+            note(box, address);
+            note(box, "Use this phone’s existing Jarvis mobile access for approvals, lists and accounts. Your saved passwords stay on the phone.");
+            button(box, "Connect this phone", TEAL, () ->
+                    save(copy().put("origin", address).put("mobile", credential), "Connect this phone?"));
+            button(box, "Cancel", INK, () -> show(ACCOUNTS));
+        } catch (Exception invalid) {
+            note(box, "This link did not match a saved Jarvis mobile credential. No connection changed.");
+            button(box, "Connection settings", INK, this::connection);
+        }
+    }
+
+    private void shopping(JSONObject result) throws Exception {
+        LinearLayout shared = card();
+        title(shared, "Shopping list");
+        JSONArray items = result.optJSONArray("shared");
+        if (items == null) note(shared, "The list is unavailable. Try refreshing later.");
+        else if (items.length() == 0) note(shared, "Nothing left on the shopping list.");
+        else list(shared, items);
+        LinearLayout retailer = card();
+        title(retailer, "Tesco");
+        JSONObject tesco = result.optJSONObject("tesco");
+        if (tesco == null) note(retailer, "No active Tesco list.");
+        else {
+            String state = tesco.getString("state");
+            if ("waiting".equals(state)) note(retailer, "Waiting for your decision in the phone notification.");
+            else if ("approved".equals(state)) note(retailer, "List approved. No order placed.");
+            else throw new IllegalArgumentException();
+            list(retailer, tesco.getJSONArray("items"));
+        }
+        note(content, "Read-only snapshot. Refresh to check for changes.");
+        button(content, "Refresh lists", INK, () -> show(SHOPPING));
+    }
+
+    private void list(LinearLayout box, JSONArray items) throws Exception {
+        note(box, items.length() == 1 ? "1 item" : items.length() + " items");
+        for (int i = 0; i < items.length(); i++) note(box, "•  " + items.getString(i));
+    }
+
     private void connection() {
         startPage("Connect to Core", true);
         LinearLayout box = card();
-        note(box, "Only use your trusted Core HTTPS address. Never use a Home Assistant or developer key.");
+        note(box, "Only use your trusted Core HTTPS address. Use a mobile token only. You can also open your private pairing link on this phone.");
         EditText address = field(box, "Core HTTPS address", data.optString("origin"), false);
         EditText mobile = field(box, "Mobile access token", "", true);
         button(box, "Save connection", TEAL, () -> {
@@ -448,15 +507,18 @@ public class OwnerActivity extends ComponentActivity {
             button(bar, "Lock", INK, this::lock);
             if (nested) button(content, "Back to " + TITLES[tab], INK, () -> show(tab));
             else {
-                LinearLayout tabs = new LinearLayout(this);
-                content.addView(tabs);
+                LinearLayout tabs = null;
                 for (int i = 0; i < TITLES.length; i++) {
+                    if (i % 2 == 0) {
+                        tabs = new LinearLayout(this);
+                        content.addView(tabs);
+                    }
                     int target = i;
                     Button b = button(tabs, TITLES[i], tab == i ? TEAL : INK, () -> show(target));
                     b.setSelected(tab == i);
                     b.setTextSize(14);
                     LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(0, -2, 1);
-                    params.setMargins(0, dp(16), dp(3), dp(8));
+                    params.setMargins(dp(2), dp(6), dp(2), 0);
                     b.setLayoutParams(params);
                 }
             }

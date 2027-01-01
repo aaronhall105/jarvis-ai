@@ -39,6 +39,19 @@ _STORE = "https://www.tesco.com/shop/en-GB"
 _EVENT = "mobile_app_notification_action"
 _pending: asyncio.Task[None] | None = None
 _next_review = 0.0
+_preview: tuple[float, str, tuple[str, ...]] | None = None
+
+
+def owner_list() -> dict[str, Any] | None:
+    """Short-lived display only. The existing bound phone decision remains authoritative."""
+    global _preview
+    if _preview is None:
+        return None
+    until, state, items = _preview
+    if time.monotonic() >= until:
+        _preview = None
+        return None
+    return {"state": state, "items": list(items)}
 
 
 def groceries(raw: str) -> tuple[str, ...]:
@@ -228,8 +241,10 @@ async def handoff(channel: Channel, items: tuple[str, ...]) -> None:
 
 
 async def review(channel: Channel, items: tuple[str, ...], ready: asyncio.Future[bool]) -> None:
+    global _preview
     yes = "LIST_" + secrets.token_hex(24)
     no = "NO_" + secrets.token_hex(24)
+    deadline = time.monotonic() + 120
     async with asyncio.timeout(120):
         await channel.validate()
         await channel.subscribe()
@@ -244,8 +259,14 @@ async def review(channel: Channel, items: tuple[str, ...], ready: asyncio.Future
         if ready.done():
             return
         ready.set_result(True)
-        decision = await channel.decision({yes: "approve", no: "decline"})
+        _preview = (deadline, "waiting", items)
+        try:
+            decision = await channel.decision({yes: "approve", no: "decline"})
+        finally:
+            _preview = None
     if decision == "approve":
+        _preview = (time.monotonic() + 600, "approved", items)
+        asyncio.get_running_loop().call_later(600, owner_list)
         await handoff(channel, items)
     else:
         async with asyncio.timeout(8):
