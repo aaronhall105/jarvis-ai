@@ -1,9 +1,15 @@
-# Jarvis owner build
+# Jarvis Owner mode
 
-Use this phone build alongside Home Assistant Assist. It uses the existing Jarvis
-application ID. It replaces the phone UI when installed with the same signing
-identity. Only one build can be installed at a time. The default build still
-has the original home, voice, update, watch relay and development interfaces.
+Update the existing app through its Alpha channel. Open Jarvis and tap
+**Owner mode** beside **Home**. This makes the owner screen your launcher
+destination. Tap **Lock** to reach **Open Jarvis updates** or **Use standard
+Jarvis**. Returning to the standard interface does not delete the vault.
+
+The mode changes the front screen. It preserves the existing installation,
+watch relay, background preferences, voice services, device permissions and
+Android assistant role. Continue using Home Assistant Assist for speech and
+typing. The vault lock protects the owner screen only. It does not lock
+the standard app or revoke any existing account access.
 
 ## Using the phone
 
@@ -35,10 +41,8 @@ has the original home, voice, update, watch relay and development interfaces.
 
 ## Boundaries
 
-- No push listener, polling in the background, speech, home control,
-  development interface, installer or phone relay for the watch. Keep the
-  legacy build if the watch depends on that relay. This does not change
-  the separate Wear OS app, server services or Home Assistant.
+- The owner inbox refreshes on demand. It has no background listener.
+  Existing notification and watch routes are unchanged.
 - A password saved here does not sign Core into a website. There is no web
   autofill, payment submission or direct checkout. Tesco list decisions use
   the existing Home Assistant phone notification. Checkout stays with Tesco.
@@ -60,10 +64,17 @@ has the original home, voice, update, watch relay and development interfaces.
 
 From this directory, on the usual Android toolchain without signing secrets, run
 
+    ./gradlew :app:testDebugUnitTest :app:lintRelease :app:assembleRelease
+
+Use the normal paired Android release workflow for OTA. The separate
+minimal build is still available for isolated tests with the following command.
+
     ./gradlew -PjarvisOwner=true :app:testDebugUnitTest :app:lintRelease :app:assembleRelease
 
-The opt-in output is under app/build/owner-app/outputs/apk/release.
-The existing release pipeline still selects the legacy build by default.
+The minimal build under app/build/owner-app excludes the standard UI, updater,
+watch relay and microphone. Do not publish that standalone build to the OTA
+channel. Both builds share the same owner screens and network client.
+
 Tests use synthetic responses, an ephemeral test key and Robolectric.
 They cannot certify the hardware Keystore, existing installed signature,
 OAuth provider access or a live task decision.

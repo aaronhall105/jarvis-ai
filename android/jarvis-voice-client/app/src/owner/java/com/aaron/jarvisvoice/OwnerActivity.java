@@ -34,7 +34,7 @@ import java.util.concurrent.Executors;
 import javax.crypto.Cipher;
 
 /** Same app identity, foreground-only owner tools. No operation is dispatched from an intent. */
-public final class OwnerActivity extends ComponentActivity {
+public class OwnerActivity extends ComponentActivity {
     private static final int INK = 0xff112a37, MUTED = 0xff425d68, TEAL = 0xff00695e;
     private static final int WHITE = 0xffffffff, PAPER = 0xfff1f5f6, RED = 0xff993132;
     private static final int APPROVALS = 0, ACCOUNTS = 1, PASSWORDS = 2;
@@ -144,6 +144,15 @@ public final class OwnerActivity extends ComponentActivity {
                     show(tab);
                 }));
         note(content, "Use Home Assistant Assist for conversations and home controls.");
+        addAppActions();
+    }
+
+    protected void addAppActions() {
+        // The minimal standalone build has no installer or alternative launcher.
+    }
+
+    protected final void addAppAction(String label, Runnable action) {
+        button(content, label, INK, action::run);
     }
 
     private interface Action { void run() throws Exception; }

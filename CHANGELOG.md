@@ -6,6 +6,11 @@ See the [version in the README](README.md) and [source notes](docs/releases/READ
 Check the [release page](https://github.com/aaronhall105/jarvis-ai/releases)
 for downloadable builds.
 
+### 1 January 2027 — [Alpha53](docs/releases/CHANGES_V19_0_0_ALPHA53.md)
+
+- Choose Owner mode on the phone for task review, account linking and local passwords.
+  The existing updater and watch relay remain available.
+
 ### 27 December 2026 — conversation and search
 
 - [PR #175](https://github.com/aaronhall105/jarvis-ai/pull/175) keeps a follow-up

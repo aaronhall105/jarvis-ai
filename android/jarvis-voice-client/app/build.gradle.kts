@@ -12,6 +12,9 @@ android {
             if (ownerApp) {
                 setRoot("src/owner")
                 res.directories.add("src/main/res")
+            } else {
+                // The normal OTA keeps the updater and Wear relay alongside Owner mode.
+                java.directories.add("src/owner/java")
             }
             java.directories.add("src/shared/java")
         }
@@ -25,8 +28,8 @@ android {
         applicationId = "com.aaron.jarvisvoice"
         minSdk = 31
         targetSdk = 36
-        versionCode = 190540
-        versionName = "19.0.0-alpha52"
+        versionCode = 190550
+        versionName = "19.0.0-alpha53"
 
         testInstrumentationRunner = "android.test.InstrumentationTestRunner"
 
