@@ -1,6 +1,6 @@
 # Jarvis Owner
 
-Alpha59 is a phone inbox with four tabs and Settings at the top right. The distributed package has no home dashboard,
+Alpha60 is a phone inbox with four tabs and Settings at the top right. The distributed package has no home dashboard,
 voice capture, developer interface or phone relay for watch voice. The
 separate watch app remains in the repository. Stay on Alpha53 if you
 require the phone relay. Keep the same phone installation and signing
@@ -79,6 +79,18 @@ Refresh after an uncertain response. Concurrent household edits may still
 race a service call. **Order shopping** refreshes the list and opens a retailer chooser.
 Only a selected search goes to Tesco or Amazon UK. No automatic sign-in,
 basket filling or purchase. Passwords in Accounts stay in the phone vault.
+
+Use **Order shopping**, choose the retailer and review your list.
+**Approve list & open Tesco** (or Amazon UK) rechecks the shared items with
+Core and opens the shop. A change or unavailable list stops the handoff.
+For a separate Assist Tesco request, approve the list in the original
+phone notification. Refresh Shopping and use **Continue to Tesco** while
+the approved list is current. A copied price review also has direct links
+to open the retailer's existing basket.
+
+Approving the shared list is a local choice to continue to the shop.
+It does not approve a payment, reserve a slot, send the full list or fill
+a basket. You add items and confirm checkout on the retailer site.
 
 To review prices, select and share plain text from the basket to Jarvis
 or use **Shopping → Import basket** and paste. Select item labels with

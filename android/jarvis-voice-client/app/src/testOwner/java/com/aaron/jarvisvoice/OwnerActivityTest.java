@@ -337,4 +337,85 @@ public class OwnerActivityTest {
             assertNotNull(find(page, "Import basket"));
         }
     }
+
+    @Test public void approveListOpensSelectedShopOnlyAfterFreshRead() throws Exception {
+        for (boolean same : new boolean[]{true, false}) {
+            try (var screen = Robolectric.buildActivity(OwnerActivity.class).setup()) {
+                OwnerActivity owner = screen.get();
+                showFixture(owner);
+                View page = owner.getWindow().getDecorView();
+                find(page, "Shopping").performClick();
+                JSONArray items = new JSONArray().put("Milk");
+                String body = new JSONObject().put("shared",same ? items : new JSONArray().put("Tea"))
+                        .put("tesco",JSONObject.NULL).toString();
+                var requests = new java.util.concurrent.ConcurrentLinkedQueue<okhttp3.Request>();
+                var transport = new okhttp3.OkHttpClient.Builder().addInterceptor(chain -> {
+                    requests.add(chain.request());
+                    return new okhttp3.Response.Builder().request(chain.request()).protocol(okhttp3.Protocol.HTTP_1_1)
+                            .code(200).message("OK").body(okhttp3.ResponseBody.create(body,
+                                    okhttp3.MediaType.get("application/json"))).build();
+                }).build();
+                Field core = OwnerActivity.class.getDeclaredField("core");
+                core.setAccessible(true);
+                core.set(owner,new OwnerCore("https://core.example","fixture",transport));
+                Method shop = OwnerActivity.class.getDeclaredMethod("retailer",JSONArray.class,boolean.class);
+                shop.setAccessible(true);
+                shop.invoke(owner,items,true);
+                assertNull(Shadows.shadowOf(owner).getNextStartedActivity());
+                find(page, "Approve list & open Tesco").performClick();
+                Field worker = OwnerActivity.class.getDeclaredField("worker");
+                worker.setAccessible(true);
+                ((java.util.concurrent.ExecutorService) worker.get(owner)).submit(() -> {})
+                        .get(5, java.util.concurrent.TimeUnit.SECONDS);
+                Shadows.shadowOf(Looper.getMainLooper()).idle();
+                assertEquals(1, requests.size());
+                assertEquals("GET",requests.element().method());
+                assertEquals("/api/integrations/mobile/shopping",requests.element().url().encodedPath());
+                Intent next = Shadows.shadowOf(owner).getNextStartedActivity();
+                if (same) {
+                    assertNotNull(next);
+                    assertEquals(Intent.ACTION_VIEW,next.getAction());
+                    assertEquals("https://www.tesco.com/shop/en-GB",next.getDataString());
+                    assertNull(next.getExtras());
+                    assertNotNull(find(page, "Unlock Jarvis"));
+                } else {
+                    assertNull(next);
+                    assertNotNull(find(page, "Refresh shopping"));
+                }
+            }
+        }
+    }
+
+    @Test public void expiredAndWaitingProposalsCannotOpenFromApproval() throws Exception {
+        var items = new JSONArray().put("Milk");
+        var proposal = new JSONObject().put("items",items).put("state","waiting");
+        var view = new JSONObject().put("shared",items).put("tesco",proposal);
+        assertFalse(OwnerActivity.matchesReview(view,items,true));
+        proposal.put("state","approved");
+        assertTrue(OwnerActivity.matchesReview(view,items,true));
+        assertFalse(OwnerActivity.matchesReview(view,new JSONArray().put("Tea"),true));
+        view.put("tesco",JSONObject.NULL);
+        assertFalse(OwnerActivity.matchesReview(view,items,true));
+        assertFalse(OwnerActivity.matchesReview(new JSONObject(),items,false));
+        assertFalse(OwnerActivity.matchesReview(view,new JSONArray(),false));
+    }
+
+    @Test public void importedTextCannotChooseCheckoutAddress() throws Exception {
+        try (var screen = Robolectric.buildActivity(OwnerActivity.class).setup()) {
+            OwnerActivity owner = screen.get();
+            showFixture(owner);
+            View page = owner.getWindow().getDecorView();
+            Method review = OwnerActivity.class.getDeclaredMethod("basketReview",BasketReview.class);
+            review.setAccessible(true);
+            review.invoke(owner,BasketReview.read("https://example.test/\nTotal £5.30"));
+            assertNull(Shadows.shadowOf(owner).getNextStartedActivity());
+            find(page, "Open Tesco basket").performClick();
+            Intent next = Shadows.shadowOf(owner).getNextStartedActivity();
+            assertEquals("https://www.tesco.com/groceries/en-GB/trolley",next.getDataString());
+            assertNull(next.getExtras());
+            assertNotNull(find(page, "Unlock Jarvis"));
+            assertEquals("https://www.amazon.co.uk/gp/cart/view.html",OwnerActivity.shopPage(false,true).toString());
+            assertEquals("https://www.amazon.co.uk/",OwnerActivity.shopPage(false,false).toString());
+        }
+    }
 }

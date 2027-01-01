@@ -512,7 +512,12 @@ public class OwnerActivity extends ComponentActivity {
             if ("waiting".equals(state)) note(retailer, "Waiting for your decision in the phone notification.");
             else if ("approved".equals(state)) note(retailer, "List approved. No order placed.");
             else throw new IllegalArgumentException();
-            list(retailer, tesco.getJSONArray("items"));
+            JSONArray proposed = tesco.getJSONArray("items");
+            list(retailer, proposed);
+            if ("approved".equals(state) && proposed.length() > 0) {
+                note(retailer, "Add your items and finish checkout at Tesco.");
+                button(retailer, "Continue to Tesco", TEAL, () -> continueShopping(proposed, true, true));
+            }
         }
     }
 
@@ -561,6 +566,33 @@ public class OwnerActivity extends ComponentActivity {
                 .appendQueryParameter(tesco ? "query" : "k", item).build();
     }
 
+    // Continue in the shopper's own browser. No copied text, saved links or credentials in the URI.
+    static Uri shopPage(boolean tesco, boolean basket) {
+        if (tesco) return Uri.parse(basket ? "https://www.tesco.com/groceries/en-GB/trolley"
+                : "https://www.tesco.com/shop/en-GB");
+        return Uri.parse(basket ? "https://www.amazon.co.uk/gp/cart/view.html" : Website.AMAZON);
+    }
+
+    static boolean matchesReview(JSONObject current, JSONArray reviewed, boolean proposal) {
+        if (reviewed.length() == 0) return false;
+        JSONObject source = proposal ? current.optJSONObject("tesco") : current;
+        if (source == null || (proposal && !"approved".equals(source.optString("state")))) return false;
+        JSONArray live = source.optJSONArray(proposal ? "items" : "shared");
+        return live != null && reviewed.toString().equals(live.toString());
+    }
+
+    private void continueShopping(JSONArray reviewed, boolean tesco, boolean proposal) {
+        startPage("Checking list", true);
+        load("Checking the items with Core…", OwnerCore::shopping, fresh -> {
+            if (!matchesReview(fresh, reviewed, proposal)) {
+                note(content, "The list changed or expired. Review it again before opening the shop.");
+                button(content, "Refresh shopping", TEAL, () -> show(SHOPPING));
+                return;
+            }
+            open(shopPage(tesco, false));
+        }, false);
+    }
+
     private void retailer(JSONArray items, boolean tesco) throws Exception {
         String store = tesco ? "Tesco" : "Amazon UK";
         startPage(store, true);
@@ -577,10 +609,10 @@ public class OwnerActivity extends ComponentActivity {
                     () -> open(search(tesco, item)));
         }
         LinearLayout checkout = card();
-        title(checkout, "Checkout at " + store);
-        note(checkout, "Your list is separate from the basket. Sign in, choose a delivery slot and confirm payment with the shop.");
-        button(checkout, "Open basket", TEAL, () -> open(Uri.parse(tesco ?
-                "https://www.tesco.com/groceries/en-GB/trolley" : "https://www.amazon.co.uk/gp/cart/view.html")));
+        title(checkout, "Continue at " + store);
+        note(checkout, "Approval opens the shop. You add the items, choose delivery and confirm payment there. Jarvis won’t send your list or place an order.");
+        button(checkout, "Approve list & open " + store, TEAL, () -> continueShopping(items, tesco, false));
+        button(checkout, "Open basket", INK, () -> open(shopPage(tesco, true)));
         button(checkout, "Add confirmed delivery", INK, () -> delivery(store, null));
         button(content, saved == null ? "Optional manual estimate" : "Edit manual estimate", PAPER,
                 () -> prices(items, tesco));
@@ -625,6 +657,11 @@ public class OwnerActivity extends ComponentActivity {
         LinearLayout lines = card();
         title(lines, "Prices found");
         for (String line : review.rows) note(lines, line);
+        LinearLayout shop = card();
+        title(shop, "Finish with the shop");
+        note(shop, "Choose your retailer to open its basket. Add any missing products and check the final price and delivery before paying.");
+        button(shop, "Open Tesco basket", TEAL, () -> open(shopPage(true, true)));
+        button(shop, "Open Amazon UK basket", INK, () -> open(shopPage(false, true)));
         button(content, "Import another basket", INK, this::importBasket);
         if (core != null) {
             LinearLayout next = card();
