@@ -1,0 +1,15 @@
+<resources>
+    <style name="Theme.JarvisOwner" parent="android:style/Theme.Material.NoActionBar">
+        <item name="android:windowBackground">#111414</item>
+        <item name="android:colorAccent">#95E8C6</item>
+        <item name="android:colorBackground">#111414</item>
+        <item name="android:fontFamily">sans</item>
+        <item name="android:navigationBarColor">@android:color/transparent</item>
+        <item name="android:statusBarColor">@android:color/transparent</item>
+        <item name="android:navigationBarDividerColor">@android:color/transparent</item>
+        <item name="android:windowLightStatusBar">false</item>
+        <item name="android:windowLightNavigationBar">false</item>
+        <item name="android:enforceNavigationBarContrast">false</item>
+        <item name="android:windowLayoutInDisplayCutoutMode">always</item>
+    </style>
+</resources>

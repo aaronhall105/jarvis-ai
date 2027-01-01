@@ -212,4 +212,105 @@ public class OwnerActivityTest {
             assertNull(find(page, "Choose start time"));
         }
     }
+
+    private static boolean described(View view, String description) {
+        if (description.equals(view.getContentDescription())) return true;
+        if (view instanceof ViewGroup parent) {
+            for (int i = 0; i < parent.getChildCount(); i++)
+                if (described(parent.getChildAt(i), description)) return true;
+        }
+        return false;
+    }
+
+    @Test public void connectedAccountsShowTicksAndHidePersonalDetails() throws Exception {
+        try (var screen = Robolectric.buildActivity(OwnerActivity.class).setup()) {
+            OwnerActivity owner = screen.get();
+            android.widget.LinearLayout box = new android.widget.LinearLayout(owner);
+            Method render = OwnerActivity.class.getDeclaredMethod("renderAccounts",
+                    android.widget.LinearLayout.class, JSONArray.class);
+            render.setAccessible(true);
+            JSONArray values = new JSONArray();
+            for (String id : new String[]{"google", "microsoft"}) {
+                values.put(new JSONObject().put("provider_id", id).put("connected", true)
+                        .put("healthy", true).put("can_reconnect", true)
+                        .put("state", id.equals("google") ? "Partial permissions" : "Connected")
+                        .put("account", new JSONObject().put("account_email", "unit@example.test"))
+                        .put("granted_capabilities", new JSONArray().put("private capability")));
+            }
+            render.invoke(owner, box, values);
+            assertTrue(described(box, "Google connected"));
+            assertTrue(described(box, "Outlook Mail connected"));
+            assertNull(find(box, "unit@example.test"));
+            assertNull(find(box, "private capability"));
+            assertNull(find(box, "Reconnect Google"));
+            box.removeAllViews();
+            values.getJSONObject(0).put("state", "Reconnect required");
+            values.getJSONObject(1).put("healthy", false).put("state", "Provider unavailable");
+            render.invoke(owner, box, values);
+            assertFalse(described(box, "Google connected"));
+            assertFalse(described(box, "Outlook Mail connected"));
+            assertNotNull(find(box, "Reconnect Google"));
+            assertNull(find(box, "Reconnect Outlook Mail"));
+            assertNotNull(find(box, "Unavailable"));
+        }
+    }
+
+    @Test public void calendarConsentIsIndependentAndOutagesNeverPromptForAccess() throws Exception {
+        try (var screen = Robolectric.buildActivity(OwnerActivity.class).setup()) {
+            OwnerActivity owner = screen.get();
+            android.widget.LinearLayout box = new android.widget.LinearLayout(owner);
+            Method render = OwnerActivity.class.getDeclaredMethod("calendarAccount",
+                    android.widget.LinearLayout.class, JSONObject.class);
+            render.setAccessible(true);
+            JSONObject status = new JSONObject().put("linked", true).put("readable", true);
+            render.invoke(owner, box, status);
+            assertTrue(described(box, "Outlook Calendar connected"));
+            assertNull(find(box, "Link Outlook calendar"));
+            box.removeAllViews();
+            render.invoke(owner, box, status.put("readable", false));
+            assertFalse(described(box, "Outlook Calendar connected"));
+            assertNull(find(box, "Link Outlook calendar"));
+            box.removeAllViews();
+            render.invoke(owner, box, new JSONObject());
+            assertNotNull(find(box, "Unavailable"));
+            assertNull(find(box, "Link Outlook calendar"));
+            box.removeAllViews();
+            render.invoke(owner, box, status.put("linked", false));
+            assertNotNull(find(box, "Link Outlook calendar"));
+        }
+    }
+
+    @Test public void compactUnlockAndNavigationKeepTheirTouchTargets() throws Exception {
+        try (var screen = Robolectric.buildActivity(OwnerActivity.class).setup()) {
+            OwnerActivity owner = screen.get();
+            Field shell = OwnerActivity.class.getDeclaredField("shell");
+            shell.setAccessible(true);
+            View root = (View) shell.get(owner);
+            float scale = owner.getResources().getDisplayMetrics().density;
+            int width = Math.round(320 * scale);
+            int height = Math.round(640 * scale);
+            for (boolean locked : new boolean[]{true, false}) {
+                if (!locked) showFixture(owner);
+                root.measure(View.MeasureSpec.makeMeasureSpec(width, View.MeasureSpec.EXACTLY),
+                        View.MeasureSpec.makeMeasureSpec(height, View.MeasureSpec.EXACTLY));
+                root.layout(0, 0, width, height);
+                if (locked) {
+                    View unlock = find(root, "Unlock Jarvis");
+                    assertTrue(unlock.getHeight() >= 48 * scale);
+                    assertNull(find(root, "Shopping"));
+                } else {
+                    int last = -1;
+                    for (String item : new String[]{"Approvals", "Shopping", "Calendar", "Accounts"}) {
+                        View tab = find(root, item);
+                        assertTrue(tab.getHeight() >= 48 * scale);
+                        assertTrue(tab.getWidth() >= 48 * scale);
+                        assertTrue(tab.getLeft() >= last);
+                        last = tab.getRight();
+                    }
+                    assertTrue(last <= width);
+                    assertTrue(described(root, "Settings"));
+                }
+            }
+        }
+    }
 }

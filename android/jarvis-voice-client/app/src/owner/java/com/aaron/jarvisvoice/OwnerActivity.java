@@ -20,6 +20,8 @@ import android.os.CancellationSignal;
 import android.os.Handler;
 import android.os.Looper;
 import android.text.InputType;
+import android.view.Gravity;
+import android.widget.ImageView;
 import android.view.View;
 import android.view.WindowInsets;
 import android.view.WindowManager;
@@ -44,8 +46,8 @@ import javax.crypto.Cipher;
 
 /** Same app identity, foreground-only owner tools. No operation is dispatched from an intent. */
 public class OwnerActivity extends ComponentActivity {
-    private static final int INK = 0xfff5f5f5, MUTED = 0xffb8bcbe, TEAL = 0xffa7ebcf;
-    private static final int PANEL = 0xff232526, PAPER = 0xff141516, RED = 0xff92343b;
+    private static final int INK = 0xfff3f6f5, MUTED = 0xffabb6b2, TEAL = 0xff95e8c6;
+    private static final int PANEL = 0xff1d2121, PAPER = 0xff111414, RED = 0xff92343b;
     private static final int APPROVALS = 0, ACCOUNTS = 1, PASSWORDS = 2, SHOPPING = 3, CALENDAR = 4, SETTINGS = 5;
     private static final String[] TITLES = {"Approvals", "Accounts", "Passwords", "Shopping", "Calendar", "Settings"};
     private static final ZoneId LONDON = ZoneId.of("Europe/London");
@@ -76,6 +78,8 @@ public class OwnerActivity extends ComponentActivity {
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
         vault = new OwnerVault(this);
         page = new ScrollView(this);
+        page.setFillViewport(true);
+        page.setVerticalScrollBarEnabled(false);
         shell = new LinearLayout(this);
         shell.setOrientation(LinearLayout.VERTICAL);
         shell.setBackgroundColor(PAPER);
@@ -86,8 +90,13 @@ public class OwnerActivity extends ComponentActivity {
         shell.addView(footer, -1, -2);
         header.setGravity(android.view.Gravity.CENTER_VERTICAL);
         header.setPadding(dp(20), dp(4), dp(8), 0);
-        footer.setBackgroundColor(PANEL);
-        footer.setPadding(dp(6), dp(5), dp(6), dp(5));
+        android.graphics.drawable.LayerDrawable edge = new android.graphics.drawable.LayerDrawable(
+                new android.graphics.drawable.Drawable[]{new android.graphics.drawable.ColorDrawable(0xff292e2d),
+                        new android.graphics.drawable.ColorDrawable(PAPER)});
+        edge.setLayerInset(1, 0, Math.max(1, dp(1)), 0, 0);
+        footer.setBackground(edge);
+        footer.setGravity(Gravity.CENTER_VERTICAL);
+        footer.setPadding(dp(8), dp(8), dp(8), dp(8));
         shell.setImportantForAutofill(View.IMPORTANT_FOR_AUTOFILL_NO_EXCLUDE_DESCENDANTS);
         shell.setImportantForContentCapture(View.IMPORTANT_FOR_CONTENT_CAPTURE_NO_EXCLUDE_DESCENDANTS);
         shell.setOnApplyWindowInsetsListener((view, insets) -> {
@@ -97,6 +106,10 @@ public class OwnerActivity extends ComponentActivity {
             return insets;
         });
         setContentView(shell);
+        android.view.WindowInsetsController bars = getWindow().getInsetsController();
+        if (bars != null) bars.setSystemBarsAppearance(0,
+                android.view.WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS
+                        | android.view.WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS);
         getOnBackPressedDispatcher().addCallback(this, new OnBackPressedCallback(true) {
             @Override public void handleOnBackPressed() {
                 if (data == null) finish();
@@ -169,10 +182,7 @@ public class OwnerActivity extends ComponentActivity {
         connectionIssue = "";
         data = null;
         startPage("Jarvis", false);
-        LinearLayout card = card();
-        title(card, "Owner access");
-        note(card, "Approvals, shopping, calendar and accounts. Unlock with your phone to connect automatically.");
-        button(card, "Unlock Jarvis", TEAL, () -> authenticate("Unlock Jarvis",
+        button(content, "Unlock Jarvis", TEAL, () -> authenticate("Unlock Jarvis",
                 vault.prepareUnlock(), cipher -> {
                     data = vault.unlock(cipher);
                     resetTimer();
@@ -181,7 +191,7 @@ public class OwnerActivity extends ComponentActivity {
                     }
                     else connect();
                 }));
-        if (invite != null) note(content, "Unlock to review a connection request.");
+        if (invite != null) note(content, "Unlock to review a connection request.").setGravity(Gravity.CENTER);
         addAppActions();
     }
 
@@ -190,7 +200,11 @@ public class OwnerActivity extends ComponentActivity {
     }
 
     protected final void addAppAction(String label, Runnable action) {
-        button(content, label, INK, action::run);
+        Button b = button(content, label, data == null ? PAPER : INK, action::run);
+        if (data == null) {
+            b.setTextColor(MUTED);
+            b.setTextSize(14);
+        }
     }
 
     private interface Action { void run() throws Exception; }
@@ -322,17 +336,6 @@ public class OwnerActivity extends ComponentActivity {
             passwords();
             return;
         }
-        if (tab == ACCOUNTS || core == null) {
-            LinearLayout privateBox = card();
-            title(privateBox, "On this phone");
-            note(privateBox, "Store retailer sign-ins privately. Use the shop’s own app or website to sign in.");
-            button(privateBox, "Passwords", INK, () -> show(PASSWORDS));
-            if (tab == ACCOUNTS) {
-                button(privateBox, "Add Tesco account", INK, () -> edit(-1, "Tesco"));
-                button(privateBox, "Add Amazon account", INK, () -> edit(-1, "Amazon UK"));
-                if (core != null) linkCalendar(privateBox);
-            }
-        }
         if (tab == SETTINGS || core == null) {
             LinearLayout box = card();
             title(box, "Jarvis Core");
@@ -351,15 +354,17 @@ public class OwnerActivity extends ComponentActivity {
             if (core != null) load("Checking requests…", OwnerCore::tasks, this::requests, false);
         } else if (tab == SHOPPING) {
             if (core != null) load("Checking lists…", OwnerCore::shopping, this::shopping, false);
-        } else if (core != null) {
-            load("Checking connected accounts…", OwnerCore::providers, this::accounts, false);
+        } else if (tab == ACCOUNTS && core != null) {
+            accountList();
         }
+        if (tab == ACCOUNTS || core == null) savedAccounts();
     }
 
     private <T> void load(String status, Load<T> work, Render<T> render, boolean decision) {
         long version = generation;
         OwnerCore client = core;
         TextView pending = note(content, status);
+        if (status.isEmpty()) pending.setVisibility(View.GONE);
         worker.execute(() -> {
             try {
                 if (version != generation) return;
@@ -466,7 +471,6 @@ public class OwnerActivity extends ComponentActivity {
             else throw new IllegalArgumentException();
             list(retailer, tesco.getJSONArray("items"));
         }
-        button(content, "Refresh lists", INK, () -> show(SHOPPING));
     }
 
     private void editItem(String uid, String previous) {
@@ -536,16 +540,7 @@ public class OwnerActivity extends ComponentActivity {
     }
 
     private void linkCalendar(LinearLayout box) {
-        button(box, "Link Outlook calendar", INK, () -> {
-            startPage("Outlook", true);
-            note(card(), "Microsoft will ask for calendar read and write access, profile and offline access. This connection does not request mail access. Private events stay out of household calendars unless you copy them.");
-            button(content, "Continue to Microsoft", TEAL, () ->
-                    authenticate("Link calendar to Core?", null, ignored -> {
-                        startPage("Outlook", true);
-                        load("Preparing sign-in…", c -> c.start("microsoft", true),
-                                url -> open(Uri.parse(url)), true);
-                    }));
-        });
+        button(box, "Link Outlook calendar", INK, () -> authorise("microsoft", "Outlook Calendar", true));
     }
 
     private static String format(ZonedDateTime z) {
@@ -617,9 +612,8 @@ public class OwnerActivity extends ComponentActivity {
                     ? "Connected" : s.getBoolean("readable") ? "Read only" :
                     outlook && !s.optBoolean("linked") ? "Not linked" : "Unavailable";
             note(box, s.getString("name") + " · " + status);
-            if (outlook && !s.getBoolean("readable")) linkCalendar(box);
+            if (outlook && Boolean.FALSE.equals(s.opt("linked"))) linkCalendar(box);
         }
-        button(content, "Refresh calendar", INK, () -> show(CALENDAR));
     }
 
     private static ZonedDateTime parse(JSONObject event, String key) throws Exception {
@@ -731,7 +725,14 @@ public class OwnerActivity extends ComponentActivity {
     }
 
     private void requests(JSONArray values) throws Exception {
-        if (values.length() == 0) note(content, "No waiting requests returned by Core.");
+        if (values.length() == 0) {
+            LinearLayout empty = card();
+            empty.setGravity(Gravity.CENTER_HORIZONTAL);
+            empty.setPadding(dp(20), dp(32), dp(20), dp(32));
+            glyph(empty, R.drawable.owner_approve, 40, TEAL);
+            text(empty, "All caught up", 20, INK, true).setGravity(Gravity.CENTER);
+            note(empty, "No requests need your approval.").setGravity(Gravity.CENTER);
+        }
         for (int i = 0; i < values.length(); i++) {
             JSONObject task = values.getJSONObject(i);
             String id = task.getString("task_id");
@@ -744,7 +745,6 @@ public class OwnerActivity extends ComponentActivity {
                 load("Checking current details…", client -> client.task(id), this::review, false);
             });
         }
-        button(content, "Refresh requests", INK, () -> show(APPROVALS));
     }
 
     private void review(JSONObject task) throws Exception {
@@ -789,33 +789,106 @@ public class OwnerActivity extends ComponentActivity {
         });
     }
 
-    private void accounts(JSONArray values) throws Exception {
-        boolean any = false;
-        for (int i = 0; i < values.length(); i++) {
-            IntegrationProvider provider = IntegrationProvider.fromJson(values.getJSONObject(i));
-            boolean google = "google".equals(provider.id);
-            if (!google && !"microsoft".equals(provider.id)) continue;
-            any = true;
-            LinearLayout box = card();
-            String name = google ? "Google" : "Microsoft";
-            title(box, name);
-            note(box, provider.state + (provider.accountEmail.isBlank() ? "" : " · " + provider.accountEmail));
-            if (!provider.grantedCapabilities.isEmpty()) note(box, String.join(", ", provider.grantedCapabilities));
-            if (!provider.canConnect && !provider.canReconnect) continue;
-            note(box, google ? "Requests read access to Gmail, Calendar and Contacts. Review the consent screen."
-                    : "Core requests offline access and permission to read, edit and send mail. Review these permissions before connecting.");
-            button(box, (provider.canReconnect ? "Reconnect " : "Connect ") + name, TEAL, () ->
-                    authenticate("Link " + name + " to Core?", null, ignored -> {
-                        startPage("Connect " + name, true);
-                        load("Preparing secure sign-in…", client -> client.start(provider.id), url -> {
-                            lock();
-                            startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(url))
-                                    .addCategory(Intent.CATEGORY_BROWSABLE));
-                        }, false);
-                    }));
+    private void accountList() {
+        LinearLayout services = card();
+        services.setVisibility(View.GONE);
+        load("Checking connections…", OwnerCore::providers, values -> {
+            services.setVisibility(View.VISIBLE);
+            renderAccounts(services, values);
+            LinearLayout outlook = new LinearLayout(this);
+            outlook.setOrientation(LinearLayout.VERTICAL);
+            services.addView(outlook, -1, -2);
+            note(outlook, "Checking Outlook Calendar…");
+            // The calendar has a separate grant. Never infer it from mail or a callback URL.
+            load("", OwnerCore::calendarStatus, status -> {
+                outlook.removeAllViews();
+                calendarAccount(outlook, status);
+            }, false);
+        }, false);
+    }
+
+    private void renderAccounts(LinearLayout box, JSONArray values) throws Exception {
+        for (String id : new String[]{"google", "microsoft"}) {
+            JSONObject raw = null;
+            for (int i = 0; i < values.length(); i++) {
+                JSONObject v = values.getJSONObject(i);
+                if (id.equals(v.optString("provider_id"))) raw = v;
+            }
+            boolean google = "google".equals(id);
+            String name = google ? "Google" : "Outlook Mail";
+            int icon = google ? R.drawable.owner_google : R.drawable.owner_mail;
+            if (raw == null) {
+                accountRow(box, name, icon, false, "Unavailable");
+                continue;
+            }
+            IntegrationProvider provider = IntegrationProvider.fromJson(raw);
+            JSONObject account = raw.optJSONObject("account");
+            boolean reconnect = "Reconnect required".equals(provider.state)
+                    || (account != null && account.optBoolean("reauthorization_required"));
+            boolean ready = provider.connected && provider.healthy && !reconnect;
+            boolean link = !ready && (reconnect || "Not connected".equals(provider.state))
+                    && (provider.canConnect || provider.canReconnect);
+            accountRow(box, name, icon, ready, link ? "" : "Unavailable");
+            if (link) button(box, (reconnect ? "Reconnect " : "Connect ") + name, INK,
+                    () -> authorise(provider.id, name, false));
         }
-        if (!any) note(content, "Core returned no supported account providers.");
-        button(content, "Refresh accounts", INK, () -> show(ACCOUNTS));
+    }
+
+    private void calendarAccount(LinearLayout box, JSONObject status) {
+        boolean ready = status.optBoolean("linked") && status.optBoolean("readable");
+        boolean link = Boolean.FALSE.equals(status.opt("linked")) && !status.optBoolean("readable");
+        accountRow(box, "Outlook Calendar", R.drawable.owner_calendar, ready, link ? "" : "Unavailable");
+        if (link) linkCalendar(box);
+    }
+
+    private void accountRow(LinearLayout box, String name, int icon, boolean connected, String problem) {
+        LinearLayout row = new LinearLayout(this);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        row.setMinimumHeight(dp(60));
+        box.addView(row, -1, -2);
+        ImageView service = glyph(row, icon, 24, INK);
+        ((LinearLayout.LayoutParams) service.getLayoutParams()).setMarginEnd(dp(12));
+        TextView label = text(row, name, 16, INK, false);
+        label.setLayoutParams(new LinearLayout.LayoutParams(0, -2, 1));
+        if (connected) {
+            ImageView tick = glyph(row, R.drawable.owner_tick, 24, TEAL);
+            tick.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_YES);
+            tick.setContentDescription(name + " connected");
+        } else if (!problem.isEmpty()) {
+            TextView issue = text(row, problem, 13, MUTED, false);
+            issue.setMaxWidth(dp(100));
+        }
+    }
+
+    private void authorise(String provider, String name, boolean calendar) {
+        // Consent details are shown when linking, never in the everyday account list.
+        startPage("Connect " + name, true);
+        LinearLayout details = card();
+        note(details, calendar ? "Allow calendar access and automatic renewal. Private events stay out of household calendars unless you copy them."
+                : "google".equals(provider) ? "Allow Jarvis to read Gmail, calendars and contacts. Review the Google consent screen."
+                : "Allow Jarvis to read, edit and send mail. Review the Microsoft consent screen.");
+        button(details, "Continue to " + ("google".equals(provider) ? "Google" : "Microsoft"), TEAL,
+                () -> authenticate("Link " + name + "?", null, ignored -> {
+                    startPage("Connecting account", true);
+                    load("Preparing sign-in…", c -> c.start(provider, calendar),
+                            url -> open(Uri.parse(url)), true);
+                }));
+    }
+
+    private void savedAccounts() {
+        TextView local = text(content, "On this phone", 15, MUTED, true);
+        local.setPadding(0, dp(24), 0, 0);
+        LinearLayout vaultBox = card();
+        button(vaultBox, "Passwords", INK, () -> show(PASSWORDS));
+        if (tab == ACCOUNTS) {
+            button(vaultBox, "Add retailer account", INK, () -> {
+                startPage("Add retailer", true);
+                note(content, "Store sign-in details on this phone. You sign in at the shop.");
+                button(content, "Tesco", INK, () -> edit(-1, "Tesco"));
+                button(content, "Amazon UK", INK, () -> edit(-1, "Amazon UK"));
+                button(content, "Other retailer", INK, () -> edit(-1));
+            });
+        }
     }
 
     private JSONObject copy() throws Exception {
@@ -885,44 +958,111 @@ public class OwnerActivity extends ComponentActivity {
     private void startPage(String heading, boolean nested) {
         generation++;
         detail = nested;
-        page.removeAllViews();
-        content = new LinearLayout(this);
-        content.setOrientation(LinearLayout.VERTICAL);
-        content.setPadding(dp(18), dp(16), dp(18), dp(32));
-        page.addView(content);
+        boolean locked = data == null;
+        boolean connecting = !locked && core == null && heading.equals("Connecting");
         header.removeAllViews();
         footer.removeAllViews();
-        header.setVisibility(data == null ? View.GONE : View.VISIBLE);
-        footer.setVisibility(data == null || heading.equals("Connecting") ? View.GONE : View.VISIBLE);
-        if (data != null) {
-            TextView brand = text(header, "Jarvis", 21, INK, true);
+        header.setVisibility(locked ? View.GONE : View.VISIBLE);
+        footer.setVisibility(locked || connecting ? View.GONE : View.VISIBLE);
+        page.removeAllViews();
+        LinearLayout frame = new LinearLayout(this);
+        frame.setOrientation(LinearLayout.VERTICAL);
+        frame.setGravity(locked || connecting ? Gravity.CENTER : Gravity.TOP | Gravity.CENTER_HORIZONTAL);
+        page.addView(frame, -1, -2);
+        content = new LinearLayout(this) {
+            @Override protected void onMeasure(int width, int height) {
+                int size = Math.min(View.MeasureSpec.getSize(width), dp(locked ? 400 : 600));
+                super.onMeasure(View.MeasureSpec.makeMeasureSpec(size, View.MeasureSpec.EXACTLY), height);
+            }
+        };
+        content.setOrientation(LinearLayout.VERTICAL);
+        frame.addView(content, -1, -2);
+        int gutter = dp(locked ? 32 : 20);
+        content.setPadding(gutter, dp(12), gutter, dp(locked ? 12 : 32));
+        if (locked) {
+            content.setGravity(Gravity.CENTER_HORIZONTAL);
+            ImageView mark = glyph(content, R.drawable.owner_mark, 104, TEAL);
+            mark.setPadding(dp(24), dp(24), dp(24), dp(24));
+            mark.setBackground(round(0xff1a2b28, 52));
+            TextView brand = text(content, heading, 38, INK, true);
+            brand.setPadding(0, dp(20), 0, dp(4));
+            brand.setGravity(Gravity.CENTER);
+            brand.setLetterSpacing(-0.04f);
+            TextView sub = text(content, "Unlock with your phone to continue", 15, MUTED, false);
+            sub.setGravity(Gravity.CENTER);
+            sub.setPadding(0, 0, 0, dp(24));
+        } else {
+            glyph(header, R.drawable.owner_mark, 26, TEAL);
+            TextView brand = text(header, "Jarvis", 20, INK, true);
+            brand.setPadding(dp(8), 0, 0, 0);
             brand.setLayoutParams(new LinearLayout.LayoutParams(0, -2, 1));
             Button secure = button(header, "Lock", PAPER, this::lock);
-            secure.setLayoutParams(new LinearLayout.LayoutParams(dp(62), -2));
+            secure.setTextSize(14);
+            secure.setLayoutParams(new LinearLayout.LayoutParams(-2, -2));
             Button settings = button(header, "", PAPER, () -> show(SETTINGS));
-            icon(settings, R.drawable.owner_settings, INK);
+            icon(settings, R.drawable.owner_settings, tab == SETTINGS ? TEAL : INK);
             settings.setContentDescription("Settings");
-            settings.setLayoutParams(new LinearLayout.LayoutParams(dp(50), -2));
-            if (nested) button(content, "‹   Back to " + TITLES[tab], PAPER, () -> show(tab));
-            int[] tabs = {APPROVALS, SHOPPING, CALENDAR, ACCOUNTS};
-            int[] icons = {R.drawable.owner_approve, R.drawable.owner_bag,
-                    R.drawable.owner_calendar, R.drawable.owner_user};
-            for (int i = 0; i < tabs.length; i++) {
-                int target = tabs[i];
-                boolean active = target == tab || target == ACCOUNTS && tab == PASSWORDS;
-                Button b = button(footer, TITLES[target], active ? 0xff323936 : PANEL, () -> show(target));
-                b.setSelected(active);
-                b.setTextSize(12);
-                b.setPadding(0, dp(7), 0, dp(7));
-                b.setTextColor(active ? TEAL : MUTED);
-                b.setLetterSpacing(0);
-                icon(b, icons[i], active ? TEAL : MUTED);
-                b.setLayoutParams(new LinearLayout.LayoutParams(0, -2, 1));
+            settings.setLayoutParams(new LinearLayout.LayoutParams(dp(48), dp(48)));
+            if (nested) {
+                Button back = button(content, "‹   Back to " + TITLES[tab], PAPER, () -> show(tab));
+                back.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
+                back.setPadding(0, 0, 0, 0);
             }
+            if (!connecting) navigation();
+            LinearLayout headingRow = new LinearLayout(this);
+            headingRow.setGravity(Gravity.CENTER_VERTICAL);
+            content.addView(headingRow, -1, -2);
+            TextView title = text(headingRow, heading, 30, INK, true);
+            title.setLayoutParams(new LinearLayout.LayoutParams(0, -2, 1));
+            if (core != null && !nested && tab != SETTINGS && tab != PASSWORDS) {
+                Button refresh = button(headingRow, "", PAPER, () -> show(tab));
+                refresh.setContentDescription("Refresh " + TITLES[tab]);
+                refresh.setTooltipText(refresh.getContentDescription());
+                icon(refresh, R.drawable.owner_refresh, MUTED);
+                LinearLayout.LayoutParams slot = new LinearLayout.LayoutParams(dp(48), dp(48));
+                slot.setMarginEnd(-dp(12));
+                refresh.setLayoutParams(slot);
+            }
+            title.setLetterSpacing(-0.035f);
+            title.setAccessibilityHeading(true);
         }
-        text(content, heading, 30, INK, true);
-        if (data != null && core != null && !nested) text(content, routeLabel, 13, TEAL, false);
         page.scrollTo(0, 0);
+    }
+
+    private void navigation() {
+        int[] tabs = {APPROVALS, SHOPPING, CALENDAR, ACCOUNTS};
+        int[] icons = {R.drawable.owner_approve, R.drawable.owner_bag,
+                R.drawable.owner_calendar, R.drawable.owner_user};
+        for (int i = 0; i < tabs.length; i++) {
+            int target = tabs[i];
+            boolean active = target == tab || target == ACCOUNTS && tab == PASSWORDS;
+            Button b = button(footer, TITLES[target], active ? 0xff1d302b : PAPER, () -> show(target));
+            b.setSelected(active);
+            b.setMinWidth(0);
+            b.setMinimumWidth(0);
+            b.setAllCaps(false);
+            b.setTextSize(12);
+            b.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
+            b.setMaxLines(1);
+            b.setAutoSizeTextTypeUniformWithConfiguration(dp(9), dp(14), 1, android.util.TypedValue.COMPLEX_UNIT_PX);
+            b.setTooltipText(TITLES[target]);
+            b.setPadding(dp(1), dp(8), dp(1), dp(8));
+            b.setTextColor(active ? TEAL : MUTED);
+            icon(b, icons[i], active ? TEAL : MUTED);
+            LinearLayout.LayoutParams slot = new LinearLayout.LayoutParams(0, dp(64), 1);
+            slot.setMarginStart(dp(2));
+            slot.setMarginEnd(dp(2));
+            b.setLayoutParams(slot);
+        }
+    }
+
+    private ImageView glyph(LinearLayout parent, int icon, int size, int tint) {
+        ImageView image = new ImageView(this);
+        image.setImageResource(icon);
+        image.setColorFilter(tint);
+        image.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+        parent.addView(image, dp(size), dp(size));
+        return image;
     }
 
     private void icon(Button button, int id, int colour) {
@@ -934,20 +1074,20 @@ public class OwnerActivity extends ComponentActivity {
 
     private int dp(int n) { return Math.round(n * getResources().getDisplayMetrics().density); }
 
-    private GradientDrawable shape(int colour) {
+    private GradientDrawable round(int colour, int radius) {
         GradientDrawable shape = new GradientDrawable();
         shape.setColor(colour);
-        shape.setCornerRadius(dp(14));
+        shape.setCornerRadius(dp(radius));
         return shape;
     }
 
     private LinearLayout card() {
         LinearLayout box = new LinearLayout(this);
         box.setOrientation(LinearLayout.VERTICAL);
-        box.setBackground(shape(PANEL));
-        box.setPadding(dp(16), dp(10), dp(16), dp(16));
+        box.setBackground(round(PANEL, 20));
+        box.setPadding(dp(16), dp(8), dp(16), dp(16));
         LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(-1, -2);
-        params.setMargins(0, dp(14), 0, dp(4));
+        params.setMargins(0, dp(16), 0, 0);
         content.addView(box, params);
         return box;
     }
@@ -958,7 +1098,8 @@ public class OwnerActivity extends ComponentActivity {
         view.setTextSize(size);
         view.setTextColor(colour);
         if (bold) view.setTypeface(Typeface.DEFAULT_BOLD);
-        view.setPadding(0, dp(8), 0, dp(4));
+        view.setPadding(0, dp(6), 0, dp(6));
+        view.setIncludeFontPadding(false);
         view.setSaveEnabled(false);
         box.addView(view);
         return view;
@@ -987,12 +1128,22 @@ public class OwnerActivity extends ComponentActivity {
 
     private Button button(LinearLayout box, String label, int colour, Action action) {
         Button b = new Button(this);
+        b.setMinWidth(0);
+        b.setMinimumWidth(0);
         b.setText(label);
         b.setAllCaps(false);
         b.setTextColor(colour == TEAL ? PAPER : INK);
-        b.setBackground(shape(colour == INK ? 0xff353738 : colour));
-        b.setPadding(dp(6), dp(10), dp(6), dp(10));
-        b.setMinHeight(dp(50));
+        b.setLetterSpacing(0);
+        b.setTextSize(16);
+        b.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
+        b.setStateListAnimator(null);
+        b.setBackgroundTintList(null);
+        int radius = data == null ? 28 : 16;
+        b.setBackground(new android.graphics.drawable.RippleDrawable(
+                android.content.res.ColorStateList.valueOf(colour == TEAL ? 0x30000000 : 0x22ffffff),
+                round(colour == INK ? 0xff303636 : colour, radius), null));
+        b.setPadding(dp(12), dp(12), dp(12), dp(12));
+        b.setMinHeight(data == null && colour == TEAL ? dp(56) : dp(48));
         b.setFilterTouchesWhenObscured(true);
         long version = generation;
         b.setOnClickListener(v -> {
@@ -1005,7 +1156,7 @@ public class OwnerActivity extends ComponentActivity {
         });
         LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(
                 box.getOrientation() == LinearLayout.HORIZONTAL ? -2 : -1, -2);
-        params.topMargin = dp(10);
+        params.topMargin = dp(8);
         box.addView(b, params);
         return b;
     }

@@ -6,6 +6,10 @@ See the [version in the README](README.md) and [source notes](docs/releases/READ
 Check the [release page](https://github.com/aaronhall105/jarvis-ai/releases)
 for downloadable builds.
 
+### 1 January 2027 — [Alpha57](docs/releases/CHANGES_V19_0_0_ALPHA57.md)
+
+Simpler account status, centred unlock and consistent navigation in Jarvis Owner.
+
 ### 1 January 2027 — [Alpha56](docs/releases/CHANGES_V19_0_0_ALPHA56.md)
 
 Owner connection recovery, shared shopping edits, retailer handoff, private account records and a linked agenda.

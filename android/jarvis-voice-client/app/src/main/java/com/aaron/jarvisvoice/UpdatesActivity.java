@@ -31,7 +31,7 @@ public final class UpdatesActivity extends Activity {
 
     private View content() {
         LinearLayout page = new LinearLayout(this); page.setOrientation(LinearLayout.VERTICAL);
-        page.setPadding(dp(20), dp(20), dp(20), dp(36)); page.setBackgroundColor(Color.WHITE);
+        page.setPadding(dp(20), dp(20), dp(20), dp(36)); page.setBackgroundColor(ownerTheme() ? 0xff111414 : Color.WHITE);
         button(page, "Back", view -> finish());
         title(page, "Updates", 27); label(page, "Current version"); title(page, JarvisVersion.RELEASE, 18);
         label(page, "Update channel");
@@ -113,10 +113,38 @@ public final class UpdatesActivity extends Activity {
         return "Not verified — no matching Jarvis OTA verification record";
     }
     private Switch toggle(LinearLayout page, String title, boolean checked) { Switch value = new Switch(this); value.setText(title); value.setMinHeight(dp(48)); value.setChecked(checked); page.addView(value, match()); return value; }
-    private Button button(LinearLayout page, String title, View.OnClickListener listener) { Button value = new Button(this); value.setText(title); JarvisUi.styleButton(value, "Check for updates".equals(title)); value.setOnClickListener(listener); page.addView(value, match()); return value; }
-    private void label(LinearLayout page, String value) { TextView view = text(page, value); view.setTextColor(Color.rgb(90,90,90)); view.setPadding(0, dp(22), 0, dp(5)); }
+    private boolean ownerTheme() {
+        return getApplicationInfo().theme == R.style.Theme_JarvisOwner;
+    }
+
+    private Button button(LinearLayout page, String title, View.OnClickListener listener) {
+        Button value = new Button(this);
+        value.setText(title);
+        boolean primary = "Check for updates".equals(title);
+        LinearLayout.LayoutParams params = match();
+        if (ownerTheme()) {
+            value.setAllCaps(false);
+            value.setLetterSpacing(0);
+            value.setTextSize(16);
+            value.setMinHeight(dp(48));
+            value.setTextColor(primary ? 0xff111414 : 0xfff3f6f5);
+            android.graphics.drawable.GradientDrawable shape = new android.graphics.drawable.GradientDrawable();
+            shape.setCornerRadius(dp(16));
+            shape.setColor(primary ? 0xff95e8c6 : 0xff303636);
+            value.setBackgroundTintList(null);
+            value.setBackground(new android.graphics.drawable.RippleDrawable(
+                    android.content.res.ColorStateList.valueOf(0x22ffffff), shape, null));
+            params.topMargin = dp(8);
+        } else {
+            JarvisUi.styleButton(value, primary);
+        }
+        value.setOnClickListener(listener);
+        page.addView(value, params);
+        return value;
+    }
+    private void label(LinearLayout page, String value) { TextView view = text(page, value); view.setTextColor(ownerTheme() ? 0xffabb6b2 : Color.rgb(90,90,90)); view.setPadding(0, dp(22), 0, dp(5)); }
     private void title(LinearLayout page, String value, int size) { TextView view = text(page, value); view.setTextSize(size); view.setAccessibilityHeading(true); }
-    private TextView text(LinearLayout page, String value) { TextView view = new TextView(this); view.setText(value); view.setTextSize(15); view.setTextColor(Color.rgb(20,20,20)); page.addView(view, match()); return view; }
+    private TextView text(LinearLayout page, String value) { TextView view = new TextView(this); view.setText(value); view.setTextSize(15); view.setTextColor(ownerTheme() ? 0xfff3f6f5 : Color.rgb(20,20,20)); page.addView(view, match()); return view; }
     private LinearLayout.LayoutParams match() { return new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT); }
     private int dp(int value) { return Math.round(value * getResources().getDisplayMetrics().density); }
     private static String formatSize(long bytes) { return String.format(java.util.Locale.ROOT, "%.1f MB", bytes / 1048576.0); }
