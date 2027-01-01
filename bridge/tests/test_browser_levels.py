@@ -29,7 +29,8 @@ def runtime():
 
 async def test_headlines(runtime):
     reply = await pb.browser_reply(runtime, "What's today's top news?", "guest", False)
-    assert reply.success and "example.org" in reply.text and "report" in reply.text
+    assert reply.success
+    assert reply.text == "Today’s report\nSources include https://example.org/"
     runtime.search.assert_awaited_once()
 
 
