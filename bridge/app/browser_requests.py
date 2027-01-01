@@ -67,6 +67,11 @@ async def browser_task(runtime: Any, text: str, principal: str, voice: bool) -> 
     raw = re.sub(
         r"^(?:hey )?(?:jarvis[, ]+)?(?:(?:please|can you|could you) )?", "", raw, flags=re.I
     )
+    from app.browser_tesco import route
+
+    tesco = await route(runtime, raw)
+    if tesco is not None:
+        return tesco
     review = browser_review.parse(raw)
     if review:
         return PageReply(await asyncio.to_thread(browser_review.stage, review))
