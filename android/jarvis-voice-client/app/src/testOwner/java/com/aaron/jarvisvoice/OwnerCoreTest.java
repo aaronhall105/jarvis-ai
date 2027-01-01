@@ -179,4 +179,23 @@ public class OwnerCoreTest {
         assertEquals("/api/integrations/mobile/shopping",requests.get(0).url().encodedPath());
         assertThrows(IOException.class, () -> fake("{}", null).shopping());
     }
+
+    @Test public void dailyEditsAreOneShot() throws Exception {
+        String day = "2027-04-01";
+        OwnerCore c = fake(new JSONObject().put("day",day).toString(),new JSONObject()
+                .put("events",new JSONArray()).put("shared",new JSONArray()).put("ids",new JSONArray()).toString());
+        c.changeList("rename","a","Tea","Milk");
+        c.agenda(java.time.LocalDate.parse(day));
+        c.createEvent(new JSONObject().put("destination","outlook"));
+        assertEquals(3,requests.size());
+        assertTrue(requests.get(0).body().isOneShot());
+        Buffer buffer = new Buffer();
+        requests.get(0).body().writeTo(buffer);
+        assertEquals("Tea",new JSONObject(buffer.readUtf8()).getString("previous"));
+        assertEquals(day,requests.get(1).url().queryParameter("day"));
+        assertTrue(requests.get(2).body().isOneShot());
+        assertEquals("/api/integrations/mobile/calendar",requests.get(2).url().encodedPath());
+        assertThrows(IOException.class, () -> fake(null,null).changeList("add","","","Tea"));
+        assertEquals(4,requests.size());
+    }
 }

@@ -156,4 +156,60 @@ public class OwnerActivityTest {
             assertNull(find(page, "Accept request"));
         }
     }
+
+    @Test public void retailHandoffEncodesOnlyTheSelectedItem() {
+        String item = "Tea & milk #3?next=untrusted";
+        Uri url = OwnerActivity.search(true, item);
+        assertEquals("https", url.getScheme());
+        assertEquals("www.tesco.com", url.getHost());
+        assertEquals(1, url.getQueryParameterNames().size());
+        assertEquals(item, url.getQueryParameter("query"));
+        Uri amazon = OwnerActivity.search(false, item);
+        assertEquals("www.amazon.co.uk", amazon.getHost());
+        assertEquals(item, amazon.getQueryParameter("k"));
+    }
+
+    @Test public void eventReviewRejectsSkippedAndRepeatedLocalTimes() {
+        for (String value : new String[]{"2027-03-28T01:30", "2027-10-31T01:30"}) {
+            assertThrows(IllegalArgumentException.class,
+                    () -> OwnerActivity.londonTime(java.time.LocalDateTime.parse(value)));
+        }
+        assertEquals(3600, OwnerActivity.londonTime(
+                java.time.LocalDateTime.parse("2027-05-01T09:15")).getOffset().getTotalSeconds());
+    }
+
+    @Test public void listAndAgendaRequireExplicitReview() throws Exception {
+        try (var screen = Robolectric.buildActivity(OwnerActivity.class).setup()) {
+            OwnerActivity owner = screen.get();
+            showFixture(owner);
+            View page = owner.getWindow().getDecorView();
+            find(page, "Shopping").performClick();
+            Method list = OwnerActivity.class.getDeclaredMethod("shopping", JSONObject.class);
+            list.setAccessible(true);
+            list.invoke(owner, new JSONObject().put("shared", new JSONArray().put("Biscuits"))
+                    .put("ids", new JSONArray().put("a")));
+            assertNotNull(find(page, "Order"));
+            find(page, "Biscuits").performClick();
+            assertNotNull(find(page, "Save changes"));
+            assertNotNull(find(page, "Mark as bought"));
+            assertNotNull(find(page, "Remove item"));
+            find(page, "Calendar").performClick();
+            Method agenda = OwnerActivity.class.getDeclaredMethod("calendar", JSONObject.class);
+            agenda.setAccessible(true);
+            JSONObject home = new JSONObject().put("id", "calendar.home").put("name", "Home")
+                    .put("writable", false).put("readable", true);
+            JSONObject view = new JSONObject().put("day", "2027-04-01").put("events", new JSONArray())
+                    .put("sources", new JSONArray().put(home));
+            agenda.invoke(owner, view);
+            assertNull(find(page, "+  Add event"));
+            home.put("writable", true);
+            agenda.invoke(owner, view);
+            find(page, "+  Add event").performClick();
+            find(page, "Home · Household").performClick();
+            assertNotNull(find(page, "Choose start time"));
+            assertNull(find(page, "Save event"));
+            find(page, "Lock").performClick();
+            assertNull(find(page, "Choose start time"));
+        }
+    }
 }

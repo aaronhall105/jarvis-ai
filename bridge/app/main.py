@@ -13,7 +13,7 @@ import uuid
 from collections.abc import AsyncIterator, Awaitable, Callable, Mapping, Sequence
 from contextlib import asynccontextmanager
 from dataclasses import asdict
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 from email.utils import getaddresses, parseaddr
 from pathlib import Path
 from typing import Any, Literal
@@ -56,6 +56,8 @@ from app.public_browser import browser_reply
 from app.followup_engine import FollowUpEngine
 from app.intent_engine import IntentEngine, IntentError
 from app.house_awareness import HouseAwarenessEngine
+from app.owner_calendar import Appointment, create as create_calendar_event, schedule
+from app.owner_shopping import ShoppingChange, edit_shopping, shopping_snapshot
 from app.home_assistant import (
     HomeAssistantClient,
     connection_test_with_timeout,
@@ -701,9 +703,10 @@ class GoogleOAuthStartRequest(BaseModel):
 
 
 class MicrosoftOAuthStartRequest(BaseModel):
-    """Microsoft scopes are fixed to the reviewed least-privilege mail set."""
+    """Calendar consent uses a separate identity record and no mail scopes."""
 
     connect: bool = True
+    calendar: bool = False
 
 
 class ImprovementActionRequest(BaseModel):
@@ -6031,12 +6034,46 @@ async def mobile_owner_connect() -> HTMLResponse:
 
 
 @app.get("/api/integrations/mobile/shopping")
-async def mobile_owner_shopping(authorization: str | None = Header(default=None)) -> JSONResponse:
-    from app.owner_shopping import shopping_snapshot
-
+async def mobile_owner_shopping(
+    authorization: str | None = Header(default=None), editable: bool = False
+) -> JSONResponse:
     _require_mobile_integration_principal(authorization)
     return JSONResponse(
-        await shopping_snapshot(home_assistant),
+        await shopping_snapshot(home_assistant, editable=editable),
+        headers={"Cache-Control": "private, no-store"},
+    )
+
+
+@app.post("/api/integrations/mobile/shopping")
+async def mobile_edit_list(
+    change: ShoppingChange, authorization: str | None = Header(default=None)
+) -> JSONResponse:
+    _require_mobile_integration_principal(authorization)
+    return JSONResponse(
+        await edit_shopping(home_assistant, change), headers={"Cache-Control": "private, no-store"}
+    )
+
+
+@app.get("/api/integrations/mobile/calendar")
+async def mobile_calendar(
+    day: date, authorization: str | None = Header(default=None)
+) -> JSONResponse:
+    principal = _require_mobile_integration_principal(authorization)
+    return JSONResponse(
+        await schedule(home_assistant, external_agent.microsoft_connector, principal, day),
+        headers={"Cache-Control": "private, no-store"},
+    )
+
+
+@app.post("/api/integrations/mobile/calendar")
+async def mobile_create_event(
+    appointment: Appointment, authorization: str | None = Header(default=None)
+) -> JSONResponse:
+    principal = _require_mobile_integration_principal(authorization)
+    return JSONResponse(
+        await create_calendar_event(
+            home_assistant, external_agent.microsoft_connector, principal, appointment
+        ),
         headers={"Cache-Control": "private, no-store"},
     )
 
@@ -6144,7 +6181,12 @@ async def start_mobile_microsoft_oauth(
     if not request.connect:
         raise HTTPException(status_code=400, detail="Microsoft connection was not requested.")
     try:
-        result = await external_agent.microsoft_oauth.start(principal_id=principal)
+        if request.calendar:
+            result = await external_agent.microsoft_oauth.start(
+                principal_id=principal, calendar=True
+            )
+        else:
+            result = await external_agent.microsoft_oauth.start(principal_id=principal)
     except (RuntimeError, ValueError) as exc:
         raise HTTPException(status_code=503, detail=str(exc)) from exc
     return dict(result)

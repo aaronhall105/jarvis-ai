@@ -1,6 +1,6 @@
 # Jarvis Owner
 
-Alpha55 is a phone inbox. The distributed package has no home dashboard,
+Alpha56 is a phone inbox with four tabs and Settings at the top right. The distributed package has no home dashboard,
 voice capture, developer interface or phone relay for watch voice. The
 separate watch app remains in the repository. Stay on Alpha53 if you
 require the phone relay. Keep the same phone installation and signing
@@ -20,7 +20,7 @@ The automatic path checks the signed origin proof at /connect.html before
 sending credentials. IP hints select the route. TLS still verifies the
 original hostname. Refreshing a list can trigger one automatic reconnection.
 Sign-in starts and decisions are never replayed on a new route. Choose
-Accounts → Connection settings → Forget connection on this phone to stop
+Settings → Connection settings → Forget connection on this phone to stop
 automatic reuse. No legacy setting or password is deleted.
 
 ### Operator setup
@@ -51,7 +51,7 @@ VPN route remains separate.
 3. Unlock Jarvis and review the server address. **Connect this phone**
    requires device authentication. Unlock again and select **Accounts**.
 4. If no previous mobile credential matches, pairing stops. Use the manual
-   settings only with a trusted HTTPS address and a privately provisioned
+   settings only with the private HTTPS .ts.net address on port 18811 and a privately provisioned
    mobile credential. Never put a token into a message.
 
 The invite proves that the named server knows the existing high-entropy
@@ -68,6 +68,28 @@ Core. An active Tesco proposal is visible while awaiting a phone decision.
 After acceptance, it is visible for up to ten minutes or until Core restarts
 or another proposal replaces it. Refresh for current data. No shopping
 item, account or order is changed by viewing the list.
+
+An old manual IP is ignored after the update. The encrypted record stays
+intact. Use your existing installation and unlock once on home Wi-Fi before
+travelling. Select Settings to check which route was verified.
+
+Tap a shared item to rename, complete or remove it. Each change needs
+phone verification. Core checks the item again and reads back the result.
+Refresh after an uncertain response. Concurrent household edits may still
+race a service call. Order refreshes the list and opens a retailer chooser.
+Only a selected search goes to Tesco or Amazon UK. No automatic sign-in,
+basket filling or purchase. Passwords in Accounts stay in the phone vault.
+
+**Calendar** shows one London day at a time. The date button opens a picker.
+Use Link Outlook calendar to authorise calendar access independently of
+email. Calendar access needs Microsoft application registration and the
+existing redirect route. Core reads Home Assistant calendars and checks
+their ability to create events. Only writable destinations offer creation.
+Copying a timed event creates a separate entry with title and time after
+review. Later changes and cancellations are independent. There is no
+background sharing with household speakers or bulk import. On the
+private Owner proxy serve /api/integrations/mobile/calendar alongside
+/api/integrations/mobile/shopping, preserving query strings and POST.
 
 **Open Jarvis updates** remains on the locked screen.
 The classic interface is preserved in the source tree.

@@ -40,7 +40,7 @@ final class OwnerCore {
         this.token = token;
         client = transport.newBuilder().retryOnConnectionFailure(false)
                 .followRedirects(false).followSslRedirects(false)
-                .callTimeout(20, TimeUnit.SECONDS).build();
+                .readTimeout(27, TimeUnit.SECONDS).callTimeout(32, TimeUnit.SECONDS).build();
     }
 
     void cancel() {
@@ -64,6 +64,7 @@ final class OwnerCore {
             });
         }
         try (Response response = client.newCall(builder.build()).execute()) {
+            if (response.code() == 409 && data != null && path.startsWith(MOBILE)) throw new Changed();
             if (!response.isSuccessful() || response.body() == null) throw new IOException();
             return new JSONObject(response.body().string());
         }
@@ -137,8 +138,28 @@ final class OwnerCore {
     }
 
     JSONObject shopping() throws Exception {
-        JSONObject result = request(MOBILE + "shopping", null);
+        JSONObject result = request(MOBILE + "shopping?editable=true", null);
         if (!result.has("shared") || !result.has("tesco")) throw new IOException();
+        return result;
+    }
+
+    JSONObject changeList(String operation, String uid, String previous, String name) throws Exception {
+        JSONObject result = request(MOBILE + "shopping", new JSONObject().put("operation", operation)
+                .put("uid", uid).put("previous", previous).put("name", name));
+        result.getJSONArray("shared");
+        result.getJSONArray("ids");
+        return result;
+    }
+
+    JSONObject agenda(java.time.LocalDate day) throws Exception {
+        JSONObject result = request(MOBILE + "calendar?day=" + day, null);
+        if (!day.toString().equals(result.getString("day"))) throw new IOException();
+        return result;
+    }
+
+    JSONObject createEvent(JSONObject event) throws Exception {
+        JSONObject result = request(MOBILE + "calendar", event);
+        result.getJSONArray("events");
         return result;
     }
 
@@ -147,11 +168,17 @@ final class OwnerCore {
     }
 
     String start(String provider) throws Exception {
+        return start(provider, false);
+    }
+
+    String start(String provider, boolean calendar) throws Exception {
         boolean google = "google".equals(provider);
+        if (google && calendar) throw new IllegalArgumentException();
         if (!google && !"microsoft".equals(provider)) throw new IllegalArgumentException();
         JSONObject data = google ? new JSONObject().put("features", new JSONArray()
                 .put("gmail_read").put("calendar_read").put("contacts_read"))
                 : new JSONObject().put("connect", true);
+        if (calendar) data.put("calendar", true);
         String url = request(MOBILE + provider + "/start", data).getString("authorization_url");
         if (!(google ? ProviderAuthorization.isGoogleAuthorizationUrl(url)
                 : ProviderAuthorization.isMicrosoftAuthorizationUrl(url))
