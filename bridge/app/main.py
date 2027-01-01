@@ -6056,11 +6056,13 @@ async def mobile_edit_list(
 
 @app.get("/api/integrations/mobile/calendar")
 async def mobile_calendar(
-    day: date, authorization: str | None = Header(default=None)
+    day: date, authorization: str | None = Header(default=None), month: bool = False
 ) -> JSONResponse:
     principal = _require_mobile_integration_principal(authorization)
     return JSONResponse(
-        await schedule(home_assistant, external_agent.microsoft_connector, principal, day),
+        await schedule(
+            home_assistant, external_agent.microsoft_connector, principal, day, month=month
+        ),
         headers={"Cache-Control": "private, no-store"},
     )
 

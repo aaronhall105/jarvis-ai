@@ -199,6 +199,15 @@ public class OwnerCoreTest {
         assertEquals(4,requests.size());
     }
 
+    @Test public void monthIsOneReadForSelectedDay() throws Exception {
+        String day = "2027-03-08";
+        fake(new JSONObject().put("day",day).toString(),null).month(java.time.LocalDate.parse(day));
+        assertEquals(1, requests.size());
+        assertEquals("GET",requests.get(0).method());
+        assertEquals(day,requests.get(0).url().queryParameter("day"));
+        assertEquals("true",requests.get(0).url().queryParameter("month"));
+    }
+
     @Test public void unknownCalendarStatusCannotMasqueradeAsUnlinked() throws Exception {
         assertEquals(0, fake(null, null).calendarStatus().length());
         assertEquals(0, fake("{}", null).calendarStatus().length());

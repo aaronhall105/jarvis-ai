@@ -1,6 +1,6 @@
 # Jarvis Owner
 
-Alpha57 is a phone inbox with four tabs and Settings at the top right. The distributed package has no home dashboard,
+Alpha58 is a phone inbox with four tabs and Settings at the top right. The distributed package has no home dashboard,
 voice capture, developer interface or phone relay for watch voice. The
 separate watch app remains in the repository. Stay on Alpha53 if you
 require the phone relay. Keep the same phone installation and signing
@@ -76,11 +76,24 @@ travelling. Select Settings to check which route was verified.
 Tap a shared item to rename, complete or remove it. Each change needs
 phone verification. Core checks the item again and reads back the result.
 Refresh after an uncertain response. Concurrent household edits may still
-race a service call. Order refreshes the list and opens a retailer chooser.
+race a service call. **Order shopping** refreshes the list and opens a retailer chooser.
 Only a selected search goes to Tesco or Amazon UK. No automatic sign-in,
 basket filling or purchase. Passwords in Accounts stay in the phone vault.
 
-**Calendar** shows one London day at a time. The date button opens a picker.
+Enter the prices for the quantities you actually choose and the delivery
+charge. Unknowns stay separate from a complete estimate. Estimates are
+stored per retailer on this phone and only shown for a matching list.
+Always check the current total and choose the delivery slot at checkout.
+
+After the shop confirms delivery, use **Add confirmed delivery** or share
+the slot as plain text to Jarvis. Include the year and both times, e.g.
+15 January 2027 10:00–11:00. Check the London time, choose a calendar
+and authenticate before saving. Only the title and times are sent for
+event creation. Check existing events before repeating an uncertain save.
+
+**Calendar** opens the month in London time. Use the arrows to move between
+months, tap the heading for a date picker or tap a day to view its events.
+A dot marks a day with events. A partial result may omit events.
 Use Link Outlook calendar to authorise calendar access independently of
 email. Calendar access needs Microsoft application registration and the
 existing redirect route. Core reads Home Assistant calendars and checks
@@ -98,7 +111,7 @@ The classic interface is preserved in the source tree.
 1. Set a secure screen lock. Unlock Jarvis using a strong biometric or the
    device credential. Anyone able to unlock the device this way can use the
    owner tools. Use a personal phone.
-2. **Passwords** works offline. Add a service, login and password. Tap **View
+2. **Passwords** works offline. Add a website link, username and password. Tap **View
    or edit** to reveal a password for 15 seconds, change it or delete it.
    Save and unlock again. The encrypted vault is local and excluded from
    backup and transfer. Keep a separate recovery copy of credentials.
@@ -113,7 +126,10 @@ The classic interface is preserved in the source tree.
    icon if a service is unavailable. Core renews expiring access on demand.
    If a grant expires or is revoked, sign in at the provider when prompted.
    Review the requested permissions before granting consent. Unlock after
-   returning from the browser. Retailer logins stay in Passwords.
+   returning from the browser. A grey Saved tick on a website means local storage only.
+   Tap a saved site and use **Check saved details** to verify the encrypted
+   record can be reopened. Sign in at the shop to check website access.
+   The phone never sends these credentials to Core.
 5. **Approvals** lists the current waiting tasks returned by Core. Open a
    request to see its latest description and steps. Only decide on a clear,
    complete request. Confirming a single plan step can resume that plan.

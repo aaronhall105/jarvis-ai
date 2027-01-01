@@ -5,7 +5,7 @@ your phone, speak through your watch, or check your home through Home Assistant.
 The server runs the assistant and keeps its conversation history. Some features
 send requests to external providers and may cost money.
 
-**Source version** `19.0.0-alpha57` · **Android build** `190590` · **Core** `3.7.0` · **Realtime protocol** `2`
+**Source version** `19.0.0-alpha58` · **Android build** `190600` · **Core** `3.7.0` · **Realtime protocol** `2`
 
 [Install Jarvis](INSTALL.md) · [What changed](CHANGELOG.md) · [What was tested](TESTED.md) · [All guides](docs/README.md)
 
