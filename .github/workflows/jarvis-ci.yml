@@ -141,3 +141,8 @@ jobs:
           :wearprotocol:test
           :app:testDebugUnitTest :app:lintDebug :app:assembleDebug
           :wear:testDebugUnitTest :wear:lintDebug :wear:assembleDebug
+      - name: Owner phone tests, lint and unsigned release build
+        working-directory: android/jarvis-voice-client
+        run: >-
+          ./gradlew --no-daemon -PjarvisOwner=true
+          :app:testDebugUnitTest :app:lintRelease :app:assembleRelease
