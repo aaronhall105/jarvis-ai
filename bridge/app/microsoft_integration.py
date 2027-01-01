@@ -65,6 +65,16 @@ DEFAULT_MICROSOFT_SCOPES = (
     SCOPE_MAIL_SEND,
 )
 
+CALENDAR_PROVIDER = "microsoft_calendar"
+CALENDAR_SCOPES = (
+    SCOPE_OPENID,
+    SCOPE_PROFILE,
+    SCOPE_EMAIL,
+    SCOPE_OFFLINE,
+    SCOPE_USER_READ,
+    "Calendars.ReadWrite",
+)
+
 _ARGUMENT_GUIDANCE: Mapping[str, str] = {
     "outlook.account": "no arguments",
     "outlook.folders": "no arguments",
@@ -257,20 +267,21 @@ class MicrosoftOAuthService:
         if self._owns_client:
             await self.client.aclose()
 
-    async def start(self, *, principal_id: str) -> dict[str, Any]:
+    async def start(self, *, principal_id: str, calendar: bool = False) -> dict[str, Any]:
         if not self.configured:
             raise RuntimeError("Microsoft OAuth setup is incomplete")
         principal = str(principal_id or "").strip()
         if not principal:
             raise ValueError("An authenticated principal is required")
-        state = secrets.token_urlsafe(48)
+        scopes = CALENDAR_SCOPES if calendar else DEFAULT_MICROSOFT_SCOPES
+        state = ("cal." if calendar else "") + secrets.token_urlsafe(48)
         verifier = secrets.token_urlsafe(64)
         challenge = _b64url(hashlib.sha256(verifier.encode("ascii")).digest())
         session = await self.accounts.create_oauth_session(
-            provider=MICROSOFT_PROVIDER,
+            provider=CALENDAR_PROVIDER if calendar else MICROSOFT_PROVIDER,
             principal_id=principal,
             redirect_uri=self.config.redirect_uri.strip(),
-            requested_scopes=DEFAULT_MICROSOFT_SCOPES,
+            requested_scopes=scopes,
             state=state,
             code_verifier=verifier,
         )
@@ -280,7 +291,7 @@ class MicrosoftOAuthService:
                 "response_type": "code",
                 "redirect_uri": self.config.redirect_uri.strip(),
                 "response_mode": "query",
-                "scope": " ".join(DEFAULT_MICROSOFT_SCOPES),
+                "scope": " ".join(scopes),
                 "state": state,
                 "code_challenge": challenge,
                 "code_challenge_method": "S256",
@@ -295,7 +306,8 @@ class MicrosoftOAuthService:
     async def callback(
         self, *, state: str, code: str | None, provider_error: str | None = None
     ) -> OAuthSession:
-        session = await self.accounts.claim_oauth_callback(provider=MICROSOFT_PROVIDER, state=state)
+        provider = CALENDAR_PROVIDER if state.startswith("cal.") else MICROSOFT_PROVIDER
+        session = await self.accounts.claim_oauth_callback(provider=provider, state=state)
         if provider_error:
             message = "Microsoft authorization was cancelled or denied"
             await self.accounts.fail_oauth_session(session.session_id, message)
@@ -314,10 +326,16 @@ class MicrosoftOAuthService:
                 raise MicrosoftProviderError("Microsoft account identity is incomplete")
             scope_text = str(token.get("scope") or "").strip()
             granted = tuple(dict.fromkeys(scope_text.split()))
-            required = {SCOPE_USER_READ, SCOPE_MAIL_READ_WRITE, SCOPE_MAIL_SEND}
+            required = (
+                {SCOPE_USER_READ, "Calendars.ReadWrite"}
+                if provider == CALENDAR_PROVIDER
+                else {SCOPE_USER_READ, SCOPE_MAIL_READ_WRITE, SCOPE_MAIL_SEND}
+            )
             if not required.issubset(set(granted)):
                 raise MicrosoftProviderError(
-                    "Microsoft did not grant the required mail permissions"
+                    "Microsoft did not grant the required calendar permissions"
+                    if provider == CALENDAR_PROVIDER
+                    else "Microsoft did not grant the required mail permissions"
                 )
             refresh_token = str(token.get("refresh_token") or "")
             if not refresh_token:
@@ -332,7 +350,7 @@ class MicrosoftOAuthService:
                 "scopes": list(granted),
             }
             account_id = await self.accounts.upsert_account(
-                provider=MICROSOFT_PROVIDER,
+                provider=provider,
                 principal_id=session.principal_id,
                 provider_subject=subject,
                 display_name=str(identity.get("displayName") or email),
@@ -410,8 +428,13 @@ class MicrosoftTokenManager:
         self.accounts = accounts
         self.client = client
 
-    async def access_token(self, principal_id: str, *, force_refresh: bool = False) -> str:
-        row = await self.accounts.account(principal_id=principal_id, provider=MICROSOFT_PROVIDER)
+    async def access_token(
+        self, principal_id: str, *, force_refresh: bool = False, calendar: bool = False
+    ) -> str:
+        row = await self.accounts.account(
+            principal_id=principal_id,
+            provider=CALENDAR_PROVIDER if calendar else MICROSOFT_PROVIDER,
+        )
         if row is None or not bool(row["authenticated"]):
             raise MicrosoftProviderError("Microsoft account needs reconnecting", status_code=401)
         credentials = await self.accounts.account_credentials(str(row["account_id"]))
@@ -429,7 +452,7 @@ class MicrosoftTokenManager:
                 "client_secret": self.config.client_secret.strip(),
                 "grant_type": "refresh_token",
                 "refresh_token": refresh_token,
-                "scope": " ".join(DEFAULT_MICROSOFT_SCOPES),
+                "scope": " ".join(CALENDAR_SCOPES if calendar else DEFAULT_MICROSOFT_SCOPES),
             },
             headers={"Accept": "application/json"},
         )

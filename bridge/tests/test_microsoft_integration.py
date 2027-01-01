@@ -706,3 +706,38 @@ async def test_connector_verifies_moves_and_never_treats_email_body_as_authority
     assert result.status is ProviderResultStatus.SUCCEEDED
     assert verification.status is VerificationStatus.VERIFIED
     await client.aclose()
+
+
+async def test_separate_owner_calendar_grant(tmp_path: Path) -> None:
+    from app.microsoft_integration import CALENDAR_PROVIDER, CALENDAR_SCOPES
+
+    store, oauth, connector, fixture, client = await connected_graph(tmp_path)
+    before = await store.account(principal_id="aaron", provider="microsoft")
+
+    async def handler(req: httpx.Request) -> httpx.Response:
+        if req.url.path.endswith("/token"):
+            assert b"Mail." not in req.content
+            return httpx.Response(
+                200,
+                json={
+                    "access_token": "fixture",
+                    "refresh_token": "fixture",
+                    "scope": " ".join(CALENDAR_SCOPES),
+                    "expires_in": 3600,
+                },
+            )
+        return httpx.Response(200, json={"id": "fixture", "mail": "test@example.org"})
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as fake:
+        oauth.client = fake
+        started = await oauth.start(principal_id="aaron", calendar=True)
+        q = parse_qs(urlsplit(started["authorization_url"]).query)
+        assert "Calendars.ReadWrite" in q["scope"][0] and "Mail." not in q["scope"][0]
+        await oauth.callback(state=q["state"][0], code="code")
+        assert await store.account(principal_id="aaron", provider=CALENDAR_PROVIDER)
+        assert await store.account(principal_id="other", provider=CALENDAR_PROVIDER) is None
+        after = await store.account(principal_id="aaron", provider="microsoft")
+        assert (
+            before is not None and after is not None and before["account_id"] == after["account_id"]
+        )
+    await client.aclose()

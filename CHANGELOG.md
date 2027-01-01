@@ -6,6 +6,10 @@ See the [version in the README](README.md) and [source notes](docs/releases/READ
 Check the [release page](https://github.com/aaronhall105/jarvis-ai/releases)
 for downloadable builds.
 
+### 1 January 2027 — [Alpha56](docs/releases/CHANGES_V19_0_0_ALPHA56.md)
+
+Owner connection recovery, shared shopping edits, retailer handoff, private account records and a linked agenda.
+
 ### 1 January 2027 — [Alpha55](docs/releases/CHANGES_V19_0_0_ALPHA55.md)
 
 Owner mode automatically verifies the saved Core over home Wi-Fi or Tailscale. No change to approval authority.

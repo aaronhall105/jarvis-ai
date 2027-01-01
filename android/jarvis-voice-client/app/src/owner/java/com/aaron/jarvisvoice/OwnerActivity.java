@@ -1,6 +1,15 @@
 package com.aaron.jarvisvoice;
 
 import android.content.Intent;
+import android.app.DatePickerDialog;
+import android.app.TimePickerDialog;
+import java.time.LocalDate;
+import java.time.LocalDateTime;
+import java.time.ZoneId;
+import java.time.ZonedDateTime;
+import java.time.format.DateTimeFormatter;
+import java.util.Locale;
+import java.util.UUID;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
 import android.hardware.biometrics.BiometricManager;
@@ -35,10 +44,13 @@ import javax.crypto.Cipher;
 
 /** Same app identity, foreground-only owner tools. No operation is dispatched from an intent. */
 public class OwnerActivity extends ComponentActivity {
-    private static final int INK = 0xff112a37, MUTED = 0xff425d68, TEAL = 0xff00695e;
-    private static final int WHITE = 0xffffffff, PAPER = 0xfff1f5f6, RED = 0xff993132;
-    private static final int APPROVALS = 0, ACCOUNTS = 1, PASSWORDS = 2, SHOPPING = 3;
-    private static final String[] TITLES = {"Approvals", "Accounts", "Passwords", "Shopping"};
+    private static final int INK = 0xfff5f5f5, MUTED = 0xffb8bcbe, TEAL = 0xffa7ebcf;
+    private static final int PANEL = 0xff232526, PAPER = 0xff141516, RED = 0xff92343b;
+    private static final int APPROVALS = 0, ACCOUNTS = 1, PASSWORDS = 2, SHOPPING = 3, CALENDAR = 4, SETTINGS = 5;
+    private static final String[] TITLES = {"Approvals", "Accounts", "Passwords", "Shopping", "Calendar", "Settings"};
+    private static final ZoneId LONDON = ZoneId.of("Europe/London");
+    private LocalDate selected = LocalDate.now(LONDON);
+    private LinearLayout shell, header, footer;
     private final Handler main = new Handler(Looper.getMainLooper());
     private final Runnable timeout = this::lock;
     private final ExecutorService worker = Executors.newSingleThreadExecutor();
@@ -64,16 +76,27 @@ public class OwnerActivity extends ComponentActivity {
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
         vault = new OwnerVault(this);
         page = new ScrollView(this);
-        page.setBackgroundColor(PAPER);
-        page.setImportantForAutofill(View.IMPORTANT_FOR_AUTOFILL_NO_EXCLUDE_DESCENDANTS);
-        page.setImportantForContentCapture(View.IMPORTANT_FOR_CONTENT_CAPTURE_NO_EXCLUDE_DESCENDANTS);
-        page.setOnApplyWindowInsetsListener((view, insets) -> {
+        shell = new LinearLayout(this);
+        shell.setOrientation(LinearLayout.VERTICAL);
+        shell.setBackgroundColor(PAPER);
+        header = new LinearLayout(this);
+        footer = new LinearLayout(this);
+        shell.addView(header, -1, -2);
+        shell.addView(page, new LinearLayout.LayoutParams(-1, 0, 1));
+        shell.addView(footer, -1, -2);
+        header.setGravity(android.view.Gravity.CENTER_VERTICAL);
+        header.setPadding(dp(20), dp(4), dp(8), 0);
+        footer.setBackgroundColor(PANEL);
+        footer.setPadding(dp(6), dp(5), dp(6), dp(5));
+        shell.setImportantForAutofill(View.IMPORTANT_FOR_AUTOFILL_NO_EXCLUDE_DESCENDANTS);
+        shell.setImportantForContentCapture(View.IMPORTANT_FOR_CONTENT_CAPTURE_NO_EXCLUDE_DESCENDANTS);
+        shell.setOnApplyWindowInsetsListener((view, insets) -> {
             android.graphics.Insets i = insets.getInsets(WindowInsets.Type.systemBars()
                     | WindowInsets.Type.displayCutout() | WindowInsets.Type.ime());
             view.setPadding(i.left, i.top, i.right, i.bottom);
             return insets;
         });
-        setContentView(page);
+        setContentView(shell);
         getOnBackPressedDispatcher().addCallback(this, new OnBackPressedCallback(true) {
             @Override public void handleOnBackPressed() {
                 if (data == null) finish();
@@ -103,7 +126,7 @@ public class OwnerActivity extends ComponentActivity {
     @Override protected void onResume() {
         super.onResume();
         foreground = true;
-        page.setVisibility(View.VISIBLE);
+        shell.setVisibility(View.VISIBLE);
         Runnable next = afterResume;
         afterResume = null;
         if (next != null) next.run();
@@ -111,7 +134,7 @@ public class OwnerActivity extends ComponentActivity {
 
     @Override protected void onPause() {
         foreground = false;
-        page.setVisibility(View.INVISIBLE);
+        shell.setVisibility(View.INVISIBLE);
         if (prompt == null) lock();
         super.onPause();
     }
@@ -148,16 +171,12 @@ public class OwnerActivity extends ComponentActivity {
         startPage("Jarvis", false);
         LinearLayout card = card();
         title(card, "Owner access");
-        note(card, "Review approvals and shopping lists, link accounts and manage passwords.");
+        note(card, "Approvals, shopping, calendar and accounts. Unlock with your phone to connect automatically.");
         button(card, "Unlock Jarvis", TEAL, () -> authenticate("Unlock Jarvis",
                 vault.prepareUnlock(), cipher -> {
                     data = vault.unlock(cipher);
                     resetTimer();
                     if (invite != null) {
-                        if (data.has("origin")) {
-                            routeLabel = data.getString("origin");
-                            core = new OwnerCore(routeLabel, data.getString("mobile"));
-                        }
                         reviewPairing();
                     }
                     else connect();
@@ -237,12 +256,9 @@ public class OwnerActivity extends ComponentActivity {
         connectionIssue = "";
         String saved = data.optString("origin", "");
         String mobile = data.optString("mobile", "");
-        if (!saved.isEmpty() && !OwnerRoute.supported(saved)) {
-            core = new OwnerCore(saved, mobile);
-            routeLabel = saved;
-            show(tab);
-            return;
-        }
+        // Never use a legacy IP or manual URL as a bearer destination.
+        String trusted = OwnerRoute.supported(saved) ? saved : "";
+        boolean legacy = !data.optBoolean("ignoreLegacy");
         if (data.optBoolean("ignoreLegacy") && mobile.isEmpty()) {
             show(tab);
             return;
@@ -253,10 +269,17 @@ public class OwnerActivity extends ComponentActivity {
         worker.execute(() -> {
             String issue = "Could not verify Core. Check home Wi-Fi or connect Tailscale when away.";
             try {
-                String key = mobile.isEmpty() ? OwnerPairing.savedMobileToken(this) : mobile;
+                String key = mobile;
+                if (legacy && (mobile.isEmpty() || (!saved.isEmpty() && trusted.isEmpty()))) {
+                    try {
+                        String previous = OwnerPairing.savedMobileToken(this);
+                        if (previous.length() >= 32) key = previous;
+                    } catch (Exception unavailable) {
+                        // A retired Keystore entry must not prevent use of a valid vault credential.
+                    }
+                }
                 if (key.length() >= 32) {
-                    OwnerDiscovery found = OwnerDiscovery.connect(getApplicationContext(), saved,
-                            key, () -> generation == version);
+                    OwnerDiscovery found = discover(trusted, key, mobile, version);
                     main.post(() -> {
                         if (generation != version || !foreground) {
                             found.core.cancel();
@@ -283,6 +306,15 @@ public class OwnerActivity extends ComponentActivity {
         });
     }
 
+    private OwnerDiscovery discover(String trusted, String key, String fallback, long version) throws Exception {
+        try {
+            return OwnerDiscovery.connect(getApplicationContext(), trusted, key, () -> generation == version);
+        } catch (Exception error) {
+            if (fallback.equals(key) || fallback.length() < 32 || generation != version) throw error;
+            return OwnerDiscovery.connect(getApplicationContext(), trusted, fallback, () -> generation == version);
+        }
+    }
+
     private void show(int section) {
         tab = section;
         startPage(TITLES[tab], false);
@@ -291,6 +323,17 @@ public class OwnerActivity extends ComponentActivity {
             return;
         }
         if (tab == ACCOUNTS || core == null) {
+            LinearLayout privateBox = card();
+            title(privateBox, "On this phone");
+            note(privateBox, "Store retailer sign-ins privately. Use the shop’s own app or website to sign in.");
+            button(privateBox, "Passwords", INK, () -> show(PASSWORDS));
+            if (tab == ACCOUNTS) {
+                button(privateBox, "Add Tesco account", INK, () -> edit(-1, "Tesco"));
+                button(privateBox, "Add Amazon account", INK, () -> edit(-1, "Amazon UK"));
+                if (core != null) linkCalendar(privateBox);
+            }
+        }
+        if (tab == SETTINGS || core == null) {
             LinearLayout box = card();
             title(box, "Jarvis Core");
             note(box, core != null ? routeLabel : connectionIssue.isEmpty()
@@ -298,7 +341,13 @@ public class OwnerActivity extends ComponentActivity {
             if (core == null && !connectionIssue.isEmpty()) button(box, "Try again", TEAL, this::connect);
             button(box, core == null ? "Set up connection" : "Connection settings", TEAL, this::connection);
         }
-        if (tab == APPROVALS) {
+        if (tab == SETTINGS) {
+            button(content, "Reconnect automatically", INK, this::connect);
+            addAppActions();
+        } else if (tab == CALENDAR) {
+            LocalDate day = selected;
+            if (core != null) load("Checking calendars…", client -> client.agenda(day), this::calendar, false);
+        } else if (tab == APPROVALS) {
             if (core != null) load("Checking requests…", OwnerCore::tasks, this::requests, false);
         } else if (tab == SHOPPING) {
             if (core != null) load("Checking lists…", OwnerCore::shopping, this::shopping, false);
@@ -338,9 +387,11 @@ public class OwnerActivity extends ComponentActivity {
     }
 
     private void problem(boolean decision, boolean changed) {
-        note(content, changed ? "The request changed or expired. No decision sent."
+        note(content, changed ? (tab == SHOPPING ? "The list changed or this item already exists. Refresh before editing."
+                : tab == CALENDAR ? "This event already exists or the calendar is unavailable."
+                : "The request changed or expired. No decision sent.")
                 : decision ? "Outcome unknown. Check Core before trying again."
-                : "Could not verify this with Core. Check the address, access and connection.");
+                : "Could not verify this with Core. Check Wi-Fi or Tailscale, then refresh.");
         button(content, "Refresh " + TITLES[tab], TEAL, () -> show(tab));
     }
 
@@ -371,22 +422,278 @@ public class OwnerActivity extends ComponentActivity {
         LinearLayout shared = card();
         title(shared, "Shopping list");
         JSONArray items = result.optJSONArray("shared");
+        JSONArray ids = result.optJSONArray("ids");
+        boolean editable = items != null && ids != null && ids.length() == items.length();
         if (items == null) note(shared, "The list is unavailable. Try refreshing later.");
-        else if (items.length() == 0) note(shared, "Nothing left on the shopping list.");
-        else list(shared, items);
-        LinearLayout retailer = card();
-        title(retailer, "Tesco");
-        JSONObject tesco = result.optJSONObject("tesco");
-        if (tesco == null) note(retailer, "No active Tesco list.");
         else {
+            if (editable) {
+                note(shared, "Shared with Assist · Tap an item to change it.");
+                button(shared, "+  Add item", TEAL, () -> editItem("", ""));
+            } else note(shared, "Read-only list");
+            if (items.length() == 0) note(shared, "Nothing left on the shopping list.");
+            else {
+                button(shared, "Order", INK, () -> {
+                    startPage("Order", true);
+                    load("Refreshing your list…", OwnerCore::shopping, fresh -> {
+                        JSONArray current = fresh.getJSONArray("shared");
+                        if (!current.toString().equals(items.toString())) {
+                            note(content, "Your list changed. Check the new items before continuing.");
+                            button(content, "Refresh lists", TEAL, () -> show(SHOPPING));
+                        } else chooseRetailer(current);
+                    }, false);
+                });
+                for (int i = 0; i < items.length(); i++) {
+                    String value = items.getString(i);
+                    String uid = editable ? ids.getString(i) : "";
+                    if (uid.isEmpty()) note(shared, "•  " + value);
+                    else {
+                        Button row = button(shared, value, PANEL, () -> editItem(uid, value));
+                        row.setGravity(android.view.Gravity.START | android.view.Gravity.CENTER_VERTICAL);
+                        row.setTextSize(17);
+                        row.setCompoundDrawablesWithIntrinsicBounds(0, 0, R.drawable.owner_edit, 0);
+                        row.setContentDescription("Edit item · " + value);
+                    }
+                }
+            }
+        }
+        JSONObject tesco = result.optJSONObject("tesco");
+        if (tesco != null) {
+            LinearLayout retailer = card();
+            title(retailer, "Tesco request");
             String state = tesco.getString("state");
             if ("waiting".equals(state)) note(retailer, "Waiting for your decision in the phone notification.");
             else if ("approved".equals(state)) note(retailer, "List approved. No order placed.");
             else throw new IllegalArgumentException();
             list(retailer, tesco.getJSONArray("items"));
         }
-        note(content, "Read-only snapshot. Refresh to check for changes.");
         button(content, "Refresh lists", INK, () -> show(SHOPPING));
+    }
+
+    private void editItem(String uid, String previous) {
+        boolean add = uid.isEmpty();
+        startPage(add ? "New item" : "Edit item", true);
+        LinearLayout box = card();
+        EditText input = field(box, "Item and quantity", previous, false);
+        button(box, add ? "Add to shared list" : "Save changes", TEAL, () -> {
+            String name = input.getText().toString().trim();
+            if (name.isEmpty() || name.length() > 160 || name.equals(previous)) {
+                message("Enter a new item name up to 160 characters.");
+                return;
+            }
+            change(add ? "add" : "rename", uid, previous, name, add ? "Add item?" : "Rename item?");
+        });
+        if (!add) {
+            note(box, "These actions apply to “" + previous + "” on the shared list.");
+            button(box, "Mark as bought", INK, () -> change("complete", uid, previous, "", "Mark item bought?"));
+            button(box, "Remove item", RED, () -> change("remove", uid, previous, "", "Remove item?"));
+        }
+    }
+
+    private void change(String operation, String uid, String previous, String name, String reason) {
+        authenticate(reason, null, ignored -> {
+            startPage("Shopping", false);
+            load("Saving and checking the list…", c -> c.changeList(operation, uid, previous, name),
+                    result -> {
+                        note(content, "Core checked the updated list.");
+                        shopping(result);
+                    }, true);
+        });
+    }
+
+    private void chooseRetailer(JSONArray items) {
+        LinearLayout box = card();
+        title(box, "Choose a shop");
+        note(box, "Review your items, sign in and check out with the retailer. Jarvis won’t place an order.");
+        button(box, "Tesco", INK, () -> retailer(items, true));
+        button(box, "Amazon UK", INK, () -> retailer(items, false));
+    }
+
+    static Uri search(boolean tesco, String item) {
+        return Uri.parse(tesco ? "https://www.tesco.com/groceries/en-GB/search" :
+                "https://www.amazon.co.uk/s").buildUpon()
+                .appendQueryParameter(tesco ? "query" : "k", item).build();
+    }
+
+    private void retailer(JSONArray items, boolean tesco) throws Exception {
+        startPage(tesco ? "Tesco" : "Amazon UK", true);
+        LinearLayout box = card();
+        note(box, "Tap to search for one item. Only that search is shared. Review quantities, prices and payment at checkout.");
+        for (int i = 0; i < items.length(); i++) {
+            String item = items.getString(i);
+            button(box, "Search · " + item, INK, () -> open(search(tesco, item)));
+        }
+        button(box, "Open basket", TEAL, () -> open(Uri.parse(tesco ?
+                "https://www.tesco.com/groceries/en-GB/trolley" : "https://www.amazon.co.uk/gp/cart/view.html")));
+    }
+
+    private void open(Uri uri) {
+        lock();
+        try {
+            startActivity(new Intent(Intent.ACTION_VIEW, uri).addCategory(Intent.CATEGORY_BROWSABLE));
+        } catch (android.content.ActivityNotFoundException unavailable) {
+            message("No browser is available.");
+        }
+    }
+
+    private void linkCalendar(LinearLayout box) {
+        button(box, "Link Outlook calendar", INK, () -> {
+            startPage("Outlook", true);
+            note(card(), "Microsoft will ask for calendar read and write access, profile and offline access. This connection does not request mail access. Private events stay out of household calendars unless you copy them.");
+            button(content, "Continue to Microsoft", TEAL, () ->
+                    authenticate("Link calendar to Core?", null, ignored -> {
+                        startPage("Outlook", true);
+                        load("Preparing sign-in…", c -> c.start("microsoft", true),
+                                url -> open(Uri.parse(url)), true);
+                    }));
+        });
+    }
+
+    private static String format(ZonedDateTime z) {
+        return DateTimeFormatter.ofPattern("d MMM yyyy · HH:mm z", Locale.UK).format(z);
+    }
+
+    private void select(LocalDate day) {
+        selected = day;
+        show(CALENDAR);
+    }
+
+    private void calendar(JSONObject view) throws Exception {
+        LocalDate day = LocalDate.parse(view.getString("day"));
+        selected = day;
+        LinearLayout controls = card();
+        String label = DateTimeFormatter.ofPattern("EEE, d MMM yyyy", Locale.UK).format(day);
+        button(controls, label, INK, () -> {
+            long current = generation;
+            new DatePickerDialog(this, (v, y, m, d) -> {
+                if (generation == current && foreground) select(LocalDate.of(y, m + 1, d));
+            }, day.getYear(), day.getMonthValue() - 1, day.getDayOfMonth()).show();
+        });
+        LinearLayout bar = new LinearLayout(this);
+        controls.addView(bar);
+        int[] offsets = {-1, 0, 1};
+        for (int offset : offsets) {
+            Button b = button(bar, offset < 0 ? "‹" : offset > 0 ? "›" : "Today", PANEL,
+                    () -> select(offset == 0 ? LocalDate.now(LONDON) : day.plusDays(offset)));
+            b.setContentDescription(offset < 0 ? "Previous day" : offset > 0 ? "Next day" : "Today");
+            b.setTextSize(offset == 0 ? 16 : 24);
+            b.setLayoutParams(new LinearLayout.LayoutParams(0, -2, 1));
+        }
+        note(controls, "London time");
+        JSONArray sources = view.getJSONArray("sources");
+        JSONArray events = view.getJSONArray("events");
+        boolean writable = false;
+        java.util.Map<String,String> names = new java.util.HashMap<>();
+        for (int i = 0; i < sources.length(); i++) {
+            JSONObject src = sources.getJSONObject(i);
+            names.put(src.getString("id"), src.getString("name"));
+            writable |= src.getBoolean("writable");
+        }
+        if (writable) button(controls, "+  Add event", TEAL, () -> destinations(sources, null, day));
+        if (events.length() == 0) note(content, "No events returned for this date. Check calendar connections below.");
+        for (int i = 0; i < events.length(); i++) {
+            JSONObject e = events.getJSONObject(i);
+            LinearLayout row = card();
+            String source = e.getString("source");
+            text(row, names.get(source), 14, TEAL, true);
+            title(row, e.getString("title"));
+            if (e.getBoolean("all_day")) note(row, "All day");
+            else {
+                note(row, format(parse(e, "start")) + " – " + format(parse(e, "end")));
+                for (int j = 0; j < sources.length(); j++) {
+                    JSONObject dest = sources.getJSONObject(j);
+                    if (dest.getBoolean("writable") && !dest.getString("id").equals(source)) {
+                        button(row, "Copy to another calendar", INK, () -> destinations(sources, e, day));
+                        break;
+                    }
+                }
+            }
+        }
+        LinearLayout box = card();
+        title(box, "Calendars");
+        for (int i = 0; i < sources.length(); i++) {
+            JSONObject s = sources.getJSONObject(i);
+            boolean outlook = "outlook".equals(s.getString("id"));
+            String status = s.optBoolean("partial") ? "Some events missing" : s.getBoolean("writable")
+                    ? "Connected" : s.getBoolean("readable") ? "Read only" :
+                    outlook && !s.optBoolean("linked") ? "Not linked" : "Unavailable";
+            note(box, s.getString("name") + " · " + status);
+            if (outlook && !s.getBoolean("readable")) linkCalendar(box);
+        }
+        button(content, "Refresh calendar", INK, () -> show(CALENDAR));
+    }
+
+    private static ZonedDateTime parse(JSONObject event, String key) throws Exception {
+        return ZonedDateTime.parse(event.getString(key)).withZoneSameInstant(LONDON);
+    }
+
+    private void destinations(JSONArray sources, JSONObject event, LocalDate day) throws Exception {
+        startPage("Choose calendar", true);
+        note(content, "Only the selected calendar will change. Copies are independent and won’t track later edits.");
+        for (int i = 0; i < sources.length(); i++) {
+            JSONObject s = sources.getJSONObject(i);
+            if (!s.getBoolean("writable") || (event != null && s.getString("id").equals(event.getString("source")))) continue;
+            button(content, s.getString("name") + ("outlook".equals(s.getString("id")) ? " · Personal" : " · Household"),
+                    INK, () -> {
+                        if (event == null) compose(s, day);
+                        else reviewEvent(s, event.getString("title"), parse(event, "start"), parse(event, "end"));
+                    });
+        }
+    }
+
+    static ZonedDateTime londonTime(LocalDateTime input) {
+        if (LONDON.getRules().getValidOffsets(input).size() != 1) throw new IllegalArgumentException();
+        return input.atZone(LONDON);
+    }
+
+    private void compose(JSONObject target, LocalDate day) throws Exception {
+        startPage("New event", true);
+        LinearLayout box = card();
+        title(box, target.getString("name") + " · " + day);
+        EditText name = field(box, "Title", "", false);
+        EditText minutes = field(box, "Duration in minutes", "60", false);
+        minutes.setInputType(InputType.TYPE_CLASS_NUMBER);
+        button(box, "Choose start time", TEAL, () -> {
+            int duration;
+            try { duration = Integer.parseInt(minutes.getText().toString()); }
+            catch (NumberFormatException invalid) { message("Enter a duration in minutes."); return; }
+            String value = name.getText().toString().trim();
+            if (duration < 1 || duration > 10080 || value.isBlank() || value.length() > 160) {
+                message("Enter a short title and a duration of 1 minute to 7 days.");
+                return;
+            }
+            long current = generation;
+            new TimePickerDialog(this, (v, h, m) -> {
+                if (generation != current || !foreground) return;
+                try {
+                    ZonedDateTime start = londonTime(day.atTime(h, m));
+                    reviewEvent(target, value, start, start.plusMinutes(duration));
+                } catch (Exception invalid) { message("Choose a valid, unambiguous London time."); }
+            }, 9, 0, true).show();
+        });
+    }
+
+    private void reviewEvent(JSONObject target, String title, ZonedDateTime start, ZonedDateTime end) throws Exception {
+        String destination = target.getString("id");
+        if (title.length() > 160 || end.isAfter(start.plusHours(168))) {
+            message("Use a shorter event or title.");
+            return;
+        }
+        startPage("Review event", true);
+        LinearLayout box = card();
+        title(box, title);
+        note(box, format(start) + " – " + format(end));
+        note(box, "Destination · " + target.getString("name") + " (" + destination + ")");
+        if (!destination.equals("outlook")) note(box, "The household may see this title and time.");
+        JSONObject request = new JSONObject().put("title", title).put("destination", destination)
+                .put("start", start.toOffsetDateTime().toString()).put("end", end.toOffsetDateTime().toString())
+                .put("request_id", UUID.randomUUID().toString());
+        button(box, "Save event", TEAL, () -> authenticate("Save this event?", null, ignored -> {
+            startPage("Calendar", false);
+            load("Checking the saved event…", c -> c.createEvent(request), result -> {
+                note(content, "Core checked the saved event.");
+                calendar(result);
+            }, true);
+        }));
     }
 
     private void list(LinearLayout box, JSONArray items) throws Exception {
@@ -402,14 +709,14 @@ public class OwnerActivity extends ComponentActivity {
             button(box, "Use saved mobile access", TEAL, () ->
                     save(copy().put("ignoreLegacy", false), "Use this phone’s previous mobile access?"));
         }
-        EditText address = field(box, "Core HTTPS address", data.optString("origin"), false);
+        EditText address = field(box, "Private Core HTTPS address", OwnerDiscovery.hint(data.optString("origin")), false);
         EditText mobile = field(box, "Mobile access token", "", true);
         button(box, "Save connection", TEAL, () -> {
             String url = address.getText().toString().trim();
             String key = mobile.getText().toString().trim();
-            try { new OwnerCore(url, key); }
+            try { if (!OwnerRoute.supported(url) || key.length() < 32) throw new IllegalArgumentException(); new OwnerCore(url, key); }
             catch (IllegalArgumentException error) {
-                message("Enter an HTTPS origin without a path and a valid mobile token.");
+                message("Use the private .ts.net HTTPS address on port 18811 and a valid mobile token.");
                 return;
             }
             save(copy().put("origin", url).put("mobile", key), "Trust " + OwnerCore.origin(url).host());
@@ -530,11 +837,15 @@ public class OwnerActivity extends ComponentActivity {
     }
 
     private void edit(int index) throws Exception {
+        edit(index, "");
+    }
+
+    private void edit(int index, String siteName) throws Exception {
         boolean add = index < 0;
         JSONObject row = add ? new JSONObject() : data.getJSONArray("entries").getJSONObject(index);
         startPage(add ? "Add a password" : "Saved password", true);
         LinearLayout box = card();
-        EditText site = field(box, "Website or service", row.optString("site"), false);
+        EditText site = field(box, "Website or service", row.optString("site", siteName), false);
         EditText user = field(box, "Username or email", row.optString("user"), false);
         EditText password = field(box, add ? "Password" : "New password · leave empty to keep", "", true);
         if (!add) button(box, "Show saved password", INK, () ->
@@ -579,32 +890,46 @@ public class OwnerActivity extends ComponentActivity {
         content.setOrientation(LinearLayout.VERTICAL);
         content.setPadding(dp(18), dp(16), dp(18), dp(32));
         page.addView(content);
+        header.removeAllViews();
+        footer.removeAllViews();
+        header.setVisibility(data == null ? View.GONE : View.VISIBLE);
+        footer.setVisibility(data == null || heading.equals("Connecting") ? View.GONE : View.VISIBLE);
         if (data != null) {
-            LinearLayout bar = new LinearLayout(this);
-            content.addView(bar);
-            TextView label = text(bar, "JARVIS   /   OWNER", 13, TEAL, true);
-            label.setLayoutParams(new LinearLayout.LayoutParams(0, -2, 1));
-            button(bar, "Lock", INK, this::lock);
-            if (nested) button(content, "Back to " + TITLES[tab], INK, () -> show(tab));
-            else {
-                LinearLayout tabs = null;
-                for (int i = 0; i < TITLES.length; i++) {
-                    if (i % 2 == 0) {
-                        tabs = new LinearLayout(this);
-                        content.addView(tabs);
-                    }
-                    int target = i;
-                    Button b = button(tabs, TITLES[i], tab == i ? TEAL : INK, () -> show(target));
-                    b.setSelected(tab == i);
-                    b.setTextSize(14);
-                    LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(0, -2, 1);
-                    params.setMargins(dp(2), dp(6), dp(2), 0);
-                    b.setLayoutParams(params);
-                }
+            TextView brand = text(header, "Jarvis", 21, INK, true);
+            brand.setLayoutParams(new LinearLayout.LayoutParams(0, -2, 1));
+            Button secure = button(header, "Lock", PAPER, this::lock);
+            secure.setLayoutParams(new LinearLayout.LayoutParams(dp(62), -2));
+            Button settings = button(header, "", PAPER, () -> show(SETTINGS));
+            icon(settings, R.drawable.owner_settings, INK);
+            settings.setContentDescription("Settings");
+            settings.setLayoutParams(new LinearLayout.LayoutParams(dp(50), -2));
+            if (nested) button(content, "‹   Back to " + TITLES[tab], PAPER, () -> show(tab));
+            int[] tabs = {APPROVALS, SHOPPING, CALENDAR, ACCOUNTS};
+            int[] icons = {R.drawable.owner_approve, R.drawable.owner_bag,
+                    R.drawable.owner_calendar, R.drawable.owner_user};
+            for (int i = 0; i < tabs.length; i++) {
+                int target = tabs[i];
+                boolean active = target == tab || target == ACCOUNTS && tab == PASSWORDS;
+                Button b = button(footer, TITLES[target], active ? 0xff323936 : PANEL, () -> show(target));
+                b.setSelected(active);
+                b.setTextSize(12);
+                b.setPadding(0, dp(7), 0, dp(7));
+                b.setTextColor(active ? TEAL : MUTED);
+                b.setLetterSpacing(0);
+                icon(b, icons[i], active ? TEAL : MUTED);
+                b.setLayoutParams(new LinearLayout.LayoutParams(0, -2, 1));
             }
         }
-        text(content, heading, 32, INK, true);
+        text(content, heading, 30, INK, true);
+        if (data != null && core != null && !nested) text(content, routeLabel, 13, TEAL, false);
         page.scrollTo(0, 0);
+    }
+
+    private void icon(Button button, int id, int colour) {
+        android.graphics.drawable.Drawable d = getDrawable(id).mutate();
+        d.setTint(colour);
+        button.setCompoundDrawablesWithIntrinsicBounds(null, d, null, null);
+        button.setCompoundDrawablePadding(dp(4));
     }
 
     private int dp(int n) { return Math.round(n * getResources().getDisplayMetrics().density); }
@@ -619,7 +944,7 @@ public class OwnerActivity extends ComponentActivity {
     private LinearLayout card() {
         LinearLayout box = new LinearLayout(this);
         box.setOrientation(LinearLayout.VERTICAL);
-        box.setBackground(shape(WHITE));
+        box.setBackground(shape(PANEL));
         box.setPadding(dp(16), dp(10), dp(16), dp(16));
         LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(-1, -2);
         params.setMargins(0, dp(14), 0, dp(4));
@@ -648,6 +973,7 @@ public class OwnerActivity extends ComponentActivity {
         input.setId(View.generateViewId());
         caption.setLabelFor(input.getId());
         input.setTextColor(INK);
+        input.setBackgroundTintList(android.content.res.ColorStateList.valueOf(TEAL));
         input.setSaveEnabled(false);
         input.setSingleLine(true);
         input.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
@@ -663,8 +989,8 @@ public class OwnerActivity extends ComponentActivity {
         Button b = new Button(this);
         b.setText(label);
         b.setAllCaps(false);
-        b.setTextColor(WHITE);
-        b.setBackground(shape(colour));
+        b.setTextColor(colour == TEAL ? PAPER : INK);
+        b.setBackground(shape(colour == INK ? 0xff353738 : colour));
         b.setPadding(dp(6), dp(10), dp(6), dp(10));
         b.setMinHeight(dp(50));
         b.setFilterTouchesWhenObscured(true);
