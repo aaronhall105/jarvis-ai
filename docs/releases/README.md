@@ -7,6 +7,7 @@ for actual signed downloads. A candidate note alone does not establish publicati
 
 ## Recent source notes
 
+- [Alpha58](CHANGES_V19_0_0_ALPHA58.md)
 - [Alpha57](CHANGES_V19_0_0_ALPHA57.md)
 - [Alpha56](CHANGES_V19_0_0_ALPHA56.md)
 - [Alpha55](CHANGES_V19_0_0_ALPHA55.md)

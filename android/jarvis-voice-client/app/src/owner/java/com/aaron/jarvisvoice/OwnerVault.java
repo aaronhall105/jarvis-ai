@@ -97,6 +97,12 @@ final class OwnerVault {
         return empty;
     }
 
+    Cipher prepareCheck() throws Exception {
+        byte[] bytes = file.readFully();
+        if (stored == null || !Arrays.equals(bytes, stored)) throw new IllegalStateException();
+        return cipher(key(false), bytes);
+    }
+
     Cipher prepareSave() throws Exception {
         return cipher(key(false), null);
     }

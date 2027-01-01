@@ -157,6 +157,12 @@ final class OwnerCore {
         return result;
     }
 
+    JSONObject month(java.time.LocalDate day) throws Exception {
+        JSONObject result = request(MOBILE + "calendar?day=" + day + "&month=true", null);
+        if (!day.toString().equals(result.getString("day"))) throw new IOException();
+        return result;
+    }
+
     JSONObject calendarStatus() throws Exception {
         try {
             JSONArray sources = agenda(java.time.LocalDate.now(java.time.ZoneId.of("Europe/London")))

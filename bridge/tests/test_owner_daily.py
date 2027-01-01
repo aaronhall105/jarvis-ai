@@ -169,3 +169,44 @@ async def test_outlook_only_and_partial():
     result = await schedule(ha, ms, "one", date.today())
     assert not next(s for s in result["sources"] if s["id"] == "outlook")["readable"]
     assert next(s for s in result["sources"] if s["id"] == "calendar.shared")["readable"]
+
+
+@pytest.mark.parametrize(
+    "day,first,after",
+    [
+        ("2028-02-29", "2028-02-01T00:00:00+00:00", "2028-03-01T00:00:00+00:00"),
+        ("2027-03-15", "2027-03-01T00:00:00+00:00", "2027-04-01T00:00:00+01:00"),
+        ("2027-10-31", "2027-10-01T00:00:00+01:00", "2027-11-01T00:00:00+00:00"),
+        ("2027-12-31", "2027-12-01T00:00:00+00:00", "2028-01-01T00:00:00+00:00"),
+    ],
+)
+async def test_month_view_single_read_per_source(day, first, after):
+    ha = Calendar()
+    ha.rows = [dict(summary="Fixture", start=first, end=after)]
+    ha.rest_request = AsyncMock(wraps=ha.rest_request)
+    ms = AsyncMock()
+    ms.accounts.account.return_value = {"authenticated": 1}
+    ms.client.request.return_value = httpx.Response(
+        200, json={"value": [], "@odata.nextLink": "more"}
+    )
+    result = await schedule(ha, ms, "fixture", date.fromisoformat(day), month=True)
+    assert result["month"] == day[:7] and result["day"] == day and len(result["events"]) == 1
+    assert (
+        ha.writes == 0 and ha.rest_request.await_count == 1 and ms.client.request.await_count == 1
+    )
+    params = ms.client.request.await_args.kwargs["params"]
+    household = ha.rest_request.await_args.kwargs["json_data"]
+    assert params["startDateTime"] == household["start_date_time"] == first
+    assert params["endDateTime"] == household["end_date_time"] == after
+    assert next(s for s in result["sources"] if s["id"] == "outlook")["partial"]
+    single = await schedule(ha, ms, "fixture", date.fromisoformat(day))
+    assert "month" not in single and single["day"] == day
+
+
+async def test_month_requires_mobile_access(monkeypatch):
+    fake = AsyncMock()
+    monkeypatch.setattr(main, "home_assistant", fake)
+    with pytest.raises(HTTPException) as err:
+        await main.mobile_calendar(date.today(), None, True)
+    assert err.value.status_code in (403, 503)
+    fake.get_states.assert_not_called()

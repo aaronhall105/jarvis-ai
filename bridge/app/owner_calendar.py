@@ -79,9 +79,18 @@ async def graph(
 
 
 async def schedule(
-    client: HomeAssistantClient, ms: MicrosoftConnector, principal: str, day: date
+    client: HomeAssistantClient,
+    ms: MicrosoftConnector,
+    principal: str,
+    day: date,
+    *,
+    month: bool = False,
 ) -> dict[str, Any]:
-    start, end = day_bounds(day)
+    if not 1 < day.year < 9999:
+        raise HTTPException(422, "Date outside supported range")
+    start, end = day_bounds(day.replace(day=1) if month else day)
+    if month:
+        end = (start + timedelta(days=32)).replace(day=1)
     sources: list[dict[str, Any]] = []
     rows: list[dict[str, Any]] = []
 
@@ -167,8 +176,11 @@ async def schedule(
             return
 
     await asyncio.gather(household(), outlook())
-    rows.sort(key=lambda r: r["start"])
-    return dict(day=day.isoformat(), sources=sources, events=rows)
+    rows.sort(key=lambda r: datetime.fromisoformat(r["start"]).timestamp())
+    view: dict[str, Any] = dict(day=day.isoformat(), sources=sources, events=rows)
+    if month:
+        view["month"] = day.strftime("%Y-%m")
+    return view
 
 
 async def create(

@@ -188,7 +188,7 @@ public class OwnerActivityTest {
             list.setAccessible(true);
             list.invoke(owner, new JSONObject().put("shared", new JSONArray().put("Biscuits"))
                     .put("ids", new JSONArray().put("a")));
-            assertNotNull(find(page, "Order"));
+            assertNotNull(find(page, "Order shopping"));
             find(page, "Biscuits").performClick();
             assertNotNull(find(page, "Save changes"));
             assertNotNull(find(page, "Mark as bought"));
