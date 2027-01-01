@@ -137,4 +137,23 @@ public class OwnerActivityTest {
             assertNull(screen.get().getIntent().getData());
         }
     }
+
+    @Test public void forgetPreventsLegacyReconnectOnUnlock() throws Exception {
+        try (ActivityController<OwnerActivity> screen = Robolectric.buildActivity(OwnerActivity.class).setup()) {
+            OwnerActivity owner = screen.get();
+            showFixture(owner);
+            Field state = OwnerActivity.class.getDeclaredField("data");
+            state.setAccessible(true);
+            ((JSONObject) state.get(owner)).put("ignoreLegacy", true);
+            View page = owner.getWindow().getDecorView();
+            find(page, "Accounts").performClick();
+            Method connect = OwnerActivity.class.getDeclaredMethod("connect");
+            connect.setAccessible(true);
+            connect.invoke(owner);
+            assertNotNull(find(page, "Set up connection"));
+            find(page, "Set up connection").performClick();
+            assertNotNull(find(page, "Use saved mobile access"));
+            assertNull(find(page, "Accept request"));
+        }
+    }
 }
