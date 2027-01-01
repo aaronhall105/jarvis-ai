@@ -2,7 +2,25 @@ plugins {
     id("com.android.application")
 }
 
+// Opt in explicitly. Keep the existing release task, package and signing configuration.
+val ownerApp = providers.gradleProperty("jarvisOwner").orNull == "true"
+if (ownerApp) layout.buildDirectory.set(layout.projectDirectory.dir("build/owner-app"))
+
 android {
+    sourceSets {
+        getByName("main") {
+            if (ownerApp) {
+                setRoot("src/owner")
+                res.directories.add("src/main/res")
+            } else {
+                // The normal OTA keeps the updater and Wear relay alongside Owner mode.
+                java.directories.add("src/owner/java")
+            }
+            java.directories.add("src/shared/java")
+        }
+        if (ownerApp) getByName("test").setRoot("src/testOwner")
+    }
+
     namespace = "com.aaron.jarvisvoice"
     compileSdk = 36
 
@@ -10,8 +28,8 @@ android {
         applicationId = "com.aaron.jarvisvoice"
         minSdk = 31
         targetSdk = 36
-        versionCode = 190540
-        versionName = "19.0.0-alpha52"
+        versionCode = 190550
+        versionName = "19.0.0-alpha53"
 
         testInstrumentationRunner = "android.test.InstrumentationTestRunner"
 
@@ -62,12 +80,17 @@ tasks.withType<Test>().configureEach {
 }
 
 dependencies {
-    implementation(project(":wearprotocol"))
-    implementation("com.google.android.gms:play-services-wearable:20.0.1")
+    if (ownerApp) constraints {
+        // Retain the existing runtime versions when WorkManager and Wear are absent.
+        implementation("androidx.collection:collection:1.4.2")
+        implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.9.0")
+    }
+    if (!ownerApp) implementation(project(":wearprotocol"))
+    if (!ownerApp) implementation("com.google.android.gms:play-services-wearable:20.0.1")
     implementation("com.squareup.okhttp3:okhttp:4.12.0")
-    implementation("androidx.work:work-runtime:2.11.0")
+    if (!ownerApp) implementation("androidx.work:work-runtime:2.11.0")
     implementation("androidx.activity:activity:1.12.3")
-    implementation(files("libs/sherpa-onnx-1.13.2.aar"))
+    if (!ownerApp) implementation(files("libs/sherpa-onnx-1.13.2.aar"))
 
     testImplementation("junit:junit:4.13.2")
     testImplementation("org.json:json:20240303")

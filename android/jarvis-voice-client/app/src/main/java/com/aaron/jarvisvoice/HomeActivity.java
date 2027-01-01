@@ -44,6 +44,7 @@ public final class HomeActivity extends Activity {
 
     @Override protected void onCreate(Bundle state) {
         super.onCreate(state);
+        if (OwnerModeActivity.redirect(this, false)) return;
         store = new SecureStore(this);
         client = new HomeClient(this);
         configureWindow();
@@ -55,6 +56,7 @@ public final class HomeActivity extends Activity {
 
     @Override protected void onResume() {
         super.onResume();
+        if (client == null) return;
         visible = true;
         refresh();
     }
@@ -66,7 +68,7 @@ public final class HomeActivity extends Activity {
     }
 
     @Override protected void onDestroy() {
-        client.close();
+        if (client != null) client.close();
         super.onDestroy();
     }
 
@@ -90,7 +92,14 @@ public final class HomeActivity extends Activity {
         pageTitle.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
         pageTitle.setAccessibilityHeading(true);
         pageTitle.setPadding(dp(16), 0, dp(16), dp(4));
-        root.addView(pageTitle, matchWrap());
+        LinearLayout heading = new LinearLayout(this);
+        heading.setGravity(Gravity.CENTER_VERTICAL);
+        heading.setPadding(0, 0, dp(16), 0);
+        heading.addView(pageTitle, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        Button owner = button("Owner mode");
+        owner.setOnClickListener(view -> OwnerModeActivity.select(this, true));
+        heading.addView(owner, wrapWrap());
+        root.addView(heading, matchWrap());
 
         LinearLayout statusRow = new LinearLayout(this);
         statusRow.setOrientation(LinearLayout.HORIZONTAL);

@@ -7,8 +7,8 @@ android {
         applicationId = "com.aaron.jarvisvoice"
         minSdk = 30
         targetSdk = 36
-        versionCode = 190540
-        versionName = "19.0.0-alpha52"
+        versionCode = 190550
+        versionName = "19.0.0-alpha53"
     }
     buildTypes {
         release {

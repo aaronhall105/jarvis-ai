@@ -1,0 +1,175 @@
+package com.aaron.jarvisvoice;
+
+import org.json.JSONArray;
+import org.json.JSONObject;
+import org.junit.Test;
+
+import java.io.IOException;
+import java.util.ArrayList;
+import java.util.List;
+
+import okhttp3.MediaType;
+import okhttp3.OkHttpClient;
+import okhttp3.Protocol;
+import okhttp3.Request;
+import okhttp3.Response;
+import okhttp3.ResponseBody;
+import okio.Buffer;
+
+import static org.junit.Assert.*;
+
+public class OwnerCoreTest {
+    private final List<Request> requests = new ArrayList<>();
+    private static final String BASE = "https://core.example";
+    private static final String ID = "interaction:one";
+
+    private static JSONObject pending() throws Exception {
+        return new JSONObject().put("task_id", ID).put("status", "WAITING_FOR_YOU")
+                .put("title", "Check reminder").put("summary", "Schedule for tomorrow?")
+                .put("conversation_id", "test").put("requires_user_action", true)
+                .put("can_confirm", true).put("can_decline", true)
+                .put("metadata", new JSONObject().put("interaction_id", "one"));
+    }
+
+    private OwnerCore fake(String get, String post) {
+        OkHttpClient transport = new OkHttpClient.Builder().addInterceptor(chain -> {
+            Request req = chain.request();
+            requests.add(req);
+            assertEquals("core.example", req.url().host());
+            assertEquals("Bearer fixture", req.header("Authorization"));
+            String body = req.method().equals("GET") ? get : post;
+            if (body == null) throw new IOException();
+            return new Response.Builder().code(200).protocol(Protocol.HTTP_1_1)
+                    .message("OK").request(req)
+                    .body(ResponseBody.create(body, MediaType.get("application/json"))).build();
+        }).build();
+        return new OwnerCore(BASE, "fixture", transport);
+    }
+
+    @Test public void rejectsUnsafeAddressesAndHeaderValues() {
+        for (String input : new String[]{"http://core.example", "https://any@core.example",
+                BASE + "/path", BASE + "/../", BASE + "#a", BASE + "?a", BASE + "\\x"}) {
+            assertThrows(IllegalArgumentException.class, () -> OwnerCore.origin(input));
+        }
+        assertEquals(8443, OwnerCore.origin(BASE + ":8443/").port());
+        assertThrows(IllegalArgumentException.class, () -> new OwnerCore(BASE, "a\nb"));
+    }
+
+    @Test public void listOnlyWaiting() throws Exception {
+        assertEquals(0, fake("{\"tasks\":[]}", null).tasks().length());
+        assertEquals("WAITING_FOR_YOU", requests.get(0).url().queryParameter("filter"));
+        assertEquals("GET", requests.get(0).method());
+    }
+
+    @Test public void neverDispatchesArbitraryIds() {
+        assertThrows(IllegalArgumentException.class, () -> fake("", "").task("interaction:a/confirm"));
+        assertTrue(requests.isEmpty());
+    }
+
+    @Test public void explicitFlagsRequired() throws Exception {
+        assertTrue(OwnerCore.eligible(pending(), true));
+        assertFalse(OwnerCore.eligible(pending().put("can_confirm", "true"), true));
+        assertFalse(OwnerCore.eligible(pending().put("can_decline", false), false));
+        assertFalse(OwnerCore.eligible(pending().put("status", "COMPLETED"), true));
+        assertFalse(OwnerCore.eligible(pending().put("requires_user_action", false), true));
+        assertFalse(OwnerCore.eligible(pending().put("task_id", "interaction:two"), true));
+        assertFalse(OwnerCore.eligible(pending().put("summary", ""), true));
+    }
+
+    @Test public void excludesSensitiveOtherRoutes() throws Exception {
+        for (String source : List.of("email_bulk", "email_group", "important_only", "tesco", "developer")) {
+            JSONObject task = pending().put("task_id", source + ":one");
+            assertFalse(OwnerCore.eligible(task, true));
+            assertFalse(OwnerCore.eligible(task, false));
+        }
+    }
+
+    @Test public void oneIdentifiablePlanStepRequired() throws Exception {
+        JSONArray ids = new JSONArray().put("step");
+        JSONObject t = pending().put("task_id", "agent_plan:p").put("metadata",
+                new JSONObject().put("plan_id", "p").put("confirmation_step_ids", ids));
+        assertFalse(OwnerCore.eligible(t, true));
+        t.put("planned_steps", new JSONArray().put(new JSONObject().put("step_id", "step").put("title", "Review").put("status", "awaiting_approval")));
+        t.put("summary", JSONObject.NULL);
+        assertTrue(OwnerCore.eligible(t, true));
+        assertEquals("Review", OwnerCore.step(t));
+        t.getJSONObject("metadata").put("plan_id", "changed");
+        assertFalse(OwnerCore.eligible(t, true));
+        t.getJSONObject("metadata").put("plan_id", "p");
+        ids.put("other");
+        assertFalse(OwnerCore.eligible(t, true));
+    }
+
+    @Test public void staleAndAmbiguousStepsAreNeverEligible() throws Exception {
+        JSONObject step = new JSONObject().put("step_id", "one").put("status", "succeeded").put("title", "Example");
+        JSONArray steps = new JSONArray().put(step);
+        JSONObject task = pending().put("task_id", "executive:job").put("planned_steps", steps)
+                .put("metadata", new JSONObject().put("plan_id", "p")
+                        .put("confirmation_step_ids", new JSONArray().put("one")));
+        assertFalse(OwnerCore.eligible(task, true));
+        step.put("status", "awaiting_approval");
+        assertTrue(OwnerCore.eligible(task, true));
+        steps.put(new JSONObject(step.toString()).put("step_id", "two"));
+        assertFalse(OwnerCore.eligible(task, true));
+    }
+
+    @Test public void confirmsOnlyOnceAfterRecheck() throws Exception {
+        String reply = pending().put("status", "RUNNING").toString();
+        assertEquals("running", fake(pending().toString(), reply).decide(pending(), true, () -> true));
+        assertEquals(2, requests.size());
+        assertEquals("GET", requests.get(0).method());
+        assertEquals("/api/tasks/interaction:one/confirm", requests.get(1).url().encodedPath());
+        assertTrue(requests.get(1).body().isOneShot());
+    }
+
+    @Test public void declineIsSeparateAndCarriesRequestId() throws Exception {
+        String reply = pending().put("status", "CANCELLED").toString();
+        assertEquals("cancelled", fake(pending().toString(), reply).decide(pending(), false, () -> true));
+        assertEquals("/api/tasks/interaction:one/decline", requests.get(1).url().encodedPath());
+        assertFalse(body().getString("request_id").isBlank());
+    }
+
+    private JSONObject body() throws Exception {
+        Buffer buffer = new Buffer();
+        requests.get(requests.size() - 1).body().writeTo(buffer);
+        return new JSONObject(buffer.readUtf8());
+    }
+
+    @Test public void changedOrLockedSendsNoDecision() throws Exception {
+        OwnerCore changed = fake(pending().put("summary", "Different").toString(), null);
+        assertThrows(OwnerCore.Changed.class, () -> changed.decide(pending(), true, () -> true));
+        OwnerCore same = fake(pending().toString(), null);
+        assertThrows(OwnerCore.Changed.class, () -> same.decide(pending(), false, () -> false));
+        assertEquals(2, requests.size());
+        for (Request r : requests) assertEquals("GET", r.method());
+    }
+
+    @Test public void unknownResultIsNotResent() throws Exception {
+        OwnerCore core = fake(pending().toString(), null);
+        assertThrows(IOException.class, () -> core.decide(pending(), true, () -> true));
+        assertEquals(2, requests.size());
+    }
+
+    @Test public void accountStatusDoesNotForceRefresh() throws Exception {
+        assertEquals(0, fake("{\"providers\":[]}", null).providers().length());
+        assertEquals("false", requests.get(0).url().queryParameter("refresh"));
+    }
+
+    @Test public void googleReadScopesOnly() throws Exception {
+        String url = "https://accounts.google.com/o/oauth2/v2/auth?response_type=code&client_id=test&state=test&code_challenge=test&code_challenge_method=S256";
+        OwnerCore core = fake("", new JSONObject().put("authorization_url", url).toString());
+        assertEquals(url, core.start("google"));
+        JSONArray scopes = body().getJSONArray("features");
+        assertEquals(3, scopes.length());
+        for (int i = 0; i < scopes.length(); i++) assertTrue(scopes.getString(i).endsWith("_read"));
+    }
+
+    @Test public void microsoftRequiresApprovedDestination() throws Exception {
+        String url = "https://login.microsoftonline.com/common/oauth2/v2.0/authorize?response_type=code&client_id=test&state=test&code_challenge=test&code_challenge_method=S256";
+        assertEquals(url, fake("", new JSONObject().put("authorization_url", url).toString()).start("microsoft"));
+        assertTrue(body().getBoolean("connect"));
+        OwnerCore bad = fake("", new JSONObject().put("authorization_url", url.replace(".com/", ".com.example/")).toString());
+        assertThrows(IOException.class, () -> bad.start("microsoft"));
+        assertThrows(IllegalArgumentException.class, () -> bad.start("other"));
+    }
+}

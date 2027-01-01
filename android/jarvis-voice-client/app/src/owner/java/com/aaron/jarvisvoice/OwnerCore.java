@@ -1,0 +1,155 @@
+package com.aaron.jarvisvoice;
+
+import org.json.JSONArray;
+import org.json.JSONObject;
+
+import java.io.IOException;
+import java.util.UUID;
+import java.util.concurrent.TimeUnit;
+
+import okhttp3.HttpUrl;
+import okhttp3.MediaType;
+import okhttp3.OkHttpClient;
+import okhttp3.Request;
+import okhttp3.RequestBody;
+import okhttp3.Response;
+
+/** Dedicated foreground-only transport. No cached approvals, alternate hosts or HTTP fallback. */
+final class OwnerCore {
+    private static final MediaType JSON = MediaType.get("application/json");
+    private static final String MOBILE = "/api/integrations/mobile/";
+    private final HttpUrl base;
+    private final String token;
+    private final OkHttpClient client;
+
+    static HttpUrl origin(String value) {
+        HttpUrl url = HttpUrl.parse(value);
+        if (url == null || !url.isHttps() || !url.username().isEmpty() || !url.password().isEmpty()
+                || !"/".equals(url.encodedPath()) || url.query() != null || url.fragment() != null
+                || !value.matches("https://[^/?#@\\\\\\s]+/?")) throw new IllegalArgumentException();
+        return url;
+    }
+
+    OwnerCore(String url, String token) {
+        this(url, token, new OkHttpClient());
+    }
+
+    OwnerCore(String url, String token, OkHttpClient transport) {
+        base = origin(url);
+        if (!token.matches("[!-~]+")) throw new IllegalArgumentException();
+        this.token = token;
+        client = transport.newBuilder().retryOnConnectionFailure(false)
+                .followRedirects(false).followSslRedirects(false)
+                .callTimeout(20, TimeUnit.SECONDS).build();
+    }
+
+    void cancel() {
+        client.dispatcher().cancelAll();
+    }
+
+    private JSONObject request(String path, JSONObject data) throws Exception {
+        Request.Builder builder = new Request.Builder().url(base.toString() + path.substring(1))
+                .header("Authorization", "Bearer " + token)
+                .header("Cache-Control", "no-store");
+        if (data != null) {
+            // Also prevent transparent replay on a server retry response.
+            RequestBody body = RequestBody.create(data.toString(), JSON);
+            builder.post(new RequestBody() {
+                @Override public MediaType contentType() { return JSON; }
+                @Override public boolean isOneShot() { return true; }
+                @Override public long contentLength() throws IOException { return body.contentLength(); }
+                @Override public void writeTo(okio.BufferedSink sink) throws IOException {
+                    body.writeTo(sink);
+                }
+            });
+        }
+        try (Response response = client.newCall(builder.build()).execute()) {
+            if (!response.isSuccessful() || response.body() == null) throw new IOException();
+            return new JSONObject(response.body().string());
+        }
+    }
+
+    JSONArray tasks() throws Exception {
+        return request("/api/tasks?filter=WAITING_FOR_YOU&limit=250", null).getJSONArray("tasks");
+    }
+
+    JSONObject task(String id) throws Exception {
+        if (!id.matches("[a-z_]+:[A-Za-z0-9_.:-]+")) throw new IllegalArgumentException();
+        JSONObject value = request("/api/tasks/" + id, null);
+        if (!id.equals(value.getString("task_id"))) throw new IOException();
+        return value;
+    }
+
+    static String text(JSONObject object, String key) {
+        return object.opt(key) instanceof String s ? s.trim() : "";
+    }
+
+    static boolean eligible(JSONObject t, boolean accept) {
+        if (!"WAITING_FOR_YOU".equals(t.opt("status"))
+                || !Boolean.TRUE.equals(t.opt("requires_user_action"))
+                || !Boolean.TRUE.equals(t.opt(accept ? "can_confirm" : "can_decline"))
+                || text(t, "title").isBlank()) return false;
+        String id = t.optString("task_id");
+        JSONObject meta = t.optJSONObject("metadata");
+        if (meta == null || !id.matches("(interaction|agent_plan|executive):[A-Za-z0-9_.:-]+")) return false;
+        if (id.startsWith("interaction:")) {
+            return id.equals("interaction:" + meta.optString("interaction_id", ""))
+                    && !text(t, "conversation_id").isBlank() && !text(t, "summary").isBlank();
+        }
+        JSONArray ids = meta.optJSONArray("confirmation_step_ids");
+        String plan = text(meta, "plan_id");
+        return !plan.isBlank() && (!id.startsWith("agent_plan:") || id.equals("agent_plan:" + plan))
+                && ids != null && ids.length() == 1
+                && !ids.optString(0, "").isBlank() && !step(t).isBlank();
+    }
+
+    static String step(JSONObject t) {
+        JSONArray steps = t.optJSONArray("planned_steps");
+        JSONObject meta = t.optJSONObject("metadata");
+        JSONArray ids = meta == null ? null : meta.optJSONArray("confirmation_step_ids");
+        if (steps == null || ids == null || ids.length() != 1) return "";
+        String name = "";
+        for (int i = 0; i < steps.length(); i++) {
+            JSONObject s = steps.optJSONObject(i);
+            if (s == null) return "";
+            if (!"awaiting_approval".equals(text(s, "status"))) continue;
+            if (!name.isEmpty() || !(ids.opt(0) instanceof String expected)
+                    || !expected.equals(text(s, "step_id")) || text(s, "title").isBlank()) return "";
+            name = text(s, "title");
+        }
+        return name;
+    }
+
+    static final class Changed extends Exception {}
+
+    String decide(JSONObject reviewed, boolean accept, java.util.function.BooleanSupplier active)
+            throws Exception {
+        if (!eligible(reviewed, accept)) throw new Changed();
+        String id = reviewed.getString("task_id");
+        JSONObject fresh = task(id);
+        if (!eligible(fresh, accept) || !fresh.toString().equals(reviewed.toString())
+                || !active.getAsBoolean()) throw new Changed();
+        JSONObject payload = new JSONObject();
+        if (!accept) payload.put("request_id", UUID.randomUUID().toString());
+        JSONObject result = request("/api/tasks/" + id + (accept ? "/confirm" : "/decline"), payload);
+        if (!id.equals(result.getString("task_id")) || text(result, "status").isBlank()) throw new IOException();
+        return result.getString("status").replace('_', ' ').toLowerCase(java.util.Locale.UK);
+    }
+
+    JSONArray providers() throws Exception {
+        return request(MOBILE + "providers?refresh=false", null).getJSONArray("providers");
+    }
+
+    String start(String provider) throws Exception {
+        boolean google = "google".equals(provider);
+        if (!google && !"microsoft".equals(provider)) throw new IllegalArgumentException();
+        JSONObject data = google ? new JSONObject().put("features", new JSONArray()
+                .put("gmail_read").put("calendar_read").put("contacts_read"))
+                : new JSONObject().put("connect", true);
+        String url = request(MOBILE + provider + "/start", data).getString("authorization_url");
+        if (!(google ? ProviderAuthorization.isGoogleAuthorizationUrl(url)
+                : ProviderAuthorization.isMicrosoftAuthorizationUrl(url))
+                || HttpUrl.get(url).port() != 443) throw new IOException();
+        return url;
+    }
+}

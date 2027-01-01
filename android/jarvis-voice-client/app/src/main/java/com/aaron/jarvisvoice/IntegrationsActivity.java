@@ -48,6 +48,7 @@ public final class IntegrationsActivity extends Activity {
 
     @Override protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
+        if (OwnerModeActivity.redirect(this, true)) return;
         client = new IntegrationsClient(this);
         getWindow().setStatusBarColor(Color.TRANSPARENT);
         getWindow().setNavigationBarColor(Color.TRANSPARENT);
@@ -66,12 +67,13 @@ public final class IntegrationsActivity extends Activity {
     }
 
     @Override protected void onDestroy() {
-        client.close();
+        if (client != null) client.close();
         super.onDestroy();
     }
 
     @Override protected void onResume() {
         super.onResume();
+        if (client == null) return;
         loadProviders();
         if (oauthBrowserOpened) {
             oauthBrowserOpened = false;
@@ -81,6 +83,7 @@ public final class IntegrationsActivity extends Activity {
 
     @Override protected void onNewIntent(Intent intent) {
         super.onNewIntent(intent);
+        if (OwnerModeActivity.redirect(this, true)) return;
         setIntent(intent);
         handleReturn(intent);
     }
