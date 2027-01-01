@@ -1,0 +1,36 @@
+# Optional overlay for the existing jarvis-core service.
+services:
+  jarvis-core:
+    group_add: ["1001"]  # Renderer socket group in the pinned image
+    environment:
+      JARVIS_PLAYWRIGHT_ENABLED: "true"
+    volumes:
+      - jarvis-render:/run/jarvis-render:ro
+    depends_on:
+      jarvis-render:
+        condition: service_started
+  jarvis-render:
+    build: ./browser
+    network_mode: none
+    init: true
+    read_only: true
+    user: pwuser
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    pids_limit: 180
+    mem_limit: 1g
+    cpus: 1.5
+    shm_size: 128m
+    restart: "on-failure:3"
+    tmpfs:
+      - /tmp:rw,nosuid,nodev,size=256m
+    volumes:
+      - jarvis-render:/run/jarvis-render
+    healthcheck:
+      test: ["CMD", "python", "-I", "-c", "import socket; s=socket.socket(socket.AF_UNIX); s.settimeout(2); s.connect('/run/jarvis-render/render.sock'); s.sendall(b'{\"ping\":1}\\n'); assert b'true' in s.recv(128)"]
+      interval: 30s
+      timeout: 4s
+      start_period: 20s
+      retries: 2
+volumes:
+  jarvis-render:

@@ -67,6 +67,7 @@ from app.microsoft_integration import (
     microsoft_model_tool,
 )
 from app.openai_web_search import OpenAIWebSearchClient, SafeWebFetcher
+from app.public_browser import PublicBrowser
 from app.research_engine import ResearchEngine
 from app.service_connectors import UNAVAILABLE_CONNECTOR_CATALOG
 from app.web_connector import OpenAIWebSearchConnector, PublicWebFetchConnector
@@ -356,6 +357,7 @@ class ExternalAgentRuntime:
         tools: Any,
         admin: Any,
         external_enabled: bool = True,
+        browser_enabled: bool = False,
         data_directory: str | Path = "/app/data",
         health_ttl_seconds: float = 60.0,
         connector_timeout_seconds: float = 45.0,
@@ -421,6 +423,10 @@ class ExternalAgentRuntime:
             enabled=self.enabled,
         )
         self.registry.register(self.web_fetch_connector)
+        self.public_browser = None
+        if self.enabled and browser_enabled:
+            self.public_browser = PublicBrowser(self.web_fetcher)
+            self.registry.register(self.public_browser)
         self.google_oauth = GoogleOAuthService(
             config=GoogleOAuthConfig(
                 client_id=google_oauth_client_id,

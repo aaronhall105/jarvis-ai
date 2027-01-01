@@ -52,6 +52,7 @@ from app.email_semantic_routing import (
 )
 from app.executive_agent import ExecutiveConfig, ExecutiveRoute, ExecutiveTaskStore
 from app.external_agent_runtime import ExternalAgentRuntime
+from app.public_browser import browser_reply
 from app.followup_engine import FollowUpEngine
 from app.intent_engine import IntentEngine, IntentError
 from app.house_awareness import HouseAwarenessEngine
@@ -186,6 +187,7 @@ external_agent = ExternalAgentRuntime(
     api_key=settings.openai_api_key,
     web_model=settings.jarvis_web_search_model,
     external_enabled=settings.jarvis_external_agent_enabled,
+    browser_enabled=settings.jarvis_playwright_enabled,
     web_enabled=(settings.jarvis_external_agent_enabled and settings.jarvis_web_search_enabled),
     home_assistant=home_assistant,
     tools=tools,
@@ -7700,6 +7702,21 @@ async def _execute_ai_request(
         privilege_verified=privilege_verified,
         area_id=request.area_id,
     )
+    # Untrusted page excerpts go only to this turn, never into a tool prompt
+    # or persistent Core conversation history.
+    page_reply = await browser_reply(external_agent, request.text, actor.user_key, actor.voice_mode)
+    if page_reply is not None:
+        if on_text_delta:
+            await on_text_delta(page_reply.text)
+        return {
+            "response": page_reply.text,
+            "conversation_id": request.conversation_id or str(uuid.uuid4()),
+            "turn_handled": True,
+            "intent": "public_browser",
+            "deterministic": True,
+            "action_outcome": "not_applicable",
+            "success": page_reply.success,
+        }
     external_conversation_id, storage_conversation_id = scope_conversation_id(
         request.conversation_id,
         actor.user_key,
