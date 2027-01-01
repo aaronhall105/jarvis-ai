@@ -44,7 +44,20 @@ _next_review = 0.0
 def groceries(raw: str) -> tuple[str, ...]:
     if len(raw) > 150 or not raw.isascii() or _UNSAFE.search(raw):
         return ()
-    items = tuple(s.strip() for s in re.split(r"\s*,\s*(?:and\s+)?|\s+and\s+", raw, flags=re.I))
+    parts = []
+    for index, value in enumerate(raw.split(",")):
+        words = value.split()
+        if index and words and words[0].lower() == "and":
+            words = words[1:]
+        item: list[str] = []
+        for word in words:
+            if word.lower() == "and":
+                parts.append(" ".join(item))
+                item = []
+            else:
+                item.append(word)
+        parts.append(" ".join(item))
+    items = tuple(parts)
     if not 1 <= len(items) <= 10 or not all(
         re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9 '%-]{0,38}", s) and re.search("[a-zA-Z]", s)
         for s in items

@@ -282,3 +282,11 @@ async def test_ha_failure(monkeypatch):
     runtime = SimpleNamespace(home_connector=SimpleNamespace(client=object()))
     result = await tesco.route(runtime, "Prepare a basket at Tesco with milk")
     assert not result.success and "can't confirm" in result.text
+
+
+def test_word_separators_and_empty_items():
+    assert tesco.groceries("Milk  , Bread, AND eggs") == ("Milk", "Bread", "eggs")
+    assert tesco.groceries("milk and and bread") == ()
+    assert tesco.groceries("milk and") == ()
+    assert tesco.groceries("milk,,bread") == ()
+    assert tesco.groceries("mandarins and coriander") == ("mandarins", "coriander")
