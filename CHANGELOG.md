@@ -6,6 +6,10 @@ See the [version in the README](README.md) and [source notes](docs/releases/READ
 Check the [release page](https://github.com/aaronhall105/jarvis-ai/releases)
 for downloadable builds.
 
+### 2 January 2027 — [Alpha64](docs/releases/CHANGES_V19_0_0_ALPHA64.md)
+
+Replace the Owner shopping list and shopping integrations with a direct Tesco link in Calendar.
+
 ### 2 January 2027 — [Alpha63](docs/releases/CHANGES_V19_0_0_ALPHA63.md)
 
 Review the shared shopping list for Samsung Food. Manual import works without partner credentials.

@@ -173,30 +173,18 @@ public class OwnerCoreTest {
         assertThrows(IllegalArgumentException.class, () -> bad.start("other"));
     }
 
-    @Test public void shoppingIsReadOnlyAndIncompleteResponsesAreRejected() throws Exception {
-        assertEquals(0, fake("{\"shared\":[],\"tesco\":null}",null).shopping().getJSONArray("shared").length());
-        assertEquals("GET",requests.get(0).method());
-        assertEquals("/api/integrations/mobile/shopping",requests.get(0).url().encodedPath());
-        assertThrows(IOException.class, () -> fake("{}", null).shopping());
-    }
-
-    @Test public void dailyEditsAreOneShot() throws Exception {
+    @Test public void calendarEditsAreOneShot() throws Exception {
         String day = "2027-04-01";
-        OwnerCore c = fake(new JSONObject().put("day",day).toString(),new JSONObject()
-                .put("events",new JSONArray()).put("shared",new JSONArray()).put("ids",new JSONArray()).toString());
-        c.changeList("rename","a","Tea","Milk");
+        OwnerCore c = fake(new JSONObject().put("day",day).toString(),
+                new JSONObject().put("events",new JSONArray()).toString());
         c.agenda(java.time.LocalDate.parse(day));
         c.createEvent(new JSONObject().put("destination","outlook"));
+        assertEquals(2,requests.size());
+        assertEquals(day,requests.get(0).url().queryParameter("day"));
+        assertTrue(requests.get(1).body().isOneShot());
+        assertEquals("/api/integrations/mobile/calendar",requests.get(1).url().encodedPath());
+        assertThrows(IOException.class, () -> fake(null,null).createEvent(new JSONObject()));
         assertEquals(3,requests.size());
-        assertTrue(requests.get(0).body().isOneShot());
-        Buffer buffer = new Buffer();
-        requests.get(0).body().writeTo(buffer);
-        assertEquals("Tea",new JSONObject(buffer.readUtf8()).getString("previous"));
-        assertEquals(day,requests.get(1).url().queryParameter("day"));
-        assertTrue(requests.get(2).body().isOneShot());
-        assertEquals("/api/integrations/mobile/calendar",requests.get(2).url().encodedPath());
-        assertThrows(IOException.class, () -> fake(null,null).changeList("add","","","Tea"));
-        assertEquals(4,requests.size());
     }
 
     @Test public void monthIsOneReadForSelectedDay() throws Exception {
@@ -220,143 +208,5 @@ public class OwnerCoreTest {
         JSONObject status = fake(data, null).calendarStatus();
         assertTrue(status.getBoolean("readable"));
         assertFalse(status.has("events"));
-    }
-
-    @Test public void prepareOnlySendsTheSingleUseTicket() throws Exception {
-        OwnerCore client = fake(null,"{\"state\":\"working\"}");
-        String ticket = "a".repeat(48);
-        assertThrows(IOException.class, () -> client.prepareBasket("not trusted"));
-        assertEquals(0,requests.size());
-        assertEquals("working",client.prepareBasket(ticket).getString("state"));
-        assertEquals(1,requests.size());
-        Request request = requests.get(0);
-        assertEquals("POST",request.method());
-        assertEquals(BASE + "/api/integrations/mobile/shopping/tesco",request.url().toString());
-        assertTrue(request.body().isOneShot());
-        Buffer buffer = new Buffer();
-        request.body().writeTo(buffer);
-        assertEquals("{\"ticket\":\""+ticket+"\"}",buffer.readUtf8());
-    }
-
-    @Test public void viewerIsOnlyOnThePairedPrivateOrigin() throws Exception {
-        String screen = "a".repeat(48);
-        String origin = "https://test.fixture.ts.net:18811";
-        assertEquals("https://test.fixture.ts.net:18931/vnc.html#autoconnect=true&resize=scale&path=screen/"+screen,
-                OwnerCore.viewer(origin, screen));
-        for (String bad : new String[]{"https://evil.example", origin+"/login", origin+"@evil.example",
-                "https://127.0.0.1:18811", "http://test.fixture.ts.net:18811"}) {
-            assertThrows(IOException.class, () -> OwnerCore.viewer(bad,screen));
-        }
-        assertThrows(IOException.class, () -> OwnerCore.viewer(origin,screen+"&redirect=example"));
-        assertThrows(IOException.class, () -> fake(null,null).browser("enter_password",""));
-        assertThrows(IOException.class, () -> fake(null,null).browser("release",""));
-        assertTrue(requests.isEmpty());
-    }
-
-    @Test public void onlyControlRequestsTravelThroughCore() throws Exception {
-        String screen = "c".repeat(48);
-        String proof = "a".repeat(48);
-        var transport = new OkHttpClient.Builder().addInterceptor(chain -> {
-            Request request = chain.request();
-            assertTrue(request.body().isOneShot());
-            assertEquals("POST", request.method());
-            assertEquals("/api/integrations/mobile/shopping/tesco/session",request.url().encodedPath());
-            Buffer buf = new Buffer();
-            request.body().writeTo(buf);
-            try {
-            JSONObject sent = new JSONObject(buf.readUtf8());
-            requests.add(request);
-            JSONObject reply = new JSONObject().put("viewer","https://example.invalid/");
-            switch(sent.getString("action")) {
-                case "start":
-                    assertEquals(1,sent.length());
-                    reply.put("state","starting").put("proof",proof).put("screen",screen);
-                    break;
-                case "status":
-                    assertEquals(1,sent.length());
-                    reply.put("state","owner");
-                    break;
-                case "release":
-                    assertEquals(2,sent.length());
-                    assertEquals(proof,sent.getString("proof"));
-                    reply.put("state","checking");
-                    break;
-                default: fail();
-            }
-            return new Response.Builder().request(request).protocol(Protocol.HTTP_1_1).code(200).message("OK")
-                    .body(ResponseBody.create(reply.toString(),MediaType.get("application/json"))).build();
-            } catch (org.json.JSONException malformed) { throw new AssertionError(malformed); }
-        }).build();
-        OwnerCore core=new OwnerCore("https://test.fixture.ts.net:18811","fixture",transport);
-        JSONObject opened=core.browser("start","");
-        assertTrue(opened.getString("viewer").endsWith("screen/"+screen));
-        assertFalse(opened.getString("viewer").contains(proof));
-        assertFalse(opened.getString("viewer").contains("example.invalid"));
-        assertEquals("checking",core.browser("release",opened.getString("proof")).getString("state"));
-        assertEquals(3,requests.size());
-    }
-
-    @Test public void handoffMustMatchTheOriginalItemsAndOnlyReadStatus() throws Exception {
-        JSONObject snapshot = new JSONObject("{\"ids\":[\"1\"],\"shared\":[\"Tea\"],\"tesco\":null,\"browser\":\"ready\"}");
-        String expected = OwnerCore.listKey(snapshot);
-        String ticket = "f".repeat(48);
-        snapshot.put("basket", new JSONObject().put("state","idle").put("ticket",ticket));
-        for (String mode : new String[]{"ready","renamed","replaced","working","restricted","stopped","expired","invalid"}) {
-            JSONObject fresh = new JSONObject(snapshot.toString());
-            switch (mode) {
-                case "renamed" -> fresh.put("shared",new JSONArray().put("Coffee"));
-                case "replaced" -> fresh.put("ids",new JSONArray().put("2"));
-                case "working" -> fresh.getJSONObject("basket").put("state","working");
-                case "expired" -> fresh.put("browser","idle");
-                case "invalid" -> fresh.getJSONObject("basket").put("ticket","x");
-            }
-            boolean stop = mode.equals("restricted") || mode.equals("stopped");
-            List<String> steps = new ArrayList<>();
-            var transport=new OkHttpClient.Builder().addInterceptor(chain -> {
-                Request request=chain.request();
-                String reply;
-                if (request.method().equals("POST")) {
-                    assertTrue(request.url().encodedPath().endsWith("/tesco/session"));
-                    Buffer buf = new Buffer();
-                    request.body().writeTo(buf);
-                    assertEquals("{\"action\":\"status\"}", buf.readUtf8());
-                    steps.add("status");
-                    reply = "{\"state\":\"" + (stop ? mode : "ready") + "\"}";
-                } else {
-                    assertEquals("GET",request.method());
-                    assertTrue(request.url().encodedPath().endsWith("/mobile/shopping"));
-                    steps.add("list");
-                    reply=fresh.toString();
-                }
-                return new Response.Builder().request(request).protocol(Protocol.HTTP_1_1)
-                        .code(200).message("OK").body(ResponseBody.create(reply,MediaType.get("application/json"))).build();
-            }).build();
-            OwnerCore core = new OwnerCore("https://test.fixture.ts.net:18811","fixture",transport);
-            assertEquals(mode.equals("ready")?ticket:null,core.ticketAfterSignIn(expected));
-            assertEquals(stop?List.of("status"):List.of("status","list"),steps);
-        }
-        assertNull(OwnerCore.listKey(new JSONObject()));
-        assertNull(OwnerCore.listKey(snapshot.put("ids",new JSONArray().put("1").put("1"))
-                .put("shared",new JSONArray().put("Tea").put("Oats"))));
-    }
-
-    @Test public void lockAfterStartKeepsOnlyTheHandOffAndNeverRetries() throws Exception {
-        List<String> received = new ArrayList<>();
-        String claim = "a".repeat(48);
-        String screen = "b".repeat(48);
-        var transport=new OkHttpClient.Builder().addInterceptor(chain -> {
-            requests.add(chain.request());
-            String reply="{\"state\":\"starting\",\"proof\":\"" + claim + "\",\"screen\":\"" + screen + "\"}";
-            return new Response.Builder().request(chain.request()).protocol(Protocol.HTTP_1_1)
-                    .code(200).message("OK").body(ResponseBody.create(reply,MediaType.get("application/json"))).build();
-        }).build();
-        String origin = "https://test.fixture.ts.net:18811";
-        OwnerCore core=new OwnerCore(origin,"fixture",transport);
-        assertThrows(IOException.class, () -> core.browser("start","",(link,proof) -> {
-            received.add(link);
-            received.add(proof);
-        },()->false));
-        assertEquals(List.of(OwnerCore.viewer(origin,screen),claim),received);
-        assertEquals(1,requests.size());
     }
 }

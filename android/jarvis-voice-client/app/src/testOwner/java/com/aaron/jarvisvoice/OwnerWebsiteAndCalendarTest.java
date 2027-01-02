@@ -17,7 +17,7 @@ import org.robolectric.annotation.Config;
 
 @RunWith(RobolectricTestRunner.class)
 @Config(sdk=35)
-public class OwnerShoppingTest {
+public class OwnerWebsiteAndCalendarTest {
     @Test public void websitePathsAndLegacyEntries() throws Exception {
         JSONArray entries = new JSONArray().put(new JSONObject().put("site","Tesco").put("user","fixture"));
         assertEquals(Website.TESCO, Website.legacyLink(entries.getJSONObject(0)));
@@ -42,21 +42,6 @@ public class OwnerShoppingTest {
         vault.commit(OwnerVault.cipher(key,null), value);
         byte[] raw = Files.readAllBytes(new File(app.getNoBackupFilesDir(),"owner.v1").toPath());
         assertEquals(value.toString(),OwnerVault.open(OwnerVault.cipher(key,raw),raw).toString());
-    }
-
-    @Test public void estimatesAreBoundToListAndShop() throws Exception {
-        JSONArray items = new JSONArray().put("Tea").put("Milk");
-        var partial = ShoppingEstimate.calculate(items,new String[]{"£2.10",""},"");
-        assertEquals("Known costs · £2.10",partial.getString("summary"));
-        var estimate = ShoppingEstimate.calculate(items,new String[]{"2.10","1.2"},"3.50");
-        assertEquals("Estimated total · £6.80",estimate.getString("summary"));
-        JSONObject data = new JSONObject().put(ShoppingEstimate.key(true),estimate);
-        assertSame(estimate,ShoppingEstimate.current(data,true,items));
-        assertNull(ShoppingEstimate.current(data,false,items));
-        assertNull(ShoppingEstimate.current(data,true,items.put("Bread")));
-        for (String input : new String[]{"1.001","-5","free"}) {
-            assertThrows(IllegalArgumentException.class, () -> ShoppingEstimate.pence(input));
-        }
     }
 
     @Test public void onlyUnambiguousLondonSlotsCanPrefillReview() {
