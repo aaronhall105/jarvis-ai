@@ -6054,8 +6054,11 @@ async def mobile_tesco_session(
     _require_mobile_integration_principal(authorization)
     action = command.get("action")
     proof = command.get("proof", "")
-    if (set(command) - {"action", "proof"} or not isinstance(proof, str)
-            or action not in ("start", "release", "cancel", "status")):
+    if (
+        set(command) - {"action", "proof"}
+        or not isinstance(proof, str)
+        or action not in ("start", "release", "cancel", "status")
+    ):
         raise HTTPException(422, "Invalid browser request")
     try:
         status = await tesco_control.control(action, proof)
