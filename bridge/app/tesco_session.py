@@ -33,10 +33,22 @@ def trusted_directory(root):
     )
 
 
+def shopping_restricted() -> bool:
+    """Keep an operator stop effective independently of the transient browser."""
+    marker = Path(os.getenv("JARVIS_DATA_DIR", "/app/data")) / "tesco-shopping.restricted"
+    try:
+        marker.lstat()  # The marker is content-free. Never follow links or read it.
+    except FileNotFoundError:
+        return False
+    except OSError:
+        return True
+    return True
+
+
 def available(root=ROOT):
     # An operator must provision an isolated directory accessible only to the owner worker and Core.
     try:
-        if not trusted_directory(root):
+        if shopping_restricted() or not trusted_directory(root):
             return None
         sessions = [
             p

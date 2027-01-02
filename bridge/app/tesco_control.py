@@ -6,7 +6,7 @@ import re
 import stat
 from pathlib import Path
 
-from app.tesco_session import ROOT, trusted_directory
+from app.tesco_session import ROOT, shopping_restricted, trusted_directory
 
 PROOF = re.compile("[0-9a-f]{48}")
 STATES = {"idle", "starting", "owner", "checking", "ready", "stopped", "restricted", "unavailable"}
@@ -19,6 +19,8 @@ async def control(action: str, proof: str = "", root: Path = ROOT) -> dict:
         or (action in {"start", "status"} and proof)
     ):
         raise ValueError("Invalid session transition")
+    if action != "cancel" and shopping_restricted():
+        return {"state": "restricted"}
     try:
         if not trusted_directory(root) or not stat.S_ISSOCK((root / "control").lstat().st_mode):
             return {"state": "unavailable"}
