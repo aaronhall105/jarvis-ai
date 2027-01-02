@@ -157,7 +157,10 @@ public class OwnerActivity extends ComponentActivity {
         if (!Intent.ACTION_VIEW.equals(intent.getAction())) return;
         tab = "jarvis://owner/shopping".equals(intent.getDataString()) ? SHOPPING : ACCOUNTS;
         // OAuth returns only select a tab. Pairing requires the existing device credential.
-        if (OwnerPairing.isInvite(intent.getData())) invite = intent.getData();
+        if (OwnerPairing.isInvite(intent.getData())) {
+            clearHandoff();
+            invite = intent.getData();
+        }
         setIntent(new Intent());
     }
 
@@ -179,6 +182,7 @@ public class OwnerActivity extends ComponentActivity {
 
     @Override protected void onDestroy() {
         lock();
+        clearHandoff();
         worker.shutdownNow();
         super.onDestroy();
     }
@@ -466,37 +470,108 @@ public class OwnerActivity extends ComponentActivity {
         }
     }
 
+    // Keep the screen grant separate from the return proof. Both die with the activity.
+    private Uri waitingScreen;
+    private String pendingList;
+    private long signInDeadline;
+    private long handoffGeneration;
+
+    private void clearHandoff() {
+        handoffGeneration++;
+        waitingScreen = null;
+        handBack = null;
+        pendingList = null;
+        signInDeadline = 0;
+    }
+
+    private void beginSignIn(String requestedList) {
+        clearHandoff();
+        startPage("Tesco", true);
+        signInDeadline = android.os.SystemClock.elapsedRealtime() + 600_000;
+        long request = handoffGeneration;
+        long screenVersion = generation;
+        load("Preparing Tesco on Core…", client -> client.browser("start", "", (link, claim) ->
+                main.post(() -> {
+                    if (request != handoffGeneration || android.os.SystemClock.elapsedRealtime() >= signInDeadline) return;
+                    waitingScreen = Uri.parse(link);
+                    handBack = claim;
+                    pendingList = requestedList;
+                }), () -> screenVersion == generation), result -> {
+            String state = result.optString("state");
+            if (!"owner".equals(state)) {
+                clearHandoff();
+                note(content, "restricted".equals(state)
+                        ? "Tesco access stopped. Don’t retry until the restriction has been reviewed."
+                        : "The private browser isn’t ready. No basket changes were requested.");
+                button(content, "Check status", INK, () -> show(SHOPPING));
+                return;
+            }
+            if (request == handoffGeneration) signInPanel(state);
+        }, true);
+    }
+
+    private void continueToTesco() {
+        if (waitingScreen == null || handBack == null || core == null || data == null
+                || !foreground || android.os.SystemClock.elapsedRealtime() >= signInDeadline) {
+            clearHandoff();
+            show(SHOPPING);
+            return;
+        }
+        Intent tab = TescoTab.create(this, waitingScreen);
+        if (tab == null) {
+            message("A supported browser is required. Check Chrome or Samsung Internet.");
+            return;
+        }
+        waitingScreen = null;
+        lock();
+        try {
+            startActivity(tab);
+        } catch (android.content.ActivityNotFoundException | SecurityException error) {
+            pendingList = null;
+            message("Couldn’t open the private tab. Unlock Jarvis to cancel sign-in.");
+        }
+    }
+
     private void signInPanel(String state) {
-        if (state.equals("unavailable") || state.equals("ready")) return;
+        if (signInDeadline != 0 && android.os.SystemClock.elapsedRealtime() >= signInDeadline)
+            clearHandoff();
+        if ("unavailable".equals(state) || "ready".equals(state)) {
+            clearHandoff();
+            return;
+        }
         LinearLayout box = card();
+        if ("owner".equals(state) && handBack != null && waitingScreen != null) {
+            title(box, "Sign-in needed");
+            note(box, "Your private Tesco screen is ready. Stay on Tailscale. Sign in on Tesco’s own page, return to Groceries, then close the tab.");
+            note(box, "Never enter a Tesco password or code in Jarvis. Stop if you see a security challenge.");
+            String proof = handBack;
+            button(box, "Continue to Tesco", TEAL, this::continueToTesco);
+            button(box, "Cancel sign-in", INK, () -> endControl("cancel",proof));
+            return;
+        }
         title(box, "Tesco sign-in");
         if ("idle".equals(state)) {
-            handBack = null;
-            note(box, "Control a private browser on your Ubuntu server. Use Sign in on Tesco, then return to Groceries. Come back to Jarvis to hand over.");
-            note(box, "Stay on Tailscale. Stop if Tesco blocks access or shows a security challenge. Never enter a password in Jarvis.");
-            button(box, "Sign in at Tesco", TEAL, () -> {
-                startPage("Tesco", true);
-                load("Opening your private browser…", c -> c.browser("start",""), result -> {
-                    if (!"owner".equals(result.optString("state"))) {
-                        note(content, "The private browser isn’t ready. No basket changes were requested.");
-                        button(content, "Check status", INK, () -> show(SHOPPING));
-                        return;
-                    }
-                    handBack = result.getString("proof");
-                    open(Uri.parse(result.getString("viewer")));
-                }, true);
-            });
+            clearHandoff();
+            note(box, "You can sign in now or start from Order shopping below.");
+            button(box, "Sign in at Tesco", TEAL, () -> beginSignIn(null));
         } else if ("owner".equals(state) && handBack != null) {
-            note(box, "Only hand back after you see your own signed-in Tesco Groceries page. This closes the screen. Your list stays untouched until you tap Order shopping.");
             String proof = handBack;
-            button(box, "Hand back to Jarvis", TEAL, () -> endControl("release",proof));
+            note(box, "Continue only if you saw your signed-in Tesco Groceries page. Cancel if Tesco requested a security check.");
+            if (pendingList == null) {
+                note(box, "This closes your private screen. No items will be added.");
+                button(box, "Hand back to Jarvis", TEAL, () -> endControl("release",proof));
+            } else {
+                note(box, "Jarvis will check the list again and add one of each match. You choose delivery and pay.");
+                button(box, "Hand back & prepare basket", TEAL, () -> endControl("release",proof));
+            }
             button(box, "Cancel sign-in", INK, () -> endControl("cancel",proof));
         } else {
+            if (!"starting".equals(state)) clearHandoff();
             String message = switch (state) {
-                case "starting" -> "Opening the Ubuntu browser…";
+                case "starting" -> "Preparing your private screen…";
                 case "checking" -> "Checking whether Tesco is signed in…";
                 case "owner" -> "The original control window is still active. It expires automatically.";
-                case "restricted" -> "The browser stopped for a restriction. Do not retry.";
+                case "restricted" -> "The browser stopped for safety. Do not retry until this has been reviewed.";
                 default -> "This sign-in session has ended.";
             };
             note(box, message);
@@ -505,10 +580,21 @@ public class OwnerActivity extends ComponentActivity {
     }
 
     private void endControl(String action, String proof) {
+        if (!proof.equals(handBack) || data == null || core == null) return;
+        String order = "release".equals(action) ? pendingList : null;
+        clearHandoff();
         startPage("Tesco", true);
-        handBack = null;
-        load("Closing remote control…", c -> c.browser(action, proof), result -> {
-            if ("unavailable".equals(result.optString("state"))) {
+        load("Closing your private screen…", c -> c.browser(action, proof), result -> {
+            String state = result.optString("state");
+            if (order != null && ("checking".equals(state) || "ready".equals(state))) {
+                load("Checking Tesco and your list…", c -> c.ticketAfterSignIn(order), ticket -> {
+                    if (ticket != null) prepareTesco(ticket);
+                    else {
+                        note(content, "Couldn’t verify the same list and sign-in. No items were added.");
+                        button(content, "Review shopping", INK, () -> show(SHOPPING));
+                    }
+                }, false);
+            } else if ("unavailable".equals(state)) {
                 note(content, "Couldn’t verify the hand-back. Check the session before continuing.");
                 button(content, "Check status", INK, () -> show(SHOPPING));
             } else show(SHOPPING);
@@ -532,7 +618,10 @@ public class OwnerActivity extends ComponentActivity {
             if (items.length() == 0) note(shared, "Nothing left on the shopping list.");
             else {
                 JSONObject session = result.optJSONObject("basket");
-                boolean linked = editable && session != null && "idle".equals(session.optString("state"))
+                // Older paired sessions may supply a ticket without a browser field.
+                // An explicit browser state always takes precedence over a stale ticket.
+                boolean linked = (!result.has("browser") || "ready".equals(result.optString("browser")))
+                        && editable && session != null && "idle".equals(session.optString("state"))
                         && session.optString("ticket").matches("[0-9a-f]{48}");
                 if (linked) {
                     note(shared, "Tesco · Adds one of each match at the lowest comparable price found. You choose delivery and pay.");
@@ -540,8 +629,17 @@ public class OwnerActivity extends ComponentActivity {
                     String ticket = session.getString("ticket");
                     button(shared, "Order shopping", TEAL, () -> prepareTesco(ticket));
                 }
+                if (!linked && "idle".equals(result.optString("browser")) &&
+                        session != null && ("unlinked".equals(session.optString("state")) ||
+                        "signin".equals(session.optString("state")))) {
+                    String snapshot = OwnerCore.listKey(result);
+                    if (snapshot != null) {
+                        note(shared, "Tesco · Jarvis will ask you to sign in before preparing your basket.");
+                        button(shared, "Order shopping", TEAL, () -> beginSignIn(snapshot));
+                    }
+                }
                 if (!linked && "unavailable".equals(result.optString("browser","unavailable"))) {
-                    note(shared, "Automatic basket preparation is unavailable on this Core connection. Manual shopping won’t add items for you.");
+                    note(shared, "The private browser is unavailable. You can still edit your list or add items yourself at Tesco.");
                 }
                 button(shared, "Shop manually", INK, () -> {
                     startPage("Order", true);
@@ -676,7 +774,7 @@ public class OwnerActivity extends ComponentActivity {
         } else {
             String message = switch (status) {
                 case "working" -> "Checking Tesco. You can leave the app and return to Shopping later.";
-                case "restricted" -> "Tesco stopped the session. Do not retry.";
+                case "restricted" -> "The browser stopped for safety. Do not retry until this has been reviewed.";
                 case "changed" -> "The list, price or basket changed. Check the basket before continuing.";
                 case "signin" -> "Jarvis could not verify the Tesco sign-in.";
                 case "review" -> "Check the product names, pack sizes and current basket. Jarvis could not safely match everything.";
