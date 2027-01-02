@@ -74,6 +74,7 @@ public class OwnerActivity extends ComponentActivity {
     private Uri invite;
     private DeliverySlot sharedSlot;
     private BasketReview sharedBasket;
+    private String handBack; // Memory only. Never saved to the vault or instance state.
     private boolean receivedText;
     private Runnable afterResume;
 
@@ -154,7 +155,7 @@ public class OwnerActivity extends ComponentActivity {
             return;
         }
         if (!Intent.ACTION_VIEW.equals(intent.getAction())) return;
-        tab = ACCOUNTS;
+        tab = "jarvis://owner/shopping".equals(intent.getDataString()) ? SHOPPING : ACCOUNTS;
         // OAuth returns only select a tab. Pairing requires the existing device credential.
         if (OwnerPairing.isInvite(intent.getData())) invite = intent.getData();
         setIntent(new Intent());
@@ -465,7 +466,58 @@ public class OwnerActivity extends ComponentActivity {
         }
     }
 
+    private void signInPanel(String state) {
+        if (state.equals("unavailable") || state.equals("ready")) return;
+        LinearLayout box = card();
+        title(box, "Tesco sign-in");
+        if ("idle".equals(state)) {
+            handBack = null;
+            note(box, "Control a private browser on your Ubuntu server. Use Sign in on Tesco, then return to Groceries. Come back to Jarvis to hand over.");
+            note(box, "Stay on Tailscale. Stop if Tesco blocks access or shows a security challenge. Never enter a password in Jarvis.");
+            button(box, "Sign in at Tesco", TEAL, () -> {
+                startPage("Tesco", true);
+                load("Opening your private browser…", c -> c.browser("start",""), result -> {
+                    if (!"owner".equals(result.optString("state"))) {
+                        note(content, "The private browser isn’t ready. No basket changes were requested.");
+                        button(content, "Check status", INK, () -> show(SHOPPING));
+                        return;
+                    }
+                    handBack = result.getString("proof");
+                    open(Uri.parse(result.getString("viewer")));
+                }, true);
+            });
+        } else if ("owner".equals(state) && handBack != null) {
+            note(box, "Only hand back after you see your own signed-in Tesco Groceries page. This closes the screen. Your list stays untouched until you tap Order shopping.");
+            String proof = handBack;
+            button(box, "Hand back to Jarvis", TEAL, () -> endControl("release",proof));
+            button(box, "Cancel sign-in", INK, () -> endControl("cancel",proof));
+        } else {
+            String message = switch (state) {
+                case "starting" -> "Opening the Ubuntu browser…";
+                case "checking" -> "Checking whether Tesco is signed in…";
+                case "owner" -> "The original control window is still active. It expires automatically.";
+                case "restricted" -> "The browser stopped for a restriction. Do not retry.";
+                default -> "This sign-in session has ended.";
+            };
+            note(box, message);
+            button(box, "Check status", INK, () -> show(SHOPPING));
+        }
+    }
+
+    private void endControl(String action, String proof) {
+        startPage("Tesco", true);
+        handBack = null;
+        load("Closing remote control…", c -> c.browser(action, proof), result -> {
+            if ("unavailable".equals(result.optString("state"))) {
+                note(content, "Couldn’t verify the hand-back. Check the session before continuing.");
+                button(content, "Check status", INK, () -> show(SHOPPING));
+            } else show(SHOPPING);
+        }, true);
+    }
+
     private void shopping(JSONObject result) throws Exception {
+        signInPanel(result.optString("browser","unavailable"));
+        basketStatus(result.optJSONObject("basket"), result.optJSONArray("shared"));
         LinearLayout shared = card();
         title(shared, "Shopping list");
         JSONArray items = result.optJSONArray("shared");
@@ -479,14 +531,31 @@ public class OwnerActivity extends ComponentActivity {
             } else note(shared, "Read-only list");
             if (items.length() == 0) note(shared, "Nothing left on the shopping list.");
             else {
-                button(shared, "Order shopping", INK, () -> {
+                JSONObject session = result.optJSONObject("basket");
+                boolean linked = editable && session != null && "idle".equals(session.optString("state"))
+                        && session.optString("ticket").matches("[0-9a-f]{48}");
+                if (linked) {
+                    note(shared, "Tesco · Adds one of each match at the lowest comparable price found. You choose delivery and pay.");
+                    // Core consumes this ticket only if the same item IDs and names are still current.
+                    String ticket = session.getString("ticket");
+                    button(shared, "Order shopping", TEAL, () -> prepareTesco(ticket));
+                }
+                if (!linked && "unavailable".equals(result.optString("browser","unavailable"))) {
+                    note(shared, "Automatic basket preparation is unavailable on this Core connection. Manual shopping won’t add items for you.");
+                }
+                button(shared, "Shop manually", INK, () -> {
                     startPage("Order", true);
                     load("Refreshing your list…", OwnerCore::shopping, fresh -> {
                         JSONArray current = fresh.getJSONArray("shared");
                         if (!current.toString().equals(items.toString())) {
                             note(content, "Your list changed. Check the new items before continuing.");
                             button(content, "Refresh lists", TEAL, () -> show(SHOPPING));
-                        } else chooseRetailer(current);
+                            return;
+                        }
+                        JSONObject now = fresh.optJSONObject("basket");
+                        if (now == null || "unlinked".equals(now.optString("state")))
+                            note(content, "No signed-in Jarvis session for Tesco. You can still shop manually.");
+                        chooseRetailer(current);
                     }, false);
                 });
                 for (int i = 0; i < items.length(); i++) {
@@ -516,7 +585,7 @@ public class OwnerActivity extends ComponentActivity {
             list(retailer, proposed);
             if ("approved".equals(state) && proposed.length() > 0) {
                 note(retailer, "Add your items and finish checkout at Tesco.");
-                button(retailer, "Continue to Tesco", TEAL, () -> continueShopping(proposed, true, true));
+                button(retailer, "Open Tesco manually", TEAL, () -> continueShopping(proposed, true, true));
             }
         }
     }
@@ -552,9 +621,77 @@ public class OwnerActivity extends ComponentActivity {
         });
     }
 
+    private static String pounds(int pence) {
+        return String.format(java.util.Locale.UK, "£%d.%02d", pence / 100, pence % 100);
+    }
+
+    private void prepareTesco(String ticket) {
+        startPage("Tesco", true);
+        load("Starting basket…", client -> client.prepareBasket(ticket), response -> {
+            title(content, "Checking Tesco");
+            note(content, "You can close Jarvis. Reopen Shopping to check progress if you miss the notification.");
+            button(content, "Check progress", INK, () -> show(SHOPPING));
+        }, true);
+    }
+
+    private void basketStatus(JSONObject basket, JSONArray items) throws Exception {
+        if (basket == null) return;
+        String status = basket.optString("state");
+        if (status.equals("idle") || status.equals("unlinked")) return;
+        LinearLayout box = card();
+        title(box, "Tesco basket");
+        JSONArray products = basket.optJSONArray("products");
+        int count = products == null ? 0 : products.length();
+        int total = 0;
+        boolean valid = count > 0 && count <= 10 && items != null && count == items.length();
+        if (count <= 10) for (int i = 0; i < count; i++) {
+            JSONObject product = products.getJSONObject(i);
+            String name = product.getString("name");
+            int price = product.getInt("pence");
+            if (price <= 0 || price > 100000 || name.isBlank() || name.length() > 120) {
+                valid = false;
+                break;
+            }
+            total += price;
+            note(box, name + " · " + pounds(price) + (product.optBoolean("clubcard") ? " · Clubcard" : ""));
+        }
+        if (status.equals("ready") && valid && total == basket.optInt("subtotal", -1)) {
+            title(box, "Added items · " + pounds(total));
+            note(box, "Check the final prices, delivery and payment on Tesco. Approval only opens your basket.");
+            button(box, "Approve & open basket", TEAL, () -> {
+                startPage("Tesco", true);
+                load("Checking the latest list…", OwnerCore::shopping, fresh -> {
+                    JSONObject now = fresh.optJSONObject("basket");
+                    if (now == null || !"ready".equals(now.optString("state")) ||
+                            !matchesReview(fresh, items, false) || now.optInt("subtotal", -1) != basket.optInt("subtotal") ||
+                            !products.toString().equals(now.optString("products"))) {
+                        note(content, "This review changed or expired. Check your basket before continuing.");
+                        button(content, "Refresh shopping", TEAL, () -> show(SHOPPING));
+                        return;
+                    }
+                    open(shopPage(true, true));
+                }, false);
+            });
+            button(box, "Review later", INK, () -> lock());
+        } else {
+            String message = switch (status) {
+                case "working" -> "Checking Tesco. You can leave the app and return to Shopping later.";
+                case "restricted" -> "Tesco stopped the session. Do not retry.";
+                case "changed" -> "The list, price or basket changed. Check the basket before continuing.";
+                case "signin" -> "Jarvis could not verify the Tesco sign-in.";
+                case "review" -> "Check the product names, pack sizes and current basket. Jarvis could not safely match everything.";
+                default -> "The result is uncertain. Check the basket directly and do not repeat the request.";
+            };
+            note(box, message);
+            if (!status.equals("working")) button(box, "Check basket on Tesco", INK, () -> open(shopPage(true, true)));
+            button(box, "Refresh shopping", TEAL, () -> show(SHOPPING));
+        }
+        if ("unknown".equals(basket.optString("notification"))) note(box, "Notification delivery couldn’t be confirmed.");
+    }
+
     private void chooseRetailer(JSONArray items) {
         LinearLayout box = card();
-        title(box, "Choose a shop");
+        title(box, "Shop manually");
         note(box, "Review your items, sign in and check out with the retailer. Jarvis won’t place an order.");
         button(box, "Tesco", INK, () -> retailer(items, true));
         button(box, "Amazon UK", INK, () -> retailer(items, false));
@@ -610,8 +747,8 @@ public class OwnerActivity extends ComponentActivity {
         }
         LinearLayout checkout = card();
         title(checkout, "Continue at " + store);
-        note(checkout, "Approval opens the shop. You add the items, choose delivery and confirm payment there. Jarvis won’t send your list or place an order.");
-        button(checkout, "Approve list & open " + store, TEAL, () -> continueShopping(items, tesco, false));
+        note(checkout, "Manual shopping opens the retailer. You add the items yourself.");
+        button(checkout, "Open " + store + " manually", TEAL, () -> continueShopping(items, tesco, false));
         button(checkout, "Open basket", INK, () -> open(shopPage(tesco, true)));
         button(checkout, "Add confirmed delivery", INK, () -> delivery(store, null));
         button(content, saved == null ? "Optional manual estimate" : "Edit manual estimate", PAPER,

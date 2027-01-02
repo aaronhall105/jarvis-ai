@@ -6,6 +6,10 @@ See the [version in the README](README.md) and [source notes](docs/releases/READ
 Check the [release page](https://github.com/aaronhall105/jarvis-ai/releases)
 for downloadable builds.
 
+### 2 January 2027 — [Alpha61](docs/releases/CHANGES_V19_0_0_ALPHA61.md)
+
+Show basket preparation only when supported by Core. Keep manual shopping separate.
+
 ### 1 January 2027 — [Alpha60](docs/releases/CHANGES_V19_0_0_ALPHA60.md)
 
 Open the selected shop after reviewing a shopping list. Checkout stays with the retailer.
