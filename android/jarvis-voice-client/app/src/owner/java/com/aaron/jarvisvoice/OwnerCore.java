@@ -152,6 +152,12 @@ final class OwnerCore {
     }
 
     JSONObject browser(String action, String proof) throws Exception {
+        return browser(action, proof, (screen, claim) -> {}, () -> true);
+    }
+
+    JSONObject browser(String action, String proof,
+                       java.util.function.BiConsumer<String,String> issued,
+                       java.util.function.BooleanSupplier active) throws Exception {
         boolean change = action.equals("release") || action.equals("cancel");
         if ((!change && !action.equals("start") && !action.equals("status"))
                 || (change ? !proof.matches("[a-f0-9]{48}") : !proof.isEmpty())) throw new IOException();
@@ -164,17 +170,57 @@ final class OwnerCore {
             String secret = result.getString("proof");
             if (!secret.matches("[a-f0-9]{48}") || secret.equals(result.optString("screen"))) throw new IOException();
             String link = viewer(origin, result.getString("screen"));
+            // A phone lock may interrupt polling. Keep only the owner's temporary handoff.
+            issued.accept(link, secret);
             // Check readiness only. Never repeat a start or a return command.
             for (int n = 0; n < 32; n++) {
                 Thread.sleep(750);
+                if (!active.getAsBoolean()) throw new IOException();
                 String current = browser("status", "").getString("state");
                 if (current.equals("owner"))
                     return new JSONObject().put("state", current).put("proof", secret).put("viewer", link);
+                if ("restricted".equals(current) || "stopped".equals(current))
+                    return new JSONObject().put("state", current);
                 if (!current.equals("starting")) break;
             }
             return new JSONObject().put("state","unavailable");
         }
         return new JSONObject().put("state",result.getString("state"));
+    }
+
+    // Bind an explicit shopping request to the ordered item IDs and labels.
+    // Only a temporary digest survives the phone lock while the owner signs in.
+    static String listKey(JSONObject snapshot) throws Exception {
+        JSONArray items = snapshot.optJSONArray("shared"), ids = snapshot.optJSONArray("ids");
+        if (items == null || ids == null || items.length() == 0 || items.length() > 10
+                || items.length() != ids.length()) return null;
+        java.util.HashSet<String> seen = new java.util.HashSet<>();
+        for (int n = 0; n < items.length(); n++) {
+            if (!(items.opt(n) instanceof String item) || item.isBlank()
+                    || !(ids.opt(n) instanceof String id) || id.isBlank() || !seen.add(id)) return null;
+        }
+        byte[] input = new JSONArray().put(ids).put(items).toString()
+                .getBytes(java.nio.charset.StandardCharsets.UTF_8);
+        return java.util.Base64.getEncoder().encodeToString(
+                java.security.MessageDigest.getInstance("SHA-256").digest(input));
+    }
+
+    String ticketAfterSignIn(String expected) throws Exception {
+        if (expected == null) return null;
+        for (int i = 0; i < 12; i++) {
+            String state = browser("status", "").getString("state");
+            if ("ready".equals(state)) {
+                JSONObject snapshot = shopping();
+                JSONObject basket = snapshot.optJSONObject("basket");
+                if (!expected.equals(listKey(snapshot)) || !"ready".equals(snapshot.optString("browser"))
+                        || basket == null || !"idle".equals(basket.optString("state"))) return null;
+                String ticket = basket.optString("ticket", "");
+                return ticket.matches("[a-f0-9]{48}") ? ticket : null;
+            }
+            if (!"checking".equals(state)) return null;
+            Thread.sleep(500);
+        }
+        return null;
     }
 
     JSONObject prepareBasket(String ticket) throws Exception {

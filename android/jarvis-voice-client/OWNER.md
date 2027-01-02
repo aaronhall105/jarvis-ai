@@ -78,13 +78,36 @@ phone verification. Core checks the item again and reads back the result.
 Refresh after an uncertain response. Concurrent household edits may still
 race a service call.
 
-**Shop manually** opens the retailer chooser. Manual shopping never prepares a basket.
-**Order shopping** appears only with a compatible Core, a linked owner browser session
-and a current list. Sign in personally on the retailer's own page. Stop on a challenge.
-Handing control back does not add products. Order shopping requests one background
-attempt for that exact list. Review the result before opening the retailer basket.
-The owner chooses delivery, places the order and pays. Saved passwords stay on the phone.
-Do not replay a request if the result is uncertain.
+**Shop manually** opens the retailer chooser. It never prepares a basket.
+
+On a compatible Core, **Order shopping** can request a private sign-in screen when
+the browser is idle. This prepares the Ubuntu browser on a background thread.
+When it is ready the unlocked Shopping page offers **Continue to Tesco**.
+An existing verified shopping session can skip this prompt. A blocked or
+unavailable browser cannot start an order.
+
+**Continue to Tesco** requests a [browser-owned Android tab](https://developer.android.com/reference/androidx/browser/customtabs/CustomTabsIntent)
+from Chrome or Samsung Internet for the paired private screen. Keep Tailscale
+connected. You are controlling the Ubuntu browser. Check the actual Tesco
+address in that browser before signing in. Only you should enter Tesco details
+and complete verification. No Jarvis login form, password transfer or saved
+account autofill is involved. Stop on a restriction or security challenge.
+
+Return to Groceries, close the tab, unlock Jarvis and go to Shopping. If you
+started from the list, choose **Hand back & prepare basket** to allow one
+preparation attempt. Jarvis checks the browser, item names and IDs and requests
+a fresh ticket. If you used **Sign in at Tesco** on its own, **Hand back to
+Jarvis** just returns browser control. Cancelling cannot start a basket job.
+If the screen was prepared while the app locked, unlock and reopen Shopping
+to resume an existing handoff while it is valid. No browser link or sign-in
+code is stored across process death. There is no background sign-in notification.
+
+Review verified additions. The owner chooses delivery, places the order and
+pays. Never replay an uncertain request.
+
+This update does not start a stopped browser service or enable persistent
+sign-in. If the browser is unavailable, list editing and manual shopping
+remain separate. A safety stop does not identify who stopped the session.
 
 For a separate Assist Tesco request, approve the list in the original
 phone notification. Refresh Shopping and use **Open Tesco manually** while

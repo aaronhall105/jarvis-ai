@@ -295,4 +295,68 @@ public class OwnerCoreTest {
         assertEquals("checking",core.browser("release",opened.getString("proof")).getString("state"));
         assertEquals(3,requests.size());
     }
+
+    @Test public void handoffMustMatchTheOriginalItemsAndOnlyReadStatus() throws Exception {
+        JSONObject snapshot = new JSONObject("{\"ids\":[\"1\"],\"shared\":[\"Tea\"],\"tesco\":null,\"browser\":\"ready\"}");
+        String expected = OwnerCore.listKey(snapshot);
+        String ticket = "f".repeat(48);
+        snapshot.put("basket", new JSONObject().put("state","idle").put("ticket",ticket));
+        for (String mode : new String[]{"ready","renamed","replaced","working","restricted","stopped","expired","invalid"}) {
+            JSONObject fresh = new JSONObject(snapshot.toString());
+            switch (mode) {
+                case "renamed" -> fresh.put("shared",new JSONArray().put("Coffee"));
+                case "replaced" -> fresh.put("ids",new JSONArray().put("2"));
+                case "working" -> fresh.getJSONObject("basket").put("state","working");
+                case "expired" -> fresh.put("browser","idle");
+                case "invalid" -> fresh.getJSONObject("basket").put("ticket","x");
+            }
+            boolean stop = mode.equals("restricted") || mode.equals("stopped");
+            List<String> steps = new ArrayList<>();
+            var transport=new OkHttpClient.Builder().addInterceptor(chain -> {
+                Request request=chain.request();
+                String reply;
+                if (request.method().equals("POST")) {
+                    assertTrue(request.url().encodedPath().endsWith("/tesco/session"));
+                    Buffer buf = new Buffer();
+                    request.body().writeTo(buf);
+                    assertEquals("{\"action\":\"status\"}", buf.readUtf8());
+                    steps.add("status");
+                    reply = "{\"state\":\"" + (stop ? mode : "ready") + "\"}";
+                } else {
+                    assertEquals("GET",request.method());
+                    assertTrue(request.url().encodedPath().endsWith("/mobile/shopping"));
+                    steps.add("list");
+                    reply=fresh.toString();
+                }
+                return new Response.Builder().request(request).protocol(Protocol.HTTP_1_1)
+                        .code(200).message("OK").body(ResponseBody.create(reply,MediaType.get("application/json"))).build();
+            }).build();
+            OwnerCore core = new OwnerCore("https://test.fixture.ts.net:18811","fixture",transport);
+            assertEquals(mode.equals("ready")?ticket:null,core.ticketAfterSignIn(expected));
+            assertEquals(stop?List.of("status"):List.of("status","list"),steps);
+        }
+        assertNull(OwnerCore.listKey(new JSONObject()));
+        assertNull(OwnerCore.listKey(snapshot.put("ids",new JSONArray().put("1").put("1"))
+                .put("shared",new JSONArray().put("Tea").put("Oats"))));
+    }
+
+    @Test public void lockAfterStartKeepsOnlyTheHandOffAndNeverRetries() throws Exception {
+        List<String> received = new ArrayList<>();
+        String claim = "a".repeat(48);
+        String screen = "b".repeat(48);
+        var transport=new OkHttpClient.Builder().addInterceptor(chain -> {
+            requests.add(chain.request());
+            String reply="{\"state\":\"starting\",\"proof\":\"" + claim + "\",\"screen\":\"" + screen + "\"}";
+            return new Response.Builder().request(chain.request()).protocol(Protocol.HTTP_1_1)
+                    .code(200).message("OK").body(ResponseBody.create(reply,MediaType.get("application/json"))).build();
+        }).build();
+        String origin = "https://test.fixture.ts.net:18811";
+        OwnerCore core=new OwnerCore(origin,"fixture",transport);
+        assertThrows(IOException.class, () -> core.browser("start","",(link,proof) -> {
+            received.add(link);
+            received.add(proof);
+        },()->false));
+        assertEquals(List.of(OwnerCore.viewer(origin,screen),claim),received);
+        assertEquals(1,requests.size());
+    }
 }
