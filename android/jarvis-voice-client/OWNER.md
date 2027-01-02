@@ -63,103 +63,12 @@ Serve the connection page at /connect.html from /api/integrations/mobile/connect
 along with only the required task and mobile routes. Do not expose the
 full server or enable public access.
 
-**Shopping** shows unfinished items from the shared shopping list through
-Core. An active Tesco proposal is visible while awaiting a phone decision.
-After acceptance, it is visible for up to ten minutes or until Core restarts
-or another proposal replaces it. Refresh for current data. No shopping
-item, account or order is changed by viewing the list.
-
-An old manual IP is ignored after the update. The encrypted record stays
-intact. Use your existing installation and unlock once on home Wi-Fi before
-travelling. Select Settings to check which route was verified.
-
-Tap a shared item to rename, complete or remove it. Each change needs
-phone verification. Core checks the item again and reads back the result.
-Refresh after an uncertain response. Concurrent household edits may still
-race a service call.
-
-**Shop with Samsung Food** opens an Owner review. Up to 100 single-line
-items are supported. Missing IDs, duplicate IDs and ambiguous line breaks
-disable the option. No item is silently dropped. Prices, availability,
-quantities and substitutions need your review. No order or delivery is
-confirmed here. Existing Tesco browser stops remain unchanged.
-
-- **Manual import** works with existing editable lists. On confirmation the
-  phone rechecks item IDs, order and names, copies names to the Android
-  clipboard with a sensitive flag, locks Owner and opens Samsung Food.
-  Keyboard and clipboard history may retain them. In Saved, choose +,
-  then Create new recipe. Paste the list into Ingredients, check each
-  line and keep it private. Add the ingredients to a shopping list.
-  [Samsung Food bulk paste instructions](https://support.samsungfood.com/hc/en-us/articles/18365401619348-How-to-Create-Your-Own-Recipe-with-Recipe-Builder)
-- **Send list for matching** requires approved
-  [Whisk Graph access](https://docs.whisk.com/shopping-list-mobile-api/overview).
-  This is off by default. Only after provider approval and staging checks,
-  inject JARVIS_FOOD_TRANSFER_TOKEN as a private Core runtime secret, never
-  into a client or source file. Use a single Core worker and allow only the
-  owner-authenticated POST /api/integrations/mobile/shopping/food on the
-  existing private connection. An editable read returns a three-minute
-  single-use ticket bound to the principal and list. On confirmation Core
-  checks the list again, sends just the item strings and returns a validated
-  mobile landing link. This link can appear in browser history. Never log
-  the link, ticket or contents. Removing the credential and restarting Core
-  returns the app to manual import. Never substitute a retailer password.
-
-Use a test list and verify product matching and retailer availability
-before relying on either path. Check whether Tesco is offered for your
-location. Review the basket, select delivery and pay at the retailer.
-
-**Shop manually** opens the retailer chooser. It never prepares a basket.
-
-On a compatible Core, **Order shopping** can request a private sign-in screen when
-the browser is idle. This prepares the Ubuntu browser on a background thread.
-When it is ready the unlocked Shopping page offers **Continue to Tesco**.
-An existing verified shopping session can skip this prompt. A blocked or
-unavailable browser cannot start an order.
-
-**Continue to Tesco** requests a [browser-owned Android tab](https://developer.android.com/reference/androidx/browser/customtabs/CustomTabsIntent)
-from Chrome or Samsung Internet for the paired private screen. Keep Tailscale
-connected. You are controlling the Ubuntu browser. Check the actual Tesco
-address in that browser before signing in. Only you should enter Tesco details
-and complete verification. No Jarvis login form, password transfer or saved
-account autofill is involved. Stop on a restriction or security challenge.
-
-Return to Groceries, close the tab, unlock Jarvis and go to Shopping. If you
-started from the list, choose **Hand back & prepare basket** to allow one
-preparation attempt. Jarvis checks the browser, item names and IDs and requests
-a fresh ticket. If you used **Sign in at Tesco** on its own, **Hand back to
-Jarvis** just returns browser control. Cancelling cannot start a basket job.
-If the screen was prepared while the app locked, unlock and reopen Shopping
-to resume an existing handoff while it is valid. No browser link or sign-in
-code is stored across process death. There is no background sign-in notification.
-
-Review verified additions. The owner chooses delivery, places the order and
-pays. Never replay an uncertain request.
-
-This update does not start a stopped browser service or enable persistent
-sign-in. If the browser is unavailable, list editing and manual shopping
-remain separate. A safety stop does not identify who stopped the session.
-
-For a separate Assist Tesco request, approve the list in the original
-phone notification. Refresh Shopping and use **Open Tesco manually** while
-the approved list is current. A copied price review also has direct links
-to open the retailer's existing basket.
-
-The manual option is a local choice to continue to the shop.
-It does not approve a payment, reserve a slot, send the full list or fill
-a basket. You add items and confirm checkout on the retailer site.
-
-To review prices, select and share plain text from the basket to Jarvis
-or use **Shopping → Import basket** and paste. Select item labels with
-GBP amounts, delivery, the total and optionally the slot. Exclude private
-details. Use one amount per line, for example “Bread £1.25” or
-“Total £13.50”. The review runs on the phone and does not fetch a website,
-read your clipboard in the background or save the basket. Clipboard copies
-may persist outside the app. It cannot read screenshots or a link alone.
-
-A preview may miss lines. It shows the total from the selected text only
-when clearly labelled. It never infers a final bill by summing product
-prices. Verify all products, fees and delivery details with the retailer.
-Manual estimates remain optional and local. Checkout stays with the shop.
+**Open Tesco Groceries** in Calendar opens the same fixed public link each
+time. The app locks before leaving. No shopping list, account details,
+clipboard contents, or event fields are passed to Tesco. Choose products,
+book delivery and pay at the retailer. Existing saved logins remain in
+the local vault. Opening an old shopping shortcut selects Calendar after
+unlocking. It cannot open a retailer automatically.
 
 After the shop confirms delivery, use **Add confirmed delivery** or share
 the slot as plain text to Jarvis. Include the year and both times, e.g.
@@ -177,8 +86,7 @@ their ability to create events. Only writable destinations offer creation.
 Copying a timed event creates a separate entry with title and time after
 review. Later changes and cancellations are independent. There is no
 background sharing with household speakers or bulk import. On the
-private Owner proxy serve /api/integrations/mobile/calendar alongside
-/api/integrations/mobile/shopping, preserving query strings and POST.
+private Owner proxy serve /api/integrations/mobile/calendar, preserving query strings and POST.
 
 **Open Jarvis updates** remains on the locked screen.
 The classic interface is preserved in the source tree.
@@ -218,8 +126,7 @@ The classic interface is preserved in the source tree.
 - The owner inbox refreshes on demand. It has no background listener.
   Existing notification and watch routes are unchanged.
 - A password saved here does not sign Core into a website. There is no web
-  autofill, payment submission or direct checkout. Tesco list decisions use
-  the existing Home Assistant phone notification. Checkout stays with Tesco.
+  autofill, payment submission or direct checkout. Checkout stays with the retailer.
 - Only explicit interaction and single-step plan decisions use the mobile
   task routes. Group mail actions and unrelated authorisation routes
   remain outside this inbox. No Guardian grant is issued by this build.
