@@ -78,6 +78,36 @@ phone verification. Core checks the item again and reads back the result.
 Refresh after an uncertain response. Concurrent household edits may still
 race a service call.
 
+**Shop with Samsung Food** opens an Owner review. Up to 100 single-line
+items are supported. Missing IDs, duplicate IDs and ambiguous line breaks
+disable the option. No item is silently dropped. Prices, availability,
+quantities and substitutions need your review. No order or delivery is
+confirmed here. Existing Tesco browser stops remain unchanged.
+
+- **Manual import** works with existing editable lists. On confirmation the
+  phone rechecks item IDs, order and names, copies names to the Android
+  clipboard with a sensitive flag, locks Owner and opens Samsung Food.
+  Keyboard and clipboard history may retain them. In Saved, choose +,
+  then Create new recipe. Paste the list into Ingredients, check each
+  line and keep it private. Add the ingredients to a shopping list.
+  [Samsung Food bulk paste instructions](https://support.samsungfood.com/hc/en-us/articles/18365401619348-How-to-Create-Your-Own-Recipe-with-Recipe-Builder)
+- **Send list for matching** requires approved
+  [Whisk Graph access](https://docs.whisk.com/shopping-list-mobile-api/overview).
+  This is off by default. Only after provider approval and staging checks,
+  inject JARVIS_FOOD_TRANSFER_TOKEN as a private Core runtime secret, never
+  into a client or source file. Use a single Core worker and allow only the
+  owner-authenticated POST /api/integrations/mobile/shopping/food on the
+  existing private connection. An editable read returns a three-minute
+  single-use ticket bound to the principal and list. On confirmation Core
+  checks the list again, sends just the item strings and returns a validated
+  mobile landing link. This link can appear in browser history. Never log
+  the link, ticket or contents. Removing the credential and restarting Core
+  returns the app to manual import. Never substitute a retailer password.
+
+Use a test list and verify product matching and retailer availability
+before relying on either path. Check whether Tesco is offered for your
+location. Review the basket, select delivery and pay at the retailer.
+
 **Shop manually** opens the retailer chooser. It never prepares a basket.
 
 On a compatible Core, **Order shopping** can request a private sign-in screen when

@@ -601,6 +601,48 @@ public class OwnerActivity extends ComponentActivity {
         }, true);
     }
 
+    private void reviewFood(FoodList reviewed, String ticket) throws Exception {
+        startPage("Samsung Food", true);
+        LinearLayout box = card();
+        title(box, "Review your list");
+        list(box, reviewed.items());
+        boolean partner = ticket.matches("[0-9a-f]{48}");
+        if (partner) {
+            note(box, "Send these items to Samsung Food for matching. Choose Tesco if offered, then check quantities, prices and substitutions. You handle checkout.");
+            button(box, "Send list for matching", TEAL, () -> {
+                startPage("Samsung Food", true);
+                load("Checking your list and requesting a match…", c -> c.foodLink(ticket), link -> {
+                    if (link != null) open(Uri.parse(link));
+                    else {
+                        note(content, "No verified matching link. The list may have been shared. No order was placed.");
+                        button(content, "Refresh shopping", INK, () -> show(SHOPPING));
+                    }
+                }, true);
+            });
+        } else {
+            note(box, "Manual import · Automatic matching is unavailable. Copy these items to the system clipboard, then paste them together in Samsung Food.");
+            note(box, "1. Tap + and create a recipe. Give it a name.\n2. Paste in Ingredients, review each line and save privately.\n3. Add to a shopping list. Choose Tesco if offered and check products and prices.");
+            note(box, "Your keyboard may save clipboard history. Only copy items you’re happy to share. This won’t fill a basket or place an order.");
+            button(box, "Copy list and open Samsung Food", TEAL, () -> {
+                startPage("Samsung Food", true);
+                load("Checking for changes…", OwnerCore::shopping, current -> {
+                    if (!reviewed.matches(FoodList.read(current))) {
+                        note(content, "The list changed or is unavailable. Nothing copied.");
+                        button(content, "Refresh shopping", INK, () -> show(SHOPPING));
+                        return;
+                    }
+                    android.content.ClipData clip = android.content.ClipData.newPlainText("Shopping", reviewed.text());
+                    android.os.PersistableBundle flags = new android.os.PersistableBundle();
+                    flags.putBoolean("android.content.extra.IS_SENSITIVE", true);
+                    clip.getDescription().setExtras(flags);
+                    getSystemService(android.content.ClipboardManager.class).setPrimaryClip(clip);
+                    open(Uri.parse("https://app.samsungfood.com/"));
+                }, false);
+            });
+        }
+        button(box, "Back to shopping", INK, () -> show(SHOPPING));
+    }
+
     private void shopping(JSONObject result) throws Exception {
         signInPanel(result.optString("browser","unavailable"));
         basketStatus(result.optJSONObject("basket"), result.optJSONArray("shared"));
@@ -640,6 +682,14 @@ public class OwnerActivity extends ComponentActivity {
                 }
                 if (!linked && "unavailable".equals(result.optString("browser","unavailable"))) {
                     note(shared, "The private browser is unavailable. You can still edit your list or add items yourself at Tesco.");
+                }
+                FoodList food = FoodList.read(result);
+                if (food != null) {
+                    String foodTicket = result.optString("foodTicket", "");
+                    note(shared, foodTicket.matches("[0-9a-f]{48}")
+                            ? "Samsung Food · Review items before sharing for matching."
+                            : "Samsung Food · Copy the list for manual import.");
+                    button(shared, "Shop with Samsung Food", INK, () -> reviewFood(food, foodTicket));
                 }
                 button(shared, "Shop manually", INK, () -> {
                     startPage("Order", true);

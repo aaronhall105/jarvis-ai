@@ -42,8 +42,8 @@ def test_recovery_retains_entire_published_alpha43_android_tree():
 
 def test_recovery_has_new_monotonic_identity_and_matching_release_notes():
     release = load_manifest()["current_release"]
-    assert release["version_name"] == "19.0.0-alpha62"
-    assert release["version_code"] == 190640
+    assert release["version_name"] == "19.0.0-alpha63"
+    assert release["version_code"] == 190650
     assert release["version_code"] > max(
         190420,
         190430,
@@ -67,11 +67,12 @@ def test_recovery_has_new_monotonic_identity_and_matching_release_notes():
         190610,
         190620,
         190630,
+        190640,
     )
     assert release["phone_package"] == "com.aaron.jarvisvoice"
     for component in ("app", "wear"):
         gradle = (ROOT / ANDROID / component / "build.gradle.kts").read_text()
         assert 'applicationId = "com.aaron.jarvisvoice"' in gradle
-    notes = (ROOT / "docs/releases/CHANGES_V19_0_0_ALPHA62.md").read_text()
-    assert "190640" in notes
+    notes = (ROOT / "docs/releases/CHANGES_V19_0_0_ALPHA63.md").read_text()
+    assert "190650" in notes
     assert "No storage migration" in notes

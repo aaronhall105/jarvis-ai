@@ -689,4 +689,78 @@ public class OwnerActivityTest {
             }
         }
     }
+    @Test public void foodReviewRequiresConsentAndChecksCurrentItemsBeforeSharing() throws Exception {
+        for (String mode : new String[]{"copy","stale","transfer","badLink","locked","expired"}) {
+            try (var screen = Robolectric.buildActivity(OwnerActivity.class).setup()) {
+                OwnerActivity owner = screen.get();
+                showFixture(owner);
+                View page = owner.getWindow().getDecorView();
+                find(page, "Shopping").performClick();
+                var clipboard = owner.getSystemService(android.content.ClipboardManager.class);
+                clipboard.clearPrimaryClip();
+                var calls = new java.util.concurrent.ConcurrentLinkedQueue<String>();
+                String ticket = "f".repeat(48);
+                String link = "https://graph.whisk.com/v1/lists/transfers/" + "a".repeat(32) + "/landing";
+                boolean partner = java.util.Set.of("transfer","badLink","expired").contains(mode);
+                JSONObject snapshot = new JSONObject().put("browser","restricted")
+                        .put("shared",new JSONArray().put("2 l milk").put("Tea & coffee"))
+                        .put("ids",new JSONArray().put("1").put("2")).put("tesco",JSONObject.NULL);
+                if (partner) snapshot.put("foodTicket",ticket);
+                var transport = new okhttp3.OkHttpClient.Builder().addInterceptor(chain -> {
+                    var req = chain.request();
+                    calls.add(req.method()+" "+req.url().encodedPath());
+                    String body;
+                    if (req.method().equals("POST")) {
+                        okio.Buffer b = new okio.Buffer();
+                        req.body().writeTo(b);
+                        assertEquals("{\"ticket\":\"" + ticket + "\"}",b.readUtf8());
+                        assertTrue(req.body().isOneShot());
+                        body = "{\"landingUrl\":\"" + link + (mode.equals("badLink") ? "?bad" : "") + "\"}";
+                    } else {
+                        body = snapshot.toString().replace("\"2\"",mode.equals("stale") ? "\"3\"" : "\"2\"");
+                    }
+                    return new okhttp3.Response.Builder().request(req).protocol(okhttp3.Protocol.HTTP_1_1)
+                            .code(mode.equals("expired") ? 409 : 200).message("OK")
+                            .body(okhttp3.ResponseBody.create(body,okhttp3.MediaType.get("application/json"))).build();
+                }).build();
+                Field core = OwnerActivity.class.getDeclaredField("core");
+                core.setAccessible(true);
+                core.set(owner,new OwnerCore("https://test.fixture.ts.net:18811","fixture",transport));
+                Method shop = OwnerActivity.class.getDeclaredMethod("shopping",JSONObject.class);
+                shop.setAccessible(true);
+                shop.invoke(owner,snapshot);
+                find(page,"Shop with Samsung Food").performClick();
+                assertTrue(calls.isEmpty());
+                assertFalse(clipboard.hasPrimaryClip());
+                assertNull(Shadows.shadowOf(owner).getNextStartedActivity());
+                assertNotNull(find(page,"•  Tea & coffee"));
+                View approve = find(page, partner ? "Send list for matching" : "Copy list and open Samsung Food");
+                assertNotNull(approve);
+                approve.performClick();
+                if (mode.equals("locked")) find(page,"Lock").performClick();
+                Field worker = OwnerActivity.class.getDeclaredField("worker");
+                worker.setAccessible(true);
+                ((java.util.concurrent.ExecutorService)worker.get(owner)).submit(()->{}).get(5,java.util.concurrent.TimeUnit.SECONDS);
+                Shadows.shadowOf(Looper.getMainLooper()).idle();
+                var intent = Shadows.shadowOf(owner).getNextStartedActivity();
+                if (mode.equals("locked")) {
+                    assertFalse(clipboard.hasPrimaryClip());
+                    assertNull(intent);
+                    continue;
+                }
+                assertEquals(java.util.List.of(partner ? "POST /api/integrations/mobile/shopping/food"
+                        : "GET /api/integrations/mobile/shopping"),new java.util.ArrayList<>(calls));
+                if (mode.equals("copy")) {
+                    var clip = clipboard.getPrimaryClip();
+                    assertEquals("2 l milk\nTea & coffee",clip.getItemAt(0).getText().toString());
+                    assertTrue(clip.getDescription().getExtras().getBoolean("android.content.extra.IS_SENSITIVE"));
+                    assertEquals("https://app.samsungfood.com/",intent.getDataString());
+                } else {
+                    assertFalse(clipboard.hasPrimaryClip());
+                    if (mode.equals("transfer")) assertEquals(link,intent.getDataString());
+                    else assertNull(intent);
+                }
+            }
+        }
+    }
 }
