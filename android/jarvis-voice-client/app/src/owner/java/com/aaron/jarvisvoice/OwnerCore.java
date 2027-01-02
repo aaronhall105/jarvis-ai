@@ -137,6 +137,20 @@ final class OwnerCore {
         return result.getString("status").replace('_', ' ').toLowerCase(java.util.Locale.UK);
     }
 
+    String foodLink(String ticket) throws Exception {
+        if (!ticket.matches("[0-9a-f]{48}")) return null;
+        try {
+            String link = request(MOBILE + "shopping/food", new JSONObject().put("ticket", ticket))
+                    .optString("landingUrl", "");
+            return link.matches("https://graph[.]whisk[.]com/v1/lists/transfers/[a-f0-9]{32}/landing")
+                    ? link : null;
+        } catch (Changed stale) {
+            throw stale;
+        } catch (IOException unavailable) {
+            return null;
+        }
+    }
+
     JSONObject shopping() throws Exception {
         JSONObject result = request(MOBILE + "shopping?editable=true", null);
         if (!result.has("shared") || !result.has("tesco")) throw new IOException();

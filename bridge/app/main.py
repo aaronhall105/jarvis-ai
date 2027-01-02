@@ -57,7 +57,7 @@ from app.followup_engine import FollowUpEngine
 from app.intent_engine import IntentEngine, IntentError
 from app.house_awareness import HouseAwarenessEngine
 from app.owner_calendar import Appointment, create as create_calendar_event, schedule
-from app import tesco_control, tesco_orders
+from app import food_transfer, tesco_control, tesco_orders
 from app.owner_shopping import ShoppingChange, edit_shopping, shopping_snapshot
 from app.home_assistant import (
     HomeAssistantClient,
@@ -6044,7 +6044,20 @@ async def mobile_owner_shopping(
     if editable:
         snapshot["basket"] = tesco_orders.orders.view(owner, snapshot)
         snapshot["browser"] = (await tesco_control.control("status"))["state"]
+        if ticket := food_transfer.offer(owner, snapshot):
+            snapshot["foodTicket"] = ticket
     return JSONResponse(snapshot, headers={"Cache-Control": "private, no-store"})
+
+
+@app.post("/api/integrations/mobile/shopping/food")
+async def mobile_food_transfer(
+    command: dict, authorization: str | None = Header(default=None)
+) -> JSONResponse:
+    owner = _require_mobile_integration_principal(authorization)
+    review = food_transfer.claim(owner, command)
+    snapshot = await shopping_snapshot(home_assistant, editable=True)
+    link = await food_transfer.transfer(review, snapshot)
+    return JSONResponse({"landingUrl": link}, headers={"Cache-Control": "private, no-store"})
 
 
 @app.post("/api/integrations/mobile/shopping/tesco/session")
