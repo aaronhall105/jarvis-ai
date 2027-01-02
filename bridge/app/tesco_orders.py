@@ -83,22 +83,21 @@ class Orders:
         self.state = "idle"
 
     def view(self, owner, snapshot):
+        if not owner or (self.owner and self.owner != owner):
+            return {"state": "unlinked"}
+        if isinstance(self.provider, tesco_session.Remote):
+            # A completed result stays visible for the full review window.
+            # A new socket never clears a restriction or an uncertain result.
+            refresh = self.state == "idle" or (
+                self.state == "ready" and self.until <= time.monotonic()
+            )
+            session = tesco_session.available() if refresh or self.state == "signin" else None
+            if (refresh or (self.state == "signin" and session)) and session != self.provider.path:
+                self.__init__()
         if self.provider is None:
             session = tesco_session.available()
             if session is not None:
                 self.bind(owner, tesco_session.Remote(session))
-        elif isinstance(self.provider, tesco_session.Remote) and self.state != "working":
-            session = tesco_session.available()
-            if self.state == "idle" and session != self.provider.path:
-                self.__init__()
-                return {"state": "unlinked"}
-            if (
-                self.state != "idle"
-                and self.until <= time.monotonic()
-                and session != self.provider.path
-            ):
-                self.__init__()
-                return {"state": "unlinked"}
         if self.provider is None or self.owner != owner:
             return {"state": "unlinked"}
         current = lines(snapshot)
