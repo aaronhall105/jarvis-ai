@@ -253,3 +253,43 @@ def test_compare_comparable_packs_only():
         t.cheapest("chips", choices + [Offer("100006", "Another Straight Cut Chips 750g", 110)])
     with pytest.raises(t.Stop):
         t.cheapest("Gluten free chips", choices)
+
+
+def test_session_rollover_on_first_refresh(monkeypatch, tmp_path):
+    current = tmp_path / "one"
+    monkeypatch.setattr(t.tesco_session, "available", lambda: current)
+    orders = t.Orders()
+    first = orders.view("owner", LIST)["ticket"]
+    orders.state = "ready"
+    current = tmp_path / "two"
+    assert orders.view("owner", LIST)["state"] == "ready"
+    orders.until = 0
+    assert orders.view("another", LIST) == {"state": "unlinked"}
+    assert orders.owner == "owner"
+    renewed = orders.view("owner", LIST)
+    assert renewed["state"] == "idle" and renewed["ticket"] != first
+    assert orders.provider.path == current
+    current = None
+    assert orders.view("owner", LIST) == {"state": "unlinked"}
+
+
+@pytest.mark.parametrize("state", ["restricted", "unknown", "working", "changed"])
+def test_no_rearm_after_unsafe_result(monkeypatch, tmp_path, state):
+    orders = t.Orders()
+    orders.bind("owner", t.tesco_session.Remote(tmp_path / "previous"))
+    orders.state = state
+    monkeypatch.setattr(t.tesco_session, "available", lambda: tmp_path / "next")
+    assert orders.view("owner", LIST)["state"] == state
+    assert not orders.ticket
+
+
+def test_clean_expiry_requires_fresh_manual_link(monkeypatch, tmp_path):
+    orders = t.Orders()
+    orders.bind("owner", t.tesco_session.Remote(tmp_path / "before"))
+    orders.state = "signin"
+    current = None
+    monkeypatch.setattr(t.tesco_session, "available", lambda: current)
+    assert orders.view("owner", LIST)["state"] == "signin"
+    current = tmp_path / "after"
+    assert orders.view("owner", LIST)["state"] == "idle"
+    assert orders.provider.path == current
