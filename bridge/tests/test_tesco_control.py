@@ -45,3 +45,34 @@ async def test_status_excludes_proof(tmp_path):
         assert await tc.control("status", root=tmp_path) == {"state": "owner"}
         tmp_path.chmod(0o755)
         assert await tc.control("status", root=tmp_path) == {"state": "unavailable"}
+
+
+@pytest.mark.parametrize("action", ["status", "start", "release"])
+async def test_operator_stop_survives_worker_exit(action, tmp_path, monkeypatch):
+    monkeypatch.setenv("JARVIS_DATA_DIR", str(tmp_path))
+    (tmp_path / "tesco-shopping.restricted").touch()
+    proof = "a" * 48 if action == "release" else ""
+    assert await tc.control(action, proof, root=tmp_path) == {"state": "restricted"}
+
+
+async def test_stopped_worker_cannot_offer_a_stale_session(tmp_path, monkeypatch):
+    from app.tesco_session import available
+
+    monkeypatch.setenv("JARVIS_DATA_DIR", str(tmp_path))
+    path = tmp_path / ("session-" + "b" * 32)
+    server = await asyncio.start_unix_server(AsyncMock(), path=path)
+    async with server:
+        assert available(tmp_path) == path
+        (tmp_path / "tesco-shopping.restricted").symlink_to(tmp_path / "missing")
+        assert available(tmp_path) is None
+
+
+async def test_stop_precedes_replacement_worker(tmp_path, monkeypatch):
+    monkeypatch.setenv("JARVIS_DATA_DIR", str(tmp_path))
+    connect = AsyncMock()
+    monkeypatch.setattr(asyncio, "open_unix_connection", connect)
+    server = await asyncio.start_unix_server(AsyncMock(), path=tmp_path / "control")
+    async with server:
+        (tmp_path / "tesco-shopping.restricted").touch()
+        assert await tc.control("start", root=tmp_path) == {"state": "restricted"}
+        connect.assert_not_called()
