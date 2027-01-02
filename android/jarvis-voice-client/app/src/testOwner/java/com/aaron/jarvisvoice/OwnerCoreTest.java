@@ -221,4 +221,78 @@ public class OwnerCoreTest {
         assertTrue(status.getBoolean("readable"));
         assertFalse(status.has("events"));
     }
+
+    @Test public void prepareOnlySendsTheSingleUseTicket() throws Exception {
+        OwnerCore client = fake(null,"{\"state\":\"working\"}");
+        String ticket = "a".repeat(48);
+        assertThrows(IOException.class, () -> client.prepareBasket("not trusted"));
+        assertEquals(0,requests.size());
+        assertEquals("working",client.prepareBasket(ticket).getString("state"));
+        assertEquals(1,requests.size());
+        Request request = requests.get(0);
+        assertEquals("POST",request.method());
+        assertEquals(BASE + "/api/integrations/mobile/shopping/tesco",request.url().toString());
+        assertTrue(request.body().isOneShot());
+        Buffer buffer = new Buffer();
+        request.body().writeTo(buffer);
+        assertEquals("{\"ticket\":\""+ticket+"\"}",buffer.readUtf8());
+    }
+
+    @Test public void viewerIsOnlyOnThePairedPrivateOrigin() throws Exception {
+        String screen = "a".repeat(48);
+        String origin = "https://test.fixture.ts.net:18811";
+        assertEquals("https://test.fixture.ts.net:18931/vnc.html#autoconnect=true&resize=scale&path=screen/"+screen,
+                OwnerCore.viewer(origin, screen));
+        for (String bad : new String[]{"https://evil.example", origin+"/login", origin+"@evil.example",
+                "https://127.0.0.1:18811", "http://test.fixture.ts.net:18811"}) {
+            assertThrows(IOException.class, () -> OwnerCore.viewer(bad,screen));
+        }
+        assertThrows(IOException.class, () -> OwnerCore.viewer(origin,screen+"&redirect=example"));
+        assertThrows(IOException.class, () -> fake(null,null).browser("enter_password",""));
+        assertThrows(IOException.class, () -> fake(null,null).browser("release",""));
+        assertTrue(requests.isEmpty());
+    }
+
+    @Test public void onlyControlRequestsTravelThroughCore() throws Exception {
+        String screen = "c".repeat(48);
+        String proof = "a".repeat(48);
+        var transport = new OkHttpClient.Builder().addInterceptor(chain -> {
+            Request request = chain.request();
+            assertTrue(request.body().isOneShot());
+            assertEquals("POST", request.method());
+            assertEquals("/api/integrations/mobile/shopping/tesco/session",request.url().encodedPath());
+            Buffer buf = new Buffer();
+            request.body().writeTo(buf);
+            try {
+            JSONObject sent = new JSONObject(buf.readUtf8());
+            requests.add(request);
+            JSONObject reply = new JSONObject().put("viewer","https://example.invalid/");
+            switch(sent.getString("action")) {
+                case "start":
+                    assertEquals(1,sent.length());
+                    reply.put("state","starting").put("proof",proof).put("screen",screen);
+                    break;
+                case "status":
+                    assertEquals(1,sent.length());
+                    reply.put("state","owner");
+                    break;
+                case "release":
+                    assertEquals(2,sent.length());
+                    assertEquals(proof,sent.getString("proof"));
+                    reply.put("state","checking");
+                    break;
+                default: fail();
+            }
+            return new Response.Builder().request(request).protocol(Protocol.HTTP_1_1).code(200).message("OK")
+                    .body(ResponseBody.create(reply.toString(),MediaType.get("application/json"))).build();
+            } catch (org.json.JSONException malformed) { throw new AssertionError(malformed); }
+        }).build();
+        OwnerCore core=new OwnerCore("https://test.fixture.ts.net:18811","fixture",transport);
+        JSONObject opened=core.browser("start","");
+        assertTrue(opened.getString("viewer").endsWith("screen/"+screen));
+        assertFalse(opened.getString("viewer").contains(proof));
+        assertFalse(opened.getString("viewer").contains("example.invalid"));
+        assertEquals("checking",core.browser("release",opened.getString("proof")).getString("state"));
+        assertEquals(3,requests.size());
+    }
 }

@@ -21,11 +21,11 @@ def _historical_bytes(commit: str, relative: str) -> bytes:
 
 def test_candidate_is_above_published_and_reserved_recovery_versions():
     release = load_manifest()["current_release"]
-    assert release["version_name"] == "19.0.0-alpha60"
+    assert release["version_name"] == "19.0.0-alpha61"
     # Published alpha40/43; PR98 alpha41; documented alpha42 return plan.
     assert (
         release["version_code"]
-        == 190620
+        == 190630
         > max(
             190420,
             190430,
@@ -47,6 +47,7 @@ def test_candidate_is_above_published_and_reserved_recovery_versions():
             190590,
             190600,
             190610,
+            190620,
         )
     )
     assert release["phone_package"] == "com.aaron.jarvisvoice"

@@ -76,19 +76,22 @@ travelling. Select Settings to check which route was verified.
 Tap a shared item to rename, complete or remove it. Each change needs
 phone verification. Core checks the item again and reads back the result.
 Refresh after an uncertain response. Concurrent household edits may still
-race a service call. **Order shopping** refreshes the list and opens a retailer chooser.
-Only a selected search goes to Tesco or Amazon UK. No automatic sign-in,
-basket filling or purchase. Passwords in Accounts stay in the phone vault.
+race a service call.
 
-Use **Order shopping**, choose the retailer and review your list.
-**Approve list & open Tesco** (or Amazon UK) rechecks the shared items with
-Core and opens the shop. A change or unavailable list stops the handoff.
+**Shop manually** opens the retailer chooser. Manual shopping never prepares a basket.
+**Order shopping** appears only with a compatible Core, a linked owner browser session
+and a current list. Sign in personally on the retailer's own page. Stop on a challenge.
+Handing control back does not add products. Order shopping requests one background
+attempt for that exact list. Review the result before opening the retailer basket.
+The owner chooses delivery, places the order and pays. Saved passwords stay on the phone.
+Do not replay a request if the result is uncertain.
+
 For a separate Assist Tesco request, approve the list in the original
-phone notification. Refresh Shopping and use **Continue to Tesco** while
+phone notification. Refresh Shopping and use **Open Tesco manually** while
 the approved list is current. A copied price review also has direct links
 to open the retailer's existing basket.
 
-Approving the shared list is a local choice to continue to the shop.
+The manual option is a local choice to continue to the shop.
 It does not approve a payment, reserve a slot, send the full list or fill
 a basket. You add items and confirm checkout on the retailer site.
 

@@ -47,6 +47,7 @@
                 <data android:scheme="jarvis" />
                 <data android:host="owner" />
                 <data android:path="/connect" />
+                <data android:path="/shopping" />
             </intent-filter>
         </activity>
         <activity android:name=".UpdatesActivity" android:exported="false" />

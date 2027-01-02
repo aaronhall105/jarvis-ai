@@ -188,7 +188,9 @@ public class OwnerActivityTest {
             list.setAccessible(true);
             list.invoke(owner, new JSONObject().put("shared", new JSONArray().put("Biscuits"))
                     .put("ids", new JSONArray().put("a")));
-            assertNotNull(find(page, "Order shopping"));
+            assertNotNull(find(page, "Shop manually"));
+            assertNull(find(page, "Order shopping"));
+            assertNull(Shadows.shadowOf(owner).getNextStartedActivity());
             find(page, "Biscuits").performClick();
             assertNotNull(find(page, "Save changes"));
             assertNotNull(find(page, "Mark as bought"));
@@ -338,7 +340,7 @@ public class OwnerActivityTest {
         }
     }
 
-    @Test public void approveListOpensSelectedShopOnlyAfterFreshRead() throws Exception {
+    @Test public void manualShopOpensSelectedShopOnlyAfterFreshRead() throws Exception {
         for (boolean same : new boolean[]{true, false}) {
             try (var screen = Robolectric.buildActivity(OwnerActivity.class).setup()) {
                 OwnerActivity owner = screen.get();
@@ -362,7 +364,7 @@ public class OwnerActivityTest {
                 shop.setAccessible(true);
                 shop.invoke(owner,items,true);
                 assertNull(Shadows.shadowOf(owner).getNextStartedActivity());
-                find(page, "Approve list & open Tesco").performClick();
+                find(page, "Open Tesco manually").performClick();
                 Field worker = OwnerActivity.class.getDeclaredField("worker");
                 worker.setAccessible(true);
                 ((java.util.concurrent.ExecutorService) worker.get(owner)).submit(() -> {})
@@ -416,6 +418,120 @@ public class OwnerActivityTest {
             assertNotNull(find(page, "Unlock Jarvis"));
             assertEquals("https://www.amazon.co.uk/gp/cart/view.html",OwnerActivity.shopPage(false,true).toString());
             assertEquals("https://www.amazon.co.uk/",OwnerActivity.shopPage(false,false).toString());
+        }
+    }
+    @Test public void orderShoppingStartsOneJobAndNeverLaunchesCheckout() throws Exception {
+            try (var screen = Robolectric.buildActivity(OwnerActivity.class).setup()) {
+                OwnerActivity owner = screen.get();
+                showFixture(owner);
+                View page = owner.getWindow().getDecorView();
+                find(page, "Shopping").performClick();
+                JSONArray items = new JSONArray().put("Tea");
+                JSONObject job = new JSONObject().put("state","idle").put("ticket","a".repeat(48));
+                JSONObject snapshot = new JSONObject().put("shared",items).put("ids",new JSONArray().put("id"))
+                        .put("tesco",JSONObject.NULL).put("basket",job);
+                String body = new JSONObject().put("state","working").toString();
+                var requests = new java.util.concurrent.ConcurrentLinkedQueue<okhttp3.Request>();
+                var transport = new okhttp3.OkHttpClient.Builder().addInterceptor(chain -> {
+                    requests.add(chain.request());
+                    return new okhttp3.Response.Builder().request(chain.request()).protocol(okhttp3.Protocol.HTTP_1_1)
+                            .code(202).message("OK").body(okhttp3.ResponseBody.create(body,
+                                    okhttp3.MediaType.get("application/json"))).build();
+                }).build();
+                Field core = OwnerActivity.class.getDeclaredField("core");
+                core.setAccessible(true);
+                core.set(owner,new OwnerCore("https://core.example","fixture",transport));
+                Method shop = OwnerActivity.class.getDeclaredMethod("shopping",JSONObject.class);
+                shop.setAccessible(true);
+                shop.invoke(owner,snapshot);
+                assertNull(Shadows.shadowOf(owner).getNextStartedActivity());
+                assertNotNull(find(page, "Order shopping"));
+                find(page, "Order shopping").performClick();
+                Field worker = OwnerActivity.class.getDeclaredField("worker");
+                worker.setAccessible(true);
+                ((java.util.concurrent.ExecutorService) worker.get(owner)).submit(() -> {})
+                        .get(5, java.util.concurrent.TimeUnit.SECONDS);
+                Shadows.shadowOf(Looper.getMainLooper()).idle();
+                assertEquals(1, requests.size());
+                assertEquals("POST",requests.element().method());
+                assertEquals("/api/integrations/mobile/shopping/tesco",requests.element().url().encodedPath());
+                assertNotNull(find(page,"Check progress"));
+                assertNull(Shadows.shadowOf(owner).getNextStartedActivity());
+            }
+    }
+
+    @Test public void ownerBasketChecksFreshResultBeforeOpeningOnlyTheBasket() throws Exception {
+        for (String status : new String[]{"ready","changed","working","unknown","restricted","signin","unlinked","review","partial"}) {
+            try (var screen = Robolectric.buildActivity(OwnerActivity.class).setup()) {
+                OwnerActivity owner = screen.get();
+                showFixture(owner);
+                View page = owner.getWindow().getDecorView();
+                find(page, "Shopping").performClick();
+                JSONArray items = new JSONArray().put("Tea");
+                JSONObject job = new JSONObject().put("state","ready").put("subtotal",180)
+                    .put("products",new JSONArray().put(new JSONObject().put("name","Tea").put("pence",180)))
+                    .put("url","https://example.test/untrusted");
+                JSONObject snapshot = new JSONObject().put("shared",items).put("tesco",JSONObject.NULL)
+                        .put("basket",job);
+                String body = new JSONObject(snapshot.toString().replace("\"ready\"","\""+status+"\"")).toString();
+                var requests = new java.util.concurrent.ConcurrentLinkedQueue<okhttp3.Request>();
+                var transport = new okhttp3.OkHttpClient.Builder().addInterceptor(chain -> {
+                    requests.add(chain.request());
+                    return new okhttp3.Response.Builder().request(chain.request()).protocol(okhttp3.Protocol.HTTP_1_1)
+                            .code(200).message("OK").body(okhttp3.ResponseBody.create(body,
+                                    okhttp3.MediaType.get("application/json"))).build();
+                }).build();
+                Field core = OwnerActivity.class.getDeclaredField("core");
+                core.setAccessible(true);
+                core.set(owner,new OwnerCore("https://core.example","fixture",transport));
+                Method shop = OwnerActivity.class.getDeclaredMethod("shopping",JSONObject.class);
+                shop.setAccessible(true);
+                shop.invoke(owner,snapshot);
+                assertNull(Shadows.shadowOf(owner).getNextStartedActivity());
+                assertNotNull(find(page, "Approve & open basket"));
+                find(page, "Approve & open basket").performClick();
+                Field worker = OwnerActivity.class.getDeclaredField("worker");
+                worker.setAccessible(true);
+                ((java.util.concurrent.ExecutorService) worker.get(owner)).submit(() -> {})
+                        .get(5, java.util.concurrent.TimeUnit.SECONDS);
+                Shadows.shadowOf(Looper.getMainLooper()).idle();
+                assertEquals(1, requests.size());
+                assertEquals("GET",requests.element().method());
+                Intent next = Shadows.shadowOf(owner).getNextStartedActivity();
+                if (status.equals("ready")) {
+                    assertNotNull(next);
+                    assertEquals("https://www.tesco.com/groceries/en-GB/trolley",next.getDataString());
+                    assertNull(next.getExtras());
+                    assertNotNull(find(page, "Unlock Jarvis"));
+                } else assertNull(next);
+            }
+        }
+    }
+
+    @Test public void onlyAnUnlockedOriginatingActivityCanReturnBrowserControl() throws Exception {
+        for (String state : new String[]{"idle","owner","checking","restricted","unavailable"}) {
+            try (var screen = Robolectric.buildActivity(OwnerActivity.class).setup()) {
+                OwnerActivity owner = screen.get();
+                showFixture(owner);
+                View page = owner.getWindow().getDecorView();
+                find(page, "Shopping").performClick();
+                Method panel = OwnerActivity.class.getDeclaredMethod("signInPanel",String.class);
+                panel.setAccessible(true);
+                panel.invoke(owner,state);
+                assertEquals(state.equals("idle"), find(page,"Sign in at Tesco") != null);
+                assertNull(find(page,"Hand back to Jarvis"));
+                if (state.equals("owner")) {
+                    Field claim = OwnerActivity.class.getDeclaredField("handBack");
+                    claim.setAccessible(true);
+                    claim.set(owner,"b".repeat(48));
+                    panel.invoke(owner,state);
+                    assertNotNull(find(page,"Hand back to Jarvis"));
+                    assertNotNull(find(page,"Cancel sign-in"));
+                    find(page,"Lock").performClick();
+                    assertNull(find(page,"Hand back to Jarvis"));
+                }
+                assertNull(Shadows.shadowOf(owner).getNextStartedActivity());
+            }
         }
     }
 }

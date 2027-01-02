@@ -57,6 +57,7 @@ from app.followup_engine import FollowUpEngine
 from app.intent_engine import IntentEngine, IntentError
 from app.house_awareness import HouseAwarenessEngine
 from app.owner_calendar import Appointment, create as create_calendar_event, schedule
+from app import tesco_control, tesco_orders
 from app.owner_shopping import ShoppingChange, edit_shopping, shopping_snapshot
 from app.home_assistant import (
     HomeAssistantClient,
@@ -5760,6 +5761,7 @@ async def lifespan(_: FastAPI):
         await vision_engine.start()
         yield
     finally:
+        await tesco_orders.orders.shutdown()
         await task_centre.stop()
         await email_policies.stop()
         await followups.stop()
@@ -6037,11 +6039,41 @@ async def mobile_owner_connect() -> HTMLResponse:
 async def mobile_owner_shopping(
     authorization: str | None = Header(default=None), editable: bool = False
 ) -> JSONResponse:
+    owner = _require_mobile_integration_principal(authorization)
+    snapshot = await shopping_snapshot(home_assistant, editable=editable)
+    if editable:
+        snapshot["basket"] = tesco_orders.orders.view(owner, snapshot)
+        snapshot["browser"] = (await tesco_control.control("status"))["state"]
+    return JSONResponse(snapshot, headers={"Cache-Control": "private, no-store"})
+
+
+@app.post("/api/integrations/mobile/shopping/tesco/session")
+async def mobile_tesco_session(
+    command: dict, authorization: str | None = Header(default=None)
+) -> JSONResponse:
     _require_mobile_integration_principal(authorization)
-    return JSONResponse(
-        await shopping_snapshot(home_assistant, editable=editable),
-        headers={"Cache-Control": "private, no-store"},
-    )
+    action = command.get("action")
+    proof = command.get("proof", "")
+    if (
+        set(command) - {"action", "proof"}
+        or not isinstance(proof, str)
+        or action not in ("start", "release", "cancel", "status")
+    ):
+        raise HTTPException(422, "Invalid browser request")
+    try:
+        status = await tesco_control.control(action, proof)
+    except ValueError:
+        raise HTTPException(422, "Invalid browser request") from None
+    return JSONResponse(status, headers={"Cache-Control": "private, no-store"})
+
+
+@app.post("/api/integrations/mobile/shopping/tesco")
+async def mobile_prepare_tesco(
+    order: tesco_orders.Prepare, authorization: str | None = Header(default=None)
+) -> JSONResponse:
+    owner = _require_mobile_integration_principal(authorization)
+    result = await tesco_orders.orders.start(owner, order.ticket, home_assistant)
+    return JSONResponse(result, headers={"Cache-Control": "private, no-store"}, status_code=202)
 
 
 @app.post("/api/integrations/mobile/shopping")

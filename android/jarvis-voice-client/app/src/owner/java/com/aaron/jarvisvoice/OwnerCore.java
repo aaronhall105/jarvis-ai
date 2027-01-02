@@ -143,6 +143,47 @@ final class OwnerCore {
         return result;
     }
 
+    // Only the fixed private HTTPS viewer on the paired Core host is allowed.
+    // Screen access stays in the URL fragment. The separate return proof stays in Jarvis.
+    static String viewer(String origin, String screen) throws IOException {
+        if (!OwnerRoute.supported(origin) || !screen.matches("[a-f0-9]{48}")) throw new IOException();
+        return "https://" + OwnerCore.origin(origin).host() +
+                ":18931/vnc.html#autoconnect=true&resize=scale&path=screen/" + screen;
+    }
+
+    JSONObject browser(String action, String proof) throws Exception {
+        boolean change = action.equals("release") || action.equals("cancel");
+        if ((!change && !action.equals("start") && !action.equals("status"))
+                || (change ? !proof.matches("[a-f0-9]{48}") : !proof.isEmpty())) throw new IOException();
+        String origin = base.toString().substring(0, base.toString().length() - 1);
+        if (!OwnerRoute.supported(origin)) throw new IOException();
+        JSONObject request = new JSONObject().put("action", action);
+        if (change) request.put("proof", proof);
+        JSONObject result = request(MOBILE + "shopping/tesco/session", request);
+        if (action.equals("start") && result.optString("state").equals("starting")) {
+            String secret = result.getString("proof");
+            if (!secret.matches("[a-f0-9]{48}") || secret.equals(result.optString("screen"))) throw new IOException();
+            String link = viewer(origin, result.getString("screen"));
+            // Check readiness only. Never repeat a start or a return command.
+            for (int n = 0; n < 32; n++) {
+                Thread.sleep(750);
+                String current = browser("status", "").getString("state");
+                if (current.equals("owner"))
+                    return new JSONObject().put("state", current).put("proof", secret).put("viewer", link);
+                if (!current.equals("starting")) break;
+            }
+            return new JSONObject().put("state","unavailable");
+        }
+        return new JSONObject().put("state",result.getString("state"));
+    }
+
+    JSONObject prepareBasket(String ticket) throws Exception {
+        if (!ticket.matches("[a-f0-9]{48}")) throw new IOException();
+        JSONObject result = request(MOBILE + "shopping/tesco", new JSONObject().put("ticket", ticket));
+        if (!"working".equals(result.optString("state"))) throw new IOException();
+        return result;
+    }
+
     JSONObject changeList(String operation, String uid, String previous, String name) throws Exception {
         JSONObject result = request(MOBILE + "shopping", new JSONObject().put("operation", operation)
                 .put("uid", uid).put("previous", previous).put("name", name));
